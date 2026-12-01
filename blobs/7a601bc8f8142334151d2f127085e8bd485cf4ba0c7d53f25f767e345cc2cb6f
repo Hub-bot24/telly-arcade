@@ -1,0 +1,395 @@
+/* Telly on Fire TV: loaded first, before the dashboard and games.
+ * window.TELLY_DEVICE tells the page it's on the Fire TV Cube, and whether high effects are on
+ * (Menu button > High effects). Games can read TELLY_DEVICE.hifx to turn their visuals up.
+ * Also: keys Android has no web version of, native game controllers as navigator.getGamepads(), FPS counter. */
+(function () {
+  var N = window.TellyNative;
+  if (!N) return;
+  var hifx = true; try { hifx = N.hifx(); } catch (e) { }
+  var D = window.TELLY_DEVICE = { platform: 'firetv', version: N.version(), model: N.model(), hifx: hifx,
+    options: function () { N.options(); } };
+  var de = document.documentElement; de.className += ' firetv' + (hifx ? ' hifx' : '');
+
+  // the dashboard exits the app this way on Samsung; here Back never closes Telly (Home or Menu > Close does)
+  window.__tellyKey = function (type, code, repeat) {
+    var t = document.activeElement || document.body || document, ev;
+    try { ev = new KeyboardEvent(type, { bubbles: true, cancelable: true, keyCode: code, which: code, repeat: !!repeat }); } catch (e) { ev = null; }
+    if (!ev || ev.keyCode !== code) {
+      ev = document.createEvent('Event'); ev.initEvent(type, true, true);
+      try { Object.defineProperty(ev, 'keyCode', { get: function () { return code; } }); Object.defineProperty(ev, 'which', { get: function () { return code; } }); Object.defineProperty(ev, 'repeat', { get: function () { return !!repeat; } }); } catch (e) { }
+    }
+    t.dispatchEvent(ev);
+  };
+
+  // ---- game controllers, read natively (so two controllers are always two players)
+  var cache = null, cacheAt = 0, cacheVer = -1, known = {}, hasVer = typeof N.padsVer === 'function';
+  function mk(p) {
+    var btn = []; for (var i = 0; i < p.b.length; i++) btn.push({ pressed: p.b[i] > 0.5, touched: p.b[i] > 0, value: p.b[i] });
+    return { id: p.id, index: p.i, connected: true, mapping: 'standard', timestamp: p.t, buttons: btn, axes: p.a, vibrationActuator: null };
+  }
+  function pads(force) {
+    var now = Date.now(), v = -1;
+    if (cache && now - cacheAt < 6 && force !== true) return cache;
+    // only rebuild when a button or stick actually changed (saves a JSON round trip every frame)
+    if (hasVer && force !== true) { try { v = N.padsVer(); } catch (e) { v = -1; } if (cache && v === cacheVer && now - cacheAt < 1000) { cacheAt = now; return cache; } }
+    var out = [null, null, null, null], l = [];
+    try { l = JSON.parse(N.pads()); } catch (e) { }
+    for (var i = 0; i < l.length; i++) if (l[i].i < 4) out[l[i].i] = mk(l[i]);
+    cache = out; cacheAt = now; if (hasVer) { try { cacheVer = N.padsVer(); } catch (e) { } } return out;
+  }
+  try { navigator.getGamepads = pads; } catch (e) { }
+  try { Object.defineProperty(navigator, 'getGamepads', { value: pads, configurable: true }); } catch (e) { }
+  setInterval(function () {
+    var l = pads(true), seen = {};
+    for (var i = 0; i < l.length; i++) if (l[i]) {
+      seen[i] = 1;
+      if (!known[i]) { known[i] = 1; var ev = document.createEvent('Event'); ev.initEvent('gamepadconnected', false, false); ev.gamepad = l[i]; window.dispatchEvent(ev); }
+    }
+    for (var k in known) if (!seen[k]) { delete known[k]; var e2 = document.createEvent('Event'); e2.initEvent('gamepaddisconnected', false, false); e2.gamepad = { index: +k, connected: false }; window.dispatchEvent(e2); }
+  }, 1000);
+
+  // ---- performance watch (Menu > Auto quality). Full quality always; only if frames stay slow for a few seconds
+  // does it tell games to ease off (TELLY_DEVICE.perf.level 'full' | 'eased'), and it goes back to full once smooth.
+  // Games listen with: window.addEventListener('tellyperf', function (e) { e.detail.level ... })
+  var perf = D.perf = { level: 'full', auto: true, fps: 60, slowFor: 0, okFor: 0,
+    setAuto: function (on) { perf.auto = !!on; if (!on) set('full'); } };
+  try { perf.auto = N.autoq ? N.autoq() : true; } catch (e) { }
+  function set(l) {
+    if (perf.level === l) return; perf.level = l;
+    de.className = de.className.replace(/ perf-eased/g, '') + (l === 'eased' ? ' perf-eased' : '');
+    var ev = document.createEvent('CustomEvent'); ev.initCustomEvent('tellyperf', false, false, { level: l, fps: perf.fps }); window.dispatchEvent(ev);
+  }
+  (function () {
+    var last = 0, n = 0, acc = 0, hidden = false;
+    document.addEventListener('visibilitychange', function () { hidden = document.hidden; last = 0; });
+    function tick(t) {
+      requestAnimationFrame(tick);
+      if (hidden) return;
+      if (last) { var dt = t - last; if (dt < 250) { acc += dt; n++; } }   // ignore pauses (menus, loading)
+      last = t;
+      if (acc >= 1000) {
+        perf.fps = Math.round(n * 1000 / acc); acc = 0; n = 0;
+        var target = perf.hz || 60;
+        if (perf.fps < target * 0.85) { perf.slowFor++; perf.okFor = 0; } else { perf.okFor++; perf.slowFor = 0; }
+        if (perf.auto && perf.level === 'full' && perf.slowFor >= 3) set('eased');
+        if (perf.level === 'eased' && perf.okFor >= 12 && !perf.heatHold) set('full');
+      }
+    }
+    requestAnimationFrame(tick);
+  })();
+  try { var dm = N.display ? N.display() : ''; D.display = dm; var hz = +(dm.split('@')[1] || 0); if (hz) perf.hz = hz; } catch (e) { }
+  // Android says memory is tight: drop caches the page can rebuild
+  window.TELLY_LOWMEM = function (lvl) {
+    var ev = document.createEvent('CustomEvent'); ev.initCustomEvent('tellylowmem', false, false, { level: lvl }); window.dispatchEvent(ev);
+  };
+
+  // ---- speed test: runs once on this exact box (a few seconds, hidden, during the startup screen), then the
+  // result picks the settings. Menu > "Run the speed test again" repeats it. Full detail unless the box is truly weak.
+  // tier: 'ultra' (everything on, extra headroom), 'high' (everything on), 'standard' (glow layer off, rest on)
+  var BKEY = 'telly.bench.v1', bench = null;
+  try { bench = JSON.parse(localStorage.getItem(BKEY) || 'null'); } catch (e) { bench = null; }
+  function applyBench(b) {
+    D.bench = b; D.tier = !b ? 'high' : b.score >= 120 ? 'ultra' : b.score >= 25 ? 'high' : 'standard';
+    de.className = de.className.replace(/ tier-\w+/g, '') + ' tier-' + D.tier;
+  }
+  applyBench(bench);
+  function runBench(cb) {
+    var W = 1920, H = 1080, res = { at: Date.now(), model: D.model };
+    // 1) 2D canvas: full-screen layered glows and additive blends, like the arcade's busiest moments
+    var c = document.createElement('canvas'); c.width = W; c.height = H; var x = c.getContext('2d'), n2 = 0, t0 = performance.now();
+    while (performance.now() - t0 < 900) {
+      x.globalCompositeOperation = 'source-over'; x.fillStyle = '#081020'; x.fillRect(0, 0, W, H); x.globalCompositeOperation = 'lighter';
+      for (var i = 0; i < 60; i++) { var gx = (i * 337 + n2 * 41) % W, gy = (i * 191 + n2 * 23) % H, g = x.createRadialGradient(gx, gy, 0, gx, gy, 140);
+        g.addColorStop(0, 'rgba(120,200,255,.5)'); g.addColorStop(1, 'rgba(120,200,255,0)'); x.fillStyle = g; x.fillRect(gx - 140, gy - 140, 280, 280); }
+      x.getImageData(0, 0, 1, 1); n2++;
+    }
+    res.canvas = Math.round(n2 * 1000 / (performance.now() - t0));
+    // 2) WebGL: a full-screen cloud shader at 1080p (same kind of work as the sky, globe and earth scenes)
+    var gc = document.createElement('canvas'); gc.width = W; gc.height = H; var gl = null, ng = 0;
+    try { gl = gc.getContext('webgl', { antialias: false, alpha: false, preserveDrawingBuffer: false }); } catch (e) { gl = null; }
+    if (gl) {
+      var vs = 'attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}';
+      var fs = 'precision mediump float;uniform float t;float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}' +
+        'float n(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y);}' +
+        'void main(){vec2 u=gl_FragCoord.xy/360.;float v=0.,a=.5;for(int k=0;k<6;k++){v+=a*n(u+t);u*=2.;a*=.5;}gl_FragColor=vec4(v,v*.8,1.,1.);}';
+      var sh = function (type, src) { var o = gl.createShader(type); gl.shaderSource(o, src); gl.compileShader(o); return o; };
+      var pr = gl.createProgram(); gl.attachShader(pr, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(pr); gl.useProgram(pr);
+      var bf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, bf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+      var loc = gl.getAttribLocation(pr, 'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+      var ut = gl.getUniformLocation(pr, 't'), px = new Uint8Array(4); gl.viewport(0, 0, W, H);
+      gl.drawArrays(gl.TRIANGLES, 0, 3); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);   // first draw compiles; don't time it
+      t0 = performance.now();
+      while (performance.now() - t0 < 900) { gl.uniform1f(ut, ng * 0.01); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); ng++; }
+      res.webgl = Math.max(1, Math.round(ng * 1000 / (performance.now() - t0)));
+      try { var lose = gl.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext(); } catch (e) { }
+    }
+    // 3) plain JavaScript speed (game logic, particles, physics)
+    t0 = performance.now(); var acc = 0, nj = 0;
+    while (performance.now() - t0 < 300) { for (var j = 0; j < 20000; j++) acc += Math.sin(j * 0.001) * Math.sqrt(j); nj++; }
+    res.js = Math.round(nj * 1000 / (performance.now() - t0));
+    // one number: frames per second the box could draw of a busy scene (weighted toward the slowest part)
+    res.score = Math.round(Math.min(res.canvas * 2, res.webgl != null ? res.webgl : res.canvas * 2, res.js));
+    try { localStorage.setItem(BKEY, JSON.stringify(res)); } catch (e) { }
+    applyBench(res); c.width = c.height = 1; gc.width = gc.height = 1;
+    if (cb) cb(res);
+  }
+  D.runBench = function () { runBench(function (r) { try { console.log('Telly speed test', JSON.stringify(r), D.tier); } catch (e) { } }); };
+
+  // ---- warm-up: once the box has been idle a little after start, get every game ready ahead of time
+  // (all game sound effects decoded and kept, big game pictures decoded), so opening a game never hitches.
+  // Menu > "Get games ready ahead of time" switches it off (D.warm).
+  try { D.warm = N.warm ? N.warm() : true; } catch (e) { D.warm = true; }
+  var PICS = ['img/earth-day.jpg', 'img/earth-night.jpg', 'games/worldquiz/idmap.png', 'games/avatars/dad.jpg'];
+  function warmUp() {
+    if (!D.warm) return;
+    var A = window.ARCADE; if (A && A.warmSounds) A.warmSounds(function (n) { D.warmed = n; });
+    var i = 0;
+    (function next() {
+      if (i >= PICS.length) return;
+      var im = new Image(), src = PICS[i++];
+      im.onload = im.onerror = function () { setTimeout(next, 200); };
+      im.src = src; if (im.decode) im.decode().then(function () { D.pics = (D.pics || []).concat([im]); }, function () { });
+    })();
+  }
+
+  window.addEventListener('load', function () {
+    // the startup screen covers the first seconds: the speed test runs then (first launch only)
+    setTimeout(function () { if (!D.bench) runBench(); }, 1200);
+    setTimeout(warmUp, 9000);
+  });
+
+  // ---- heat: the Cube checks its own temperature every 15 s (read on the box, no network). If it runs hot, a pop-up
+  // shows over anything (games too) and the heaviest effects ease off before Fire OS slows the box down; critical
+  // gets a stronger warning. Menu > "Too-hot warning" turns the pop-up off (the easing still protects the box).
+  // Other sensors can report later (e.g. a sensor by the PlayStation via Home Assistant):
+  //   TELLY_HEAT.report('ps5', 'PlayStation', 61, { warm: 65, crit: 75 })
+  var H = window.TELLY_HEAT = { alert: true, sensors: {}, popEl: null, shown: {} };
+  try { H.alert = N.heatAlert ? N.heatAlert() : true; } catch (e) { }
+  H.setAlert = function (on) { H.alert = !!on; if (!on) hidePop(); else check(); };
+  function levelOf(x) { return x.level || (x.c >= x.crit ? 'critical' : x.c >= x.warm ? 'hot' : 'ok'); }
+  H.report = function (id, name, c, lim) {
+    lim = lim || {}; var old = H.sensors[id], x = { id: id, name: name, c: +c, warm: lim.warm || 80, crit: lim.crit || 90, at: Date.now(), level: lim.level };
+    // hysteresis: stay hot until 5 degrees below the warning line
+    if (!x.level && old && old.lvl !== 'ok' && x.c > x.warm - 5 && x.c < x.warm) x.level = 'hot';
+    x.lvl = levelOf(x); H.sensors[id] = x; check();
+  };
+  function esc(t) { return String(t).replace(/[&<>"]/g, function (ch) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]; }); }
+  function hidePop() { if (H.popEl) { H.popEl.style.opacity = '0'; var el = H.popEl; H.popEl = null; setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 600); } }
+  function pop(x) {
+    if (!document.body) return;
+    hidePop();
+    var crit = x.lvl === 'critical', el = document.createElement('div');
+    el.style.cssText = 'position:fixed;left:50%;top:' + (crit ? '50%' : '6%') + ';transform:translate(-50%,' + (crit ? '-50%' : '0') + ') scale(.92);z-index:2147483646;pointer-events:none;' +
+      'font-family:Manrope,system-ui,sans-serif;color:#fff;border-radius:26px;padding:' + (crit ? '34px 46px' : '20px 30px') + ';display:flex;align-items:center;gap:22px;opacity:0;transition:opacity .45s,transform .45s;' +
+      'background:' + (crit ? 'linear-gradient(135deg,#8e1420,#560a14)' : 'linear-gradient(135deg,#2a1a0a,#4a2808)') + ';' +
+      'box-shadow:0 20px 60px rgba(0,0,0,.55),0 0 0 2px ' + (crit ? 'rgba(255,120,120,.7)' : 'rgba(255,190,90,.55)') + ' inset;max-width:1100px';
+    var icon = '<svg width="' + (crit ? 86 : 58) + '" height="' + (crit ? 86 : 58) + '" viewBox="0 0 24 24"><path fill="' + (crit ? '#ff6b6b' : '#ffb347') + '" d="M14 14.76V5a2 2 0 1 0-4 0v9.76a4 4 0 1 0 4 0z"/><circle cx="12" cy="17.5" r="2.2" fill="#fff"/></svg>';
+    el.innerHTML = icon + '<div><div style="font-weight:800;font-size:' + (crit ? 44 : 30) + 'px;line-height:1.1">' + esc(x.name) + (crit ? ' is too hot' : ' is running hot') + ' · ' + Math.round(x.c) + '°C</div>' +
+      '<div style="font-size:' + (crit ? 26 : 21) + 'px;opacity:.86;margin-top:6px">' + (crit ? 'Pause the game for a few minutes and make sure nothing is blocking its air.' : 'Effects are eased a little to cool it down. Give it some breathing room.') + '</div></div>';
+    document.body.appendChild(el); H.popEl = el;
+    setTimeout(function () { el.style.opacity = '1'; el.style.transform = 'translate(-50%,' + (crit ? '-50%' : '0') + ') scale(1)'; }, 20);
+    if (!crit) setTimeout(function () { if (H.popEl === el) hidePop(); }, 12000);
+  }
+  function check() {
+    var worst = null, ids = [], k;
+    for (k in H.sensors) if (H.sensors.hasOwnProperty(k)) { var x = H.sensors[k]; if (Date.now() - x.at > 10 * 60000) continue; if (x.lvl !== 'ok' && (!worst || x.lvl === 'critical')) worst = x; }
+    // the Cube itself: ease the heavy effects while it's hot, whatever the pop-up setting
+    var cube = H.sensors.cube; perf.heatHold = !!(cube && cube.lvl !== 'ok');
+    if (perf.heatHold && perf.level === 'full') set('eased');
+    if (!worst) { H.shown = {}; if (H.popEl) hidePop(); return; }
+    if (!H.alert) return;
+    var key = worst.id + ':' + worst.lvl;
+    if (H.shown[key] && Date.now() - H.shown[key] < (worst.lvl === 'critical' ? 60000 : 15 * 60000)) return;   // don't nag
+    H.shown[key] = Date.now(); pop(worst);
+  }
+  function readCube() {
+    var r = null; try { r = JSON.parse(N.thermal ? N.thermal() : 'null'); } catch (e) { r = null; }
+    if (!r) return;
+    D.heat = r;
+    var lvl = null;
+    if (r.status >= 3) lvl = 'critical'; else if (r.status === 2) lvl = 'hot';
+    if (r.c > 0 || lvl) H.report('cube', 'Fire TV Cube', r.c > 0 ? r.c : 0, { warm: 80, crit: 92, level: lvl });
+  }
+  setTimeout(function () { readCube(); setInterval(readCube, 15000); }, 3000);
+
+  // ---- picture check: reads what the Cube sends the TV (resolution, frame rate, HDR), the best the TV offers, and the
+  // cable link, all on the box (no network). Problems get a plain fix. Runs at start when something is wrong
+  // (Menu > "Picture check when Telly starts"), and any time from Menu > "Picture check".
+  var PIC = window.TELLY_PICTURE = { el: null };
+  PIC.read = function () { try { return JSON.parse(N.picture ? N.picture() : 'null'); } catch (e) { return null; } };
+  PIC.diagnose = function (p) {
+    var out = [];
+    if (!p) return out;
+    var is4k = p.maxW >= 3840, sending = p.outW + '×' + p.outH;
+    if (p.maxW && p.maxW < 3840) out.push({ bad: true, t: 'Your TV is only offering ' + p.maxW + '×' + p.maxH + ' to the Cube',
+      d: 'Your Samsung is 4K, so its HDMI port is in basic mode or the cable is slow.',
+      f: 'On the Samsung: Settings › Connection › External Device Manager › Input Signal Plus › turn it on for the Cube’s HDMI port. Use the HDMI cable that came with the Cube, plugged straight into the TV.' });
+    else if (p.outW && p.outW < p.maxW) out.push({ bad: true, t: 'The Cube is sending ' + sending + ', but your TV takes ' + p.maxW + '×' + p.maxH,
+      d: 'Everything is being upscaled, so it looks soft.',
+      f: 'On the Cube: Settings › Display & Sounds › Display › Video Resolution › Auto (up to 4K Ultra HD).' });
+    else if (p.outW) out.push({ t: 'Sending ' + sending + ' at ' + p.outHz + ' Hz', d: is4k ? 'Full 4K. Sharpest the TV can show.' : 'The best the TV offers.' });
+    if (p.hdr === '' && p.maxW >= 3840) out.push({ bad: true, t: 'No HDR offered by the TV', d: 'Colours and brightness are held back.',
+      f: 'Turn on Input Signal Plus for the Cube’s HDMI port on the Samsung (same place as above).' });
+    else if (p.hdr) out.push({ t: 'HDR ready: ' + p.hdr.replace(/,/g, ', ') });
+    if (p.outHz && p.outHz < 59 && p.maxRates && /\b60\b/.test(p.maxRates)) out.push({ bad: true, t: 'Picture is running at ' + p.outHz + ' Hz', d: 'Games and scrolling look jerky at 50 Hz.',
+      f: 'Telly switches to 60 Hz on its own (Menu › Smooth 60 Hz). For everything else: Cube Settings › Display & Sounds › Display › Video Resolution › Auto.' });
+    if (p.winW && p.winW < 1920) out.push({ bad: true, t: 'Telly is drawing at ' + p.winW + '×' + p.winH, d: 'Lower than full HD.', f: 'Restart the Cube (hold Select + Play for 5 seconds).' });
+    if (p.link === 'ethernet') out.push({ t: 'Wired internet' + (p.ethMbps > 0 ? ' at ' + p.ethMbps + ' Mbps' : ''), d: 'Good for streaming apps. Telly itself needs very little internet.' });
+    else if (p.link === 'wifi') out.push({ bad: true, t: 'On Wi-Fi, not the cable', d: 'The Cube isn’t using its cable.', f: 'Check the cable clicks into the Cube’s Ethernet port and the router, then Cube Settings › Network.' });
+    out.push({ tip: true, t: 'Samsung picture settings', d: 'Picture Mode: Standard (or Movie for films). Avoid Eco and Dynamic. Settings › General › Eco Solution › Ambient Light Detection off if it looks dim.' });
+    return out;
+  };
+  function picRow(x) {
+    var col = x.tip ? '#9ecbff' : x.bad ? '#ffb347' : '#7CFFB2', mark = x.tip ? 'i' : x.bad ? '!' : '✓';
+    return '<div style="display:flex;gap:18px;margin:12px 0;align-items:flex-start"><div style="flex:none;width:38px;height:38px;border-radius:50%;background:' + col + ';color:#0a111d;font-weight:900;font-size:23px;line-height:38px;text-align:center">' + mark + '</div><div>' +
+      '<div style="font-weight:700;font-size:25px">' + esc(x.t) + '</div>' + (x.d ? '<div style="font-size:20px;opacity:.75;margin-top:2px">' + esc(x.d) + '</div>' : '') +
+      (x.f ? '<div style="font-size:20px;margin-top:5px;color:#ffd79a">Fix: ' + esc(x.f) + '</div>' : '') + '</div></div>';
+  }
+  // ---- internet check (only when run from the Menu): reply time and steadiness (5 tiny requests), the phone
+  // controllers' relay, and a short download (about 1 MB). Nothing else is sent anywhere.
+  var NET_BASE = 'https://raw.githubusercontent.com/Hub-bot24/telly-arcade/tv-updates/';
+  function timeGet(url, cb) {
+    var x = new XMLHttpRequest(), t0 = performance.now(), done = false;
+    function fin(ok) { if (done) return; done = true; cb(ok ? performance.now() - t0 : -1, ok ? (x.response && x.response.byteLength) || 0 : 0); }
+    try { x.open('GET', url + (url.indexOf('?') < 0 ? '?' : '&') + 'n=' + Date.now(), true); x.responseType = 'arraybuffer'; x.timeout = 20000;
+      x.onload = function () { fin(x.status >= 200 && x.status < 300); }; x.onerror = x.ontimeout = function () { fin(false); }; x.send(); } catch (e) { fin(false); }
+  }
+  function netCheck(el, p) {
+    var rows = [], box = el.querySelector('.pic-net');
+    function show(extra) { if (PIC.el !== el || !box) return; var h = ''; for (var i = 0; i < rows.length; i++) h += picRow(rows[i]); if (extra) h += picRow(extra); box.innerHTML = h; }
+    if (p && p.link === 'ethernet') rows.push({ t: 'Cable connected' + (p.ethMbps > 0 ? ' · ' + p.ethMbps + ' Mbps link' : ''), d: p.ethMbps > 0 && p.ethMbps < 100 ? 'The cable link is slow.' : 'Wired, the most reliable way.', bad: p.ethMbps > 0 && p.ethMbps < 100, f: p.ethMbps > 0 && p.ethMbps < 100 ? 'Try another cable or router port.' : '' });
+    else if (p && p.link === 'wifi') rows.push({ bad: true, t: 'Using Wi-Fi, not the cable', d: 'Wi-Fi is slower and less steady.', f: 'Plug the cable into the Cube and the router.' });
+    else if (p && p.link === 'none') rows.push({ bad: true, t: 'No internet connection', f: 'Restart the router, then the Cube.' });
+    show({ tip: true, t: 'Measuring reply time…' });
+    var times = [], n = 0;
+    (function ping() {
+      timeGet(NET_BASE + 'manifest.json', function (ms) {
+        if (ms > 0) times.push(ms);
+        if (++n < 5) return setTimeout(ping, 250);
+        if (!times.length) { rows.push({ bad: true, t: 'The internet isn’t answering', f: 'Restart the router (power off 10 seconds), then the Cube.' }); show(); return relay(); }
+        times.sort(function (a, b) { return a - b; });
+        var med = Math.round(times[times.length >> 1]), jit = Math.round(times[times.length - 1] - times[0]), slow = med > 250, wobbly = jit > 300;
+        rows.push({ bad: slow || wobbly, t: 'Reply time ' + med + ' ms' + (wobbly ? ', unsteady (±' + jit + ' ms)' : ', steady'),
+          d: slow ? 'Slow replies make scores, weather and phones lag.' : wobbly ? 'Sometimes quick, sometimes slow.' : 'Quick and steady.',
+          f: slow || wobbly ? 'Something else may be downloading. Restart the router; if it keeps happening, ask your provider to check the line.' : '' });
+        show(); relay();
+      });
+    })();
+    function relay() {
+      show({ tip: true, t: 'Checking the phone controllers’ link…' });
+      var t0 = performance.now(), done = false, ws;
+      function fin(ok) {
+        if (done) return; done = true; try { ws.close(); } catch (e) { }
+        var ms = Math.round(performance.now() - t0);
+        rows.push(ok ? { bad: ms > 1500, t: 'Phone controllers’ link: ' + ms + ' ms to connect', d: ms > 1500 ? 'Phones may feel laggy.' : 'Phones respond quickly.', f: ms > 1500 ? 'Same fix as slow replies: restart the router.' : '' }
+          : { bad: true, t: 'Phone controllers can’t connect', d: 'Phones as controllers won’t work right now.', f: 'Restart the router. If it stays, the free relay may be down: try again later.' });
+        show(); speed();
+      }
+      try { ws = new WebSocket('wss://broker.hivemq.com:8884/mqtt', 'mqtt'); ws.onopen = function () { fin(true); }; ws.onerror = function () { fin(false); }; setTimeout(function () { fin(false); }, 8000); } catch (e) { fin(false); }
+    }
+    function speed() {
+      show({ tip: true, t: 'Download test (about 1 MB)…' });
+      timeGet(NET_BASE + 'speed/1mb.bin', function (ms, bytes) {
+        if (ms <= 0 || !bytes) rows.push({ bad: true, t: 'Download test failed', f: 'Restart the router, then try again.' });
+        else {
+          var mbps = Math.round(bytes * 8 / ms / 100) / 10;   // bits per ms /1000 = Mbps
+          rows.push({ bad: mbps < 8, t: 'Download speed about ' + mbps + ' Mbps', d: mbps < 8 ? 'Slow for 4K streaming apps (they need 25 Mbps).' : mbps < 25 ? 'Fine for Telly and HD streaming.' : 'Plenty for Telly and 4K streaming.',
+            f: mbps < 8 ? 'Restart the router; check nothing big is downloading; if it stays slow, call your provider.' : '' });
+        }
+        show();
+      });
+    }
+  }
+  function picHide() { if (PIC.el) { var el = PIC.el; PIC.el = null; el.style.opacity = '0'; setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 450); } }
+  PIC.hide = picHide;
+  PIC.show = function (manual) {
+    var p = PIC.read(), list = PIC.diagnose(p), bad = 0, i;
+    for (i = 0; i < list.length; i++) if (list[i].bad) bad++;
+    D.picture = p;
+    if (!manual) {
+      if (!bad) return;
+      var sig = JSON.stringify([p.outW, p.maxW, p.hdr, p.outHz, p.link]);
+      try { if (localStorage.getItem('telly.piccheck.seen') === sig) return; localStorage.setItem('telly.piccheck.seen', sig); } catch (e) { }
+    }
+    if (!document.body) return;
+    picHide();
+    var el = document.createElement('div'), h = '';
+    el.style.cssText = 'position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:2147483646;width:' + (manual ? 1760 : 1240) + 'px;max-height:1000px;overflow:hidden;' +
+      'font-family:Manrope,system-ui,sans-serif;color:#fff;background:linear-gradient(160deg,#0f1a2b,#0a111d);border-radius:30px;padding:36px 48px;' +
+      'box-shadow:0 30px 90px rgba(0,0,0,.6),0 0 0 2px rgba(124,200,255,.35) inset;opacity:0;transition:opacity .4s';
+    h += '<div style="font-size:20px;letter-spacing:.3em;opacity:.6">PICTURE' + (manual ? ' & INTERNET' : '') + ' CHECK</div><div style="font-weight:800;font-size:42px;margin:6px 0 16px">' +
+      (bad ? bad + ' thing' + (bad > 1 ? 's' : '') + ' holding your picture back' : 'Your picture is set up right') + '</div>';
+    h += '<div style="display:flex;gap:48px"><div style="flex:1">';
+    for (i = 0; i < list.length; i++) h += picRow(list[i]);
+    h += '</div>' + (manual ? '<div style="flex:1;border-left:1px solid rgba(255,255,255,.12);padding-left:40px"><div style="font-size:18px;letter-spacing:.25em;opacity:.6;margin-top:12px">INTERNET</div><div class="pic-net">' + picRow({ tip: true, t: 'Testing your internet…', d: 'About 15 seconds. Uses about 1 MB.' }) + '</div></div>' : '') + '</div>';
+    h += '<div style="font-size:18px;opacity:.5;margin-top:14px">Press any button to close · Menu › Picture check to run it again</div>';
+    el.innerHTML = h; document.body.appendChild(el); PIC.el = el;
+    setTimeout(function () { el.style.opacity = '1'; }, 20);
+    if (manual) netCheck(el, p);
+    if (!manual) setTimeout(function () { if (PIC.el === el) picHide(); }, 30000);
+  };
+  window.addEventListener('keydown', function (e) { if (PIC.el) { picHide(); e.preventDefault(); e.stopPropagation(); } }, true);
+  setTimeout(function () { try { if (!N.picCheck || N.picCheck()) PIC.show(false); } catch (e) { } }, 6000);
+
+  // ---- hands-free updates: the app downloads and checks new versions itself (see Updater.java). It goes live
+  // only when no game is running, and the page tells the app it started fine so it can keep the new version.
+  window.__tellyToast = function (msg, ms) {
+    if (!document.body) return;
+    var el = document.createElement('div');
+    el.style.cssText = 'position:fixed;left:50%;bottom:7%;transform:translateX(-50%);z-index:2147483646;pointer-events:none;font:700 26px Manrope,system-ui,sans-serif;color:#fff;' +
+      'background:rgba(12,20,34,.92);padding:16px 30px;border-radius:40px;box-shadow:0 12px 40px rgba(0,0,0,.5),0 0 0 2px rgba(124,200,255,.35) inset;opacity:0;transition:opacity .4s';
+    el.textContent = msg; document.body.appendChild(el);
+    setTimeout(function () { el.style.opacity = '1'; }, 20);
+    setTimeout(function () { el.style.opacity = '0'; setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 500); }, ms || 4000);
+  };
+  function gameOn() { try { return !!(window.ARCADE && ARCADE.isOpen && ARCADE.isOpen()); } catch (e) { return false; } }
+  window.__tellyUpdateReady = function (v) {
+    if (!v) { window.__tellyToast('Telly is up to date'); return; }
+    (function tryNow() {
+      if (gameOn()) { setTimeout(tryNow, 30000); return; }   // never in the middle of a game
+      try { localStorage.setItem('telly.updatedTo', v); } catch (e) { }
+      if (N.applyUpdate) N.applyUpdate();
+    })();
+  };
+  setTimeout(function () { try { if (N.ready) N.ready(); } catch (e) { } }, 15000);
+  setTimeout(function () {
+    try {
+      var v = localStorage.getItem('telly.updatedTo');
+      if (v && N.webVersion && N.webVersion() === v) { localStorage.removeItem('telly.updatedTo'); window.__tellyToast('Telly updated · ' + v, 5000); }
+    } catch (e) { }
+  }, 4000);
+
+  // ---- frame-rate counter (Menu > Frame-rate counter)
+  // shows: frames per second, worst frame, a live frame-time graph (green = on time, red = dropped), dropped %,
+  // memory in use, the TV's picture mode, speed-test score/tier and whether quality has eased.
+  var fpsEl = null, fpsOn = false;
+  window.__tellyFps = function (on) {
+    fpsOn = on;
+    if (on && !fpsEl) {
+      fpsEl = document.createElement('div');
+      fpsEl.style.cssText = 'position:fixed;right:18px;top:14px;z-index:2147483647;font:600 16px/1.4 monospace;color:#7CFFB2;background:rgba(0,0,0,.62);padding:8px 12px;border-radius:10px;pointer-events:none;width:470px;white-space:nowrap';
+      var txt = document.createElement('div'), gcv = document.createElement('canvas'); gcv.width = 446; gcv.height = 70; gcv.style.cssText = 'display:block;margin-top:6px;width:446px;height:70px';
+      fpsEl.appendChild(txt); fpsEl.appendChild(gcv); document.body.appendChild(fpsEl);
+      var gx = gcv.getContext('2d'), hist = [], n = 0, drops = 0, t0 = performance.now(), worst = 0, last = t0;
+      (function tick(t) {
+        if (!fpsOn) return;
+        var dt = t - last; last = t; n++; worst = Math.max(worst, dt);
+        var budget = 1000 / ((perf && perf.hz) || 60); if (dt > budget * 1.5) drops++;
+        hist.push(dt); if (hist.length > 223) hist.shift();
+        gx.clearRect(0, 0, 446, 70); gx.fillStyle = 'rgba(255,255,255,.18)'; gx.fillRect(0, 70 - budget * 1.4, 446, 1);
+        for (var i = 0; i < hist.length; i++) { var v = Math.min(70, hist[i] * 1.4); gx.fillStyle = hist[i] > budget * 1.5 ? '#ff5a6a' : '#7CFFB2'; gx.fillRect(i * 2, 70 - v, 2, v); }
+        if (t - t0 >= 1000) {
+          var mem = performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) + ' MB' : '';
+          txt.innerHTML = Math.round(n * 1000 / (t - t0)) + ' fps · worst ' + Math.round(worst) + ' ms · dropped ' + Math.round(drops * 100 / n) + '%<br>' +
+            (D.display || '') + ' · x' + (window.devicePixelRatio || 1).toFixed(2) + (mem ? ' · ' + mem : '') + '<br>' +
+            (D.heat && D.heat.c > 0 ? 'heat ' + Math.round(D.heat.c) + '°C' + (D.heat.status > 0 ? ' (level ' + D.heat.status + ')' : '') + ' · ' : '') +
+            'speed ' + (D.bench ? D.bench.score : '?') + ' (' + D.tier + ')' + (perf.level === 'eased' ? ' · <span style="color:#ffb15a">eased</span>' : ' · full detail');
+          n = 0; drops = 0; t0 = t; worst = 0;
+        }
+        requestAnimationFrame(tick);
+      })(t0);
+    }
+    if (!on && fpsEl) { fpsEl.parentNode.removeChild(fpsEl); fpsEl = null; }
+  };
+  window.addEventListener('load', function () { try { if (N.fps()) window.__tellyFps(true); } catch (e) { } });
+})();
