@@ -79,6 +79,14 @@ body { background: radial-gradient(90% 70% at 50% 0%, #17123a 0%, #05060c 65%); 
 .b.on { background: var(--c); color: #06121a; transform: translateY(4px) scale(.95); box-shadow: 0 1px 0 rgba(0,0,0,.45), 0 0 30px var(--c); }
 .b.big { width: 44%; height: 44%; font-size: 18px; }
 #bX.big { left: -6%; top: 28%; }
+.sh.off, .b.off { opacity: .3; }
+#nc { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(420px, 80vw); display: none; flex-direction: column; align-items: center; gap: 10px; padding: 18px 22px; border-radius: 20px; background: rgba(10,12,24,.94); border: 1px solid var(--line); text-align: center; z-index: 3; pointer-events: none; box-shadow: 0 20px 60px rgba(0,0,0,.6); }
+#nc b { font-size: 18px; } #nc span { color: var(--dim); font-size: 13px; }
+#nc i { width: 28px; height: 28px; border-radius: 50%; border: 3px solid rgba(255,255,255,.15); border-top-color: var(--pc); animation: spin .9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+#pad.nc:not(.quiz) #nc { display: flex; }
+#pad.nc #lz, #pad.nc #rz, #pad.nc .sh { opacity: .25; } #pad.nc:not(.quiz) #mid { visibility: hidden; }
+#opts .alt { display: block; width: 100%; margin-top: 8px; font: 700 13px/1 inherit; padding: 12px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--fg); }
 .b small.s { font-size: 8px; letter-spacing: 0; }
 #pad.quiz #gear { display: none; }
 
@@ -143,18 +151,21 @@ body { background: radial-gradient(90% 70% at 50% 0%, #17123a 0%, #05060c 65%); 
     <div id="face"><div class="b" id="bY" data-a="Y">Y</div><div class="b" id="bX" data-a="X">X</div><div class="b" id="bB" data-a="B">B</div><div class="b" id="bA" data-a="A">A</div></div>
   </div>
   <div id="qbar"></div>
+  <div id="nc"><i></i><b id="ncT">Connecting…</b><span id="ncS"></span></div>
   <div id="qz4"><div class="q" id="qA" data-a="A">A</div><div class="q" id="qB" data-a="B">B</div><div class="q" id="qC" data-a="X">C</div><div class="q" id="qD" data-a="Y">D</div></div>
 </div>
 <div id="turn"><div class="ph"></div><b>Turn your phone sideways</b><span>Hold it like a controller: left thumb moves, right thumb presses the buttons.</span></div>
 <div id="opts"><div class="card">
   <h2>Pad settings</h2>
   <div class="opt"><span>Left thumb<small>Auto picks the stick for action games and the d-pad for puzzle games and menus</small></span><div class="seg" data-o="left"><i data-v="auto">Auto</i><i data-v="stick">Stick</i><i data-v="dpad">D-pad</i></div></div>
+  <div class="opt"><span>Hold to repeat<small>How fast the d-pad repeats while you hold it. One tap is always exactly one step</small></span><div class="seg" data-o="rep"><i data-v="slow">Slow</i><i data-v="normal">Normal</i><i data-v="fast">Fast</i></div></div>
   <div class="opt"><span>Stick<small>Floating follows your thumb wherever it lands</small></span><div class="seg" data-o="float"><i data-v="1">Floating</i><i data-v="0">Fixed</i></div></div>
   <div class="opt"><span>Buzz on press</span><div class="seg" data-o="buzz"><i data-v="1">On</i><i data-v="0">Off</i></div></div>
   <div class="opt"><span>Click sound<small>Off is best when music is playing on the TV</small></span><div class="seg" data-o="click"><i data-v="1">On</i><i data-v="0">Off</i></div></div>
   <div class="opt"><span>Keep screen awake<small>Stops the phone dimming mid-game</small></span><div class="seg" data-o="awake"><i data-v="1">On</i><i data-v="0">Off</i></div></div>
   <div class="opt"><span>Left-handed<small>Swaps the stick and the buttons</small></span><div class="seg" data-o="swap"><i data-v="1">On</i><i data-v="0">Off</i></div></div>
   <button class="done" data-ui="close">Done</button>
+  <button class="alt" data-ui="rename">Change name or room</button>
 </div></div>
 <label id="hap"><input type="checkbox" switch></label>
 <script>
@@ -174,11 +185,11 @@ body { background: radial-gradient(90% 70% at 50% 0%, #17123a 0%, #05060c 65%); 
   $('room').value = room; $('name').value = name;
 
   // ---------- pad options (every one switchable, kept on this phone only) ----------
-  var OPT = { left: 'auto', float: '1', buzz: '1', click: '0', awake: '1', swap: '0' };
+  var OPT = { left: 'auto', rep: 'normal', float: '1', buzz: '1', click: '0', awake: '1', swap: '0' };
   try { var so = JSON.parse(get('tc.opt') || '{}'); for (var ok in so) if (OPT.hasOwnProperty(ok) && typeof so[ok] === 'string') OPT[ok] = so[ok]; } catch (e) { }
   function saveOpt() { put('tc.opt', JSON.stringify(OPT)); }
 
-  var ws = null, live = false, heard = 0, retry = 0;
+  var ws = null, live = false, heard = 0, retry = 0, tvV = 0;   // tvV 2 = the TV understands taps
   // tiny MQTT 3.1.1 client, QoS 0
   function utf8(s) { return Array.prototype.slice.call(new TextEncoder().encode(s)); }
   function str(s) { var b = utf8(s); return [b.length >> 8, b.length & 255].concat(b); }
@@ -186,9 +197,9 @@ body { background: radial-gradient(90% 70% at 50% 0%, #17123a 0%, #05060c 65%); 
   function pkt(t, body) { return new Uint8Array([t].concat(len(body.length)).concat(body)); }
   function send(u) { if (ws && ws.readyState === 1) ws.send(u); }
   function pub(obj) {
-    obj.id = id; if (obj.a === 'HI') obj.n = name;   // the name only goes with the hello, not with every press
+    obj.id = id; if (obj.a === 'HI') { obj.n = name; obj.v = 2; }   // the name only goes with the hello, not with every press
     var key = get('tc.k.' + room);
-    if (key) { obj.q = lastQ = Math.max(lastQ + 1, Date.now()); obj.h = hmacHex(key, [obj.id, obj.q, obj.a, obj.d ? 1 : 0, obj.n || ''].join('|')); }
+    if (key) { obj.q = lastQ = Math.max(lastQ + 1, Date.now()); obj.h = hmacHex(key, [obj.id, obj.q, obj.a, obj.d ? 1 : 0, obj.n || ''].join('|') + (obj.t === 1 ? '|t' : '')); }
     send(pkt(0x30, str('tellyarc/' + room + '/c').concat(utf8(JSON.stringify(obj)))));
   }
   // SHA-256 / HMAC, the same few lines the TV uses to check
@@ -230,7 +241,7 @@ body { background: radial-gradient(90% 70% at 50% 0%, #17123a 0%, #05060c 65%); 
       if ((first & 0xF0) === 0x20) { live = true; retry = 0; send(pkt(0x82, [0, 1].concat(str('tellyarc/' + room + '/t')).concat([0]))); pub({ a: 'HI' }); status(); }
       else if ((first & 0xF0) === 0x30) {
         var tl = (body[0] << 8) | body[1], off = 2 + tl + (((first >> 1) & 3) ? 2 : 0);
-        try { var m = JSON.parse(new TextDecoder().decode(new Uint8Array(body.slice(off)))); if (m.to === id) { if (m.wait) waitTV = Date.now(); else heard = Date.now(); if (m.lay) labels(m.lay); status(); } } catch (e) { }
+        try { var m = JSON.parse(new TextDecoder().decode(new Uint8Array(body.slice(off)))); if (m.to === id) { if (m.v === 2) tvV = 2; if (m.wait) waitTV = Date.now(); else heard = Date.now(); if (m.lay) labels(m.lay); status(); } } catch (e) { }
       }
     }
   }
@@ -243,6 +254,9 @@ body { background: radial-gradient(90% 70% at 50% 0%, #17123a 0%, #05060c 65%); 
   }
   function later() { retry = Math.min(retry + 1, 5); setTimeout(connect, 600 * retry); }
   setInterval(function () { if (live) { send(new Uint8Array([0xC0, 0])); pub({ a: 'HI' }); } status(); }, 5000);
+  // while a button is held, remind the TV every quarter second; if those stop (phone locked, signal lost) the TV lets go
+  setInterval(function () { if (!live) return; for (var a in held) if (held[a]) pub({ a: a, d: 1 }); }, 250);
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible' && $('pad').classList.contains('live')) { if (!ws) { retry = 0; connect(); } else if (live) pub({ a: 'HI' }); } });
 
   // ---------- labels from the game on the TV ----------
   var waitTV = 0, lastLay = '', lay = {};
@@ -252,13 +266,15 @@ body { background: radial-gradient(90% 70% at 50% 0%, #17123a 0%, #05060c 65%); 
     var quiz = l.mode === 'quiz';
     if (quiz !== $('pad').classList.contains('quiz')) releaseAll();
     $('pad').classList.toggle('quiz', quiz);
+    var named = ['A', 'B', 'X', 'Y', 'LB', 'RB'].some(function (k) { return clean(l[k]) && l[k] !== 'OK'; });
     ['A', 'B', 'X', 'Y'].forEach(function (k) {
       var el = $('b' + k), t = clean(l[k]);
+      el.classList.toggle('off', named && !t);
       el.innerHTML = t === 'DROP' ? 'DROP' : k + (t ? '<small' + (t.length > 6 ? ' class="s"' : '') + '>' + t + '</small>' : '');
       el.classList.toggle('big', t === 'DROP');
     });
-    $('lbL').textContent = l.LB === undefined ? 'HOLD' : clean(l.LB);
-    $('lbR').textContent = clean(l.RB);
+    $('lbL').textContent = clean(l.LB); $('lbR').textContent = clean(l.RB);
+    $('sL').classList.toggle('off', named && !clean(l.LB)); $('sR').classList.toggle('off', named && !clean(l.RB));
     layoutLeft();
   }
   // which left control: games may ask with lay.left; otherwise action games (no DROP, has its own labels) get the stick
@@ -274,6 +290,9 @@ body { background: radial-gradient(90% 70% at 50% 0%, #17123a 0%, #05060c 65%); 
     var tv = live && Date.now() - heard < 12000, wt = live && !tv && Date.now() - waitTV < 12000;
     $('light').className = tv ? 'ok' : '';
     var s = tv ? 'Connected · room ' + room : wt ? 'Ask someone at the TV to press OK to let you in' : live ? 'Waiting for the TV (open the arcade) · ' + room : 'Connecting…';
+    $('pad').classList.toggle('nc', !tv);
+    $('ncT').textContent = tv ? '' : wt ? 'Almost in!' : live ? 'Open the games on the TV' : 'Connecting…';
+    $('ncS').textContent = wt ? 'Someone at the TV needs to press OK on “Let this phone play?”' : live ? 'Room ' + room + '. Press OK on the TV remote, then Play games.' : 'Finding the TV. Check the phone has internet.';
     $('st').textContent = s; $('qbar').textContent = (name || 'Player') + ' · ' + s;
     $('me').textContent = name || 'Player';
   }
@@ -333,7 +352,27 @@ body { background: radial-gradient(90% 70% at 50% 0%, #17123a 0%, #05060c 65%); 
 
   // stick: 8 directions; a little sticky so a thumb resting on a diagonal edge doesn't flicker
   var dirs = {};
+  // d-pad: the PHONE times taps and repeats, so a slow or jittery network can never turn a tap into a slide.
+  // every step goes to the TV as a press and release sent together; holding repeats on the phone's own clock.
+  var REP = { slow: [340, 170], normal: [260, 125], fast: [190, 100] }, tapDir = null, tapT1 = 0, tapT2 = 0;
+  function pulse(a) { buzz(7); click(false); if (tvV >= 2) pub({ a: a, d: 1, t: 1 }); else { pub({ a: a, d: 1 }); pub({ a: a, d: 0 }); } flash(a); }
+  function flash(a) { var el = $('d' + a); el.classList.remove('on'); void el.offsetWidth; el.classList.add('on'); }
+  function tapDirSet(k) {
+    if (k === tapDir) return;
+    clearTimeout(tapT1); clearInterval(tapT2); tapDir = k;
+    ['U', 'D', 'L', 'R'].forEach(function (j) { $('d' + j).classList.toggle('on', j === k); $('t' + j).classList.toggle('on', j === k); });
+    if (!k) return;
+    var r = REP[OPT.rep] || REP.normal;
+    pulse(k);
+    tapT1 = setTimeout(function () { if (tapDir === k) { pulse(k); tapT2 = setInterval(function () { if (tapDir === k) pulse(k); else clearInterval(tapT2); }, r[1]); } }, r[0]);
+  }
+  function dir4(dx, dy, dead) {
+    var ax = Math.abs(dx), ay = Math.abs(dy); if (Math.max(ax, ay) < dead) return null;
+    var hx = ax > ay; if (tapDir && (tapDir === 'L' || tapDir === 'R') !== hx && Math.max(ax, ay) < Math.min(ax, ay) * 1.25) hx = !hx;   // a little sticky on the diagonal
+    return hx ? (dx < 0 ? 'L' : 'R') : (dy < 0 ? 'U' : 'D');
+  }
   function setDirs(nd) {
+    if (!nd.U && !nd.D && !nd.L && !nd.R) tapDirSet(null);
     ['U', 'D', 'L', 'R'].forEach(function (k) {
       var on = !!nd[k]; $('t' + k).classList.toggle('on', on); $('d' + k).classList.toggle('on', on);
       if (on !== !!dirs[k]) press(k, on);
@@ -354,6 +393,7 @@ body { background: radial-gradient(90% 70% at 50% 0%, #17123a 0%, #05060c 65%); 
     if (!dp && OPT.float === '1' && d > R * 1.15) { var k = (d - R * 1.15) / d; moveBase(base.x + dx * k, base.y + dy * k); dx = x - base.x; dy = y - base.y; d = Math.sqrt(dx * dx + dy * dy); }  // drag the stick along
     var lim = R * 0.6, kx = dx, ky = dy; if (d > lim) { kx = dx / d * lim; ky = dy / d * lim; }
     if (!dp) knobAt(kx, ky);
+    if (dp) { tapDirSet(dir4(dx, dy, R * 0.16)); return; }
     var nd = dirsFrom(dx, dy, dp ? R * 0.12 : R * 0.22);
     var ch = false; ['U', 'D', 'L', 'R'].forEach(function (k) { if (!!nd[k] !== !!dirs[k]) ch = true; });
     if (ch) setDirs(nd);
@@ -431,6 +471,7 @@ body { background: radial-gradient(90% 70% at 50% 0%, #17123a 0%, #05060c 65%); 
   function openOpts() { releaseAll(); paintOpts(); $('opts').classList.add('show'); }
   $('opts').addEventListener('click', function (e) {
     var t = e.target;
+    if (t.getAttribute('data-ui') === 'rename') { put('tc.auto', '0'); pub({ a: 'BYE' }); location.reload(); return; }
     if (t.getAttribute('data-ui') === 'close' || t === $('opts')) { $('opts').classList.remove('show'); place(); layoutLeft(); wake(); if (OPT.awake !== '1' && lock) { lock.release(); lock = null; } return; }
     if (t.getAttribute('data-v') && t.parentNode.getAttribute('data-o')) { OPT[t.parentNode.getAttribute('data-o')] = t.getAttribute('data-v'); saveOpt(); paintOpts(); buzz(10); }
   });
@@ -439,7 +480,7 @@ body { background: radial-gradient(90% 70% at 50% 0%, #17123a 0%, #05060c 65%); 
   function start() {
     room = $('room').value.toUpperCase().replace(/[^A-Z0-9]/g, ''); name = $('name').value.trim().slice(0, 12);
     if (room.length !== 4) { $('room').focus(); return; }
-    put('tc.room', room); put('tc.name', name);
+    put('tc.room', room); put('tc.name', name); put('tc.auto', '1');
     $('join').style.display = 'none'; pad.style.display = 'block'; pad.classList.add('live');
     try {
       var de = document.documentElement, fs = de.requestFullscreen || de.webkitRequestFullscreen;
@@ -449,6 +490,15 @@ body { background: radial-gradient(90% 70% at 50% 0%, #17123a 0%, #05060c 65%); 
   }
   $('go').onclick = start;
   if (room && name) { $('go').textContent = 'Connect as ' + name; }
+  // been here before? skip the form and go straight to the pad
+  if (room && room.length === 4 && name && get('tc.auto') !== '0') setTimeout(start, 0);
+  else if (room && !name) setTimeout(function () { try { $('name').focus(); } catch (e) { } }, 300);
+  // full screen needs a tap first on Android; try once on the first touch
+  var fsDone = false;
+  document.addEventListener('touchend', function () {
+    if (fsDone || !$('pad').classList.contains('live')) return; fsDone = true;
+    try { var de = document.documentElement, fs = de.requestFullscreen || de.webkitRequestFullscreen; if (fs && !document.fullscreenElement) { var p = fs.call(de, { navigationUI: 'hide' }); if (p && p.then) p.then(function () { if (screen.orientation && screen.orientation.lock) screen.orientation.lock('landscape').catch(function () { }); }).catch(function () { }); } } catch (e) { }
+  }, true);
   var standalone = window.navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
   if (/iPhone|iPad/.test(navigator.userAgent) && !standalone) $('tip').textContent = 'Tip: tap Share then "Add to Home Screen" for a full-screen pad with no browser bars.';
   window.addEventListener('pagehide', function () { pub({ a: 'BYE' }); });
