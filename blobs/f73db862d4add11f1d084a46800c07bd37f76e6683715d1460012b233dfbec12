@@ -1,0 +1,16 @@
+name: Rain alert
+on:
+  schedule:
+    - cron: '*/10 * * * *'   # every 10 minutes (GitHub can run a few minutes late)
+  workflow_dispatch: {}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - run: node check-rain.mjs
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}

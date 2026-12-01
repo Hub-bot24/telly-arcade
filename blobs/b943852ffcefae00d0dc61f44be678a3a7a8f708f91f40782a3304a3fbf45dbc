@@ -1,0 +1,172 @@
+/*
+ * YOUR SETTINGS
+ * Change things here, save, then reinstall from Tizen Studio (Run As > Tizen Web Application).
+ * Switching things on and off doesn't need this file: press OK on the remote for the settings screen.
+ */
+window.DASH_SETTINGS = {
+
+  // Shown in the greeting ("Good morning, Joel"). Leave '' for none.
+  name: '',
+
+  // Clock: false = 3:45pm, true = 15:45
+  clock24h: false,
+
+  // What's switched on when the app first starts. After that, the remote's
+  // settings screen (press OK) remembers your choices.
+  features: {
+    clock: true, headlines: true, weather: true, footy: true, calendar: true,
+    surf: false,          // surf and tide panel
+    music: true,          // Spotify now playing (needs the Spotify bit below)
+    photos: true,         // photo wall (needs photos below)
+    nightSky: true,       // real stars, moon phase and ISS passes
+    almanac: true,        // sun and moon card: sunrise, sunset, moon phase, next ISS pass
+    livingSky: true, sea: true, nightMode: true, swapSides: true,
+    // Full-screen scenes the dashboard rotates through (see rotation below)
+    earth: true,          // Live Earth: the real planet from the Himawari satellite, with a 24-hour replay
+    wind: true,           // the real wind over Queensland and the Coral Sea, as flowing streaks
+    gallery: true,        // famous paintings, framed (Art Institute of Chicago, public domain)
+    skyScene: true,       // tonight's sky, full screen, with star names (after dark only)
+    rotation: true,       // rotate through the scenes above
+    // Takeovers: these jump in when something is happening
+    planes: true,         // a plane low over the house: what it is, where it's going, which way to look
+    radar: true,          // rain radar when rain or storms are close
+    parcels: true,        // Amazon deliveries card (needs the one-time Gmail script, see SETUP.md)
+    hqVisuals: true,      // the rich WebGL sky, full-resolution Earth and dense wind on a strong box (Fire TV Cube); the Samsung always gets the lighter look
+    glass: true,          // frosted-glass cards that blur the living sky behind them (high-power boxes only; the Samsung keeps the clear tinted cards)
+    sunbeams: true,       // sunbeams fanning through broken cloud when the sun is low (high-power sky only)
+    tempCurve: true,      // the next 12 hours as a smooth temperature line with rain bars (off = the classic six columns)
+    animIcons: true,      // weather symbols that move: turning sun, drifting cloud, falling rain, flickering lightning
+    motion: true,         // cards glide in and out between scenes, clock digits roll over, the hourly line draws itself
+    skyMoments: true,     // at sunset (and sunrise) the dashboard steps aside for about 2 minutes so the sky has the screen
+    shootingStars: true,  // the odd shooting star on a clear dark night
+    games: true,          // the games arcade: Settings > Play games, or Start on a Bluetooth controller
+    worldquiz: true,      // Passport Quest, the world map game in the arcade
+    mathquest: true,      // Hatchling Heroes, the maths and spelling game in the arcade
+    chimes: true,         // a soft chime with rain, parcel and battery alerts (silent 10pm to 6am, see chimes below)
+    rainAlert: true,      // "Rain in about 15 minutes" alert, on every screen, from the 15-minute forecast
+    heatAlert: true,      // "It's hot out" pop-up when it gets too hot (threshold in heatAlert below)
+    battery: true,        // "iPad at 15%, plug it in" alerts sent from an iPhone/iPad Shortcut
+    batteryTile: true,    // battery rings for each phone/iPad under the headline, always on (same Shortcut, see SETUP.md)
+    // Everyday life
+    brief: true,          // morning brief when the TV comes on: calendar, what to wear, bins, reminders
+    commute: true,        // leave-now alerts with live traffic (needs the commute bit below)
+    fuel: true,           // cheapest fuel nearby (needs a free token, see fuel below)
+    family: true,         // family board: shopping list and notes sent from your phones
+    door: false,          // front door camera pop-up (needs Home Assistant, see SETUP.md)
+    power: false          // power use from smart plugs (needs Home Assistant, see SETUP.md)
+  },
+
+  // Morning brief: shows for 45 seconds the first time the TV comes on between these times
+  brief: { from: '05:00', to: '11:00', seconds: 45 },
+
+  // Bins (Gold Coast City Council). Your street address, as you'd type it on the council's
+  // "Find my bin day" page, e.g. '12 Example Street, Pimpama'. The app looks up the days itself.
+  // No address? Put your bin day instead, plus the date of any week the yellow recycling bin goes out.
+  bins: { address: '', day: '', recyclingWeekOf: '' },
+
+  // Leave-now alerts. Where you drive to, when you need to be there, and on which days (1 = Monday).
+  // tomtomKey: free from developer.tomtom.com (2,500 lookups a day free; this uses about 30 a weekday).
+  // qldTrafficKey: for M1 crashes and roadworks, free from QLDTraffic (see SETUP.md). Optional.
+  commute: {
+    to: { name: 'Work', lat: 0, lon: 0 },
+    arriveBy: '08:30', days: [1, 2, 3, 4, 5], bufferMinutes: 5,
+    tomtomKey: '', qldTrafficKey: '', watchRoads: ['Pacific Motorway', 'M1']
+  },
+
+  // Cheapest fuel. token: free from fuelpricesqld.com.au (data consumer sign-up).
+  // fuelId: 2 Unleaded 91 · 12 E10 · 5 Premium 95 · 8 Premium 98 · 3 Diesel
+  fuel: { token: '', fuelId: 2, fuelName: 'Unleaded 91', fuelShort: 'unleaded', radiusKm: 10, tankLitres: 50 },
+
+  // Family board. Anyone can add to it from their phone by sending a message to this ntfy.sh topic
+  // (the free ntfy app, or a Siri Shortcut, see SETUP.md). Keep it long and random like this one.
+  family: { topic: '' },
+
+  // Home Assistant, for the front door camera and power use. url like 'http://192.168.1.50:8123'
+  // token: HA > your profile > Security > Long-lived access tokens > Create token.
+  homeAssistant: { url: '', token: '' },
+  door: { camera: 'camera.front_door', ring: ['binary_sensor.front_door_ringing'], person: ['binary_sensor.front_door_person_detected'], seconds: 45 },
+  power: { entities: null, solarEntity: '', centsPerKwh: 33 },   // entities null = every power sensor in HA
+
+  // Battery alerts. Your iPad (or iPhone) sends its battery level here with a Shortcut (see SETUP.md).
+  // topic is a private mailbox name on ntfy.sh. Keep it long and random; use the same one in the Shortcut.
+  battery: { topic: '', plugInBelow: 20 },
+
+  // Rain alerts to your phone: install the free ntfy app and subscribe to this topic (see SETUP.md).
+  // Games arcade: the page phones open to become controllers (free GitHub Pages site).
+  games: { phoneUrl: 'https://hub-bot24.github.io/telly-arcade/' },
+
+  // Alert chimes: volume 0 to 1, and quiet hours (24-hour clock) when the TV stays silent.
+  chimes: { volume: 0.5, quietFrom: 22, quietTo: 6 },
+  // Hot weather pop-up: shows when the temperature or feels-like reaches this many degrees C (red from 5 above).
+  heatAlert: { feels: 35 },
+  // Which look to use: 'auto' (rich on Fire TV / PC, lighter on the Samsung), 'high' or 'standard'.
+  visuals: 'auto',
+  rainPush: { topic: '' },
+
+  // Amazon deliveries. A small Google Apps Script on your Gmail posts them to this ntfy.sh topic (see SETUP.md).
+  // showItems: false shows "1 parcel" instead of what's in it, if you'd rather visitors didn't see.
+  parcels: { topic: '', showItems: true },
+
+  // Home: used for planes overhead, the radar and the Earth view
+  home: { name: 'Pimpama', lat: -27.8167, lon: 153.2833 },
+
+  // Scene rotation: the dashboard for this many minutes, then one scene for this many seconds
+  rotation: { dashMinutes: 4, sceneSeconds: 60 },
+
+  // Weather (and where the night sky is calculated for)
+  weather: { name: 'Pimpama', lat: -27.8167, lon: 153.2833 },
+
+  // Night sky: which way the screen "looks". 180 = south (Southern Cross side),
+  // 90 = east (over the sea from the coast), 0 = north.
+  nightSky: { facing: 180 },
+
+  // Footy: the NRL, plus international rugby league and rugby union in one panel.
+  // favourite: part of your team's name; their games are shown first and gold.
+  // The international list only shows competitions with games in the last 2 weeks or next 2 months.
+  // TheSportsDB league ids (free key '123'): add or remove lines to taste.
+  footy: [
+    { league: 'NRL', source: 'thesportsdb', leagueId: 4416, favourite: 'Broncos' },
+    { league: 'Internationals', source: 'international', favourite: ['Australia', 'Queensland'],
+      leagues: [
+        { id: 5835, name: 'State of Origin' },
+        { id: 5806, name: 'Rugby League World Cup' },
+        { id: 5807, name: 'Pacific Championships' },
+        { id: 4986, name: 'Rugby Championship' },
+        { id: 5852, name: 'Nations Championship' },
+        { id: 4984, name: 'Autumn Nations Series' },
+        { id: 4574, name: 'Rugby World Cup' }
+      ] }
+  ],
+
+  // Calendar. Paste your Google Calendar "Secret address in iCal format"
+  // (Google Calendar on a computer > Settings > your calendar > Integrate calendar).
+  calendar: {
+    icsUrls: [
+      // 'https://calendar.google.com/calendar/ical/xxxxxxxx/private-xxxxxxxx/basic.ics'
+    ],
+    days: 7,
+    corsProxy: ''   // only for testing in a computer's web browser; the TV doesn't need it
+  },
+
+  // Surf and tide (switch on in the settings screen). beachFacing: 90 = east.
+  // Other spots: Snapper Rocks -28.162, 153.550 | Kirra -28.167, 153.522
+  //              Main Beach -27.976, 153.432 | Point Lookout -27.427, 153.546 (facing 60)
+  surf: { name: 'Burleigh Heads', lat: -28.0886, lon: 153.4545, beachFacing: 90 },
+
+  // Spotify now playing. Get these two from spotify-setup.html (see SETUP.md).
+  spotify: { clientId: '', refreshToken: '' },
+
+  // Photo wall. Either a Google Photos shared album link, or picture links, or both.
+  photos: {
+    googleAlbum: '',     // e.g. 'https://photos.app.goo.gl/AbCdEf123'
+    urls: [],            // e.g. ['https://example.com/beach.jpg']
+    everyMinutes: 10,    // how often the photo wall takes over
+    showSeconds: 48,     // for how long
+    secondsEach: 16      // per photo
+  },
+
+  // Screen care
+  evening: { from: '19:30', brightness: 0.7 },
+  night:   { from: '22:30', to: '06:00', style: 'clock' }, // 'clock' or 'black'
+  burnIn:  { driftPixels: 18, driftEverySeconds: 90, swapSidesEveryMinutes: 60 }
+};

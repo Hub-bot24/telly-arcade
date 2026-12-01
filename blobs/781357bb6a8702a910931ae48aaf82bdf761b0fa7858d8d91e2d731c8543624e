@@ -1,0 +1,268 @@
+/*
+ * HATCHLING HEROES content: spelling words (Australian spelling, Years 1 to 3), word problems,
+ * stickers, and every line the voice says. The voice clips in games/mathquest/voice/ are made from
+ * this file by /mnt/project-files/mathquest/voice.py (key = file name).
+ * Loaded by the TV as window.MQ_DATA, and by node (the voice build) as a module.
+ */
+var MQ_DATA = (function () {
+  // ---------------------------------------------------------------- spelling words, by level
+  // "word|sentence the voice reads". Level 1 short vowels ... level 8 longer words and Aussie spellings.
+  var W = {
+    1: [
+      'cat|The cat is asleep on the mat.', 'dog|My dog loves to dig in the sand.', 'sun|The sun is hot today.', 'hat|Wear your hat at lunch time.',
+      'bed|It is time for bed.', 'pig|The pig rolled in the mud.', 'cup|Pour the milk into the cup.', 'red|A fire truck is red.',
+      'big|An elephant is very big.', 'bus|We ride the bus to school.', 'fox|The fox ran into the bush.', 'jam|I like jam on my toast.',
+      'log|The frog sat on a log.', 'net|Catch the ball in the net.', 'ten|I have ten fingers.', 'six|Six comes after five.',
+      'hop|A kangaroo can hop very fast.', 'run|Run to the tree and back.', 'sit|Please sit on the mat.', 'map|The map shows the way.',
+      'mum|My mum makes the best pancakes.', 'dad|Dad took us to the beach.', 'wet|My socks got wet in the rain.', 'zip|Zip up your bag.',
+      'bag|Put your lunch in your bag.', 'box|The toys are in the box.', 'hen|The hen laid an egg.', 'lid|Put the lid on the jar.',
+      'mud|The car is covered in mud.', 'pen|Write your name with a pen.', 'web|The spider made a web.', 'fun|The party was so much fun.'
+    ],
+    2: [
+      'ship|The ship sailed across the sea.', 'shop|We went to the shop for bread.', 'fish|A fish swims in the water.', 'dish|Wash the dish in the sink.',
+      'chip|Can I have a hot chip?', 'chop|Chop the carrot into little bits.', 'much|Thank you very much.', 'lunch|We eat lunch under the tree.',
+      'thin|The pencil line is very thin.', 'that|Look at that big wave!', 'this|This is my favourite book.', 'with|Come and play with me.',
+      'bath|The baby splashed in the bath.', 'duck|The duck swam across the pond.', 'back|Come back home before dark.', 'sock|I lost one sock.',
+      'kick|Kick the footy as far as you can.', 'ring|The phone began to ring.', 'sing|Let us sing a song.', 'long|A snake has a long body.',
+      'bell|The school bell rang.', 'doll|She brushed her doll\'s hair.', 'hill|We rolled down the hill.', 'kiss|Give Nana a kiss goodbye.',
+      'mess|My room is a big mess.', 'off|Turn off the light.', 'song|That is my favourite song.', 'king|The king wore a gold crown.',
+      'thick|The book is very thick.', 'shell|I found a shell at the beach.', 'when|When is your birthday?', 'chick|The chick came out of the egg.'
+    ],
+    3: [
+      'frog|The frog jumped into the pond.', 'flag|The flag waved in the wind.', 'crab|The crab walked sideways.', 'drum|Bang the drum loudly.',
+      'swim|I can swim in the pool.', 'snap|Snap the stick in half.', 'stop|Stop at the red light.', 'step|Watch the step!',
+      'plan|We made a plan for the day.', 'grin|He had a big grin on his face.', 'trip|We went on a trip to the zoo.', 'clap|Clap your hands to the beat.',
+      'spot|The dog has a black spot.', 'slip|Be careful not to slip on the ice.', 'black|The night sky is black.', 'brush|Brush your teeth every night.',
+      'jump|How high can you jump?', 'hand|Put up your hand to ask.', 'lamp|Turn on the lamp to read.', 'milk|Cows give us milk.',
+      'tent|We slept in a tent.', 'nest|The bird sat in its nest.', 'best|You are my best friend.', 'desk|My books are on my desk.',
+      'think|Think hard about the answer.', 'plant|Water the plant every day.', 'sand|We built a castle in the sand.', 'wind|The wind blew my hat away.',
+      'smell|I love the smell of rain.', 'stamp|Put a stamp on the letter.', 'crust|I ate the crust of my sandwich.', 'trunk|An elephant has a long trunk.'
+    ],
+    4: [
+      'cake|We ate chocolate cake at the party.', 'make|Let us make a cubby house.', 'game|We played a fun game.', 'gate|Shut the gate so the dog stays in.',
+      'lake|Ducks swim on the lake.', 'name|What is your name?', 'bike|I rode my bike to the park.', 'kite|The kite flew up high.',
+      'time|What time is it?', 'five|I am five times better at this now.', 'nine|Nine comes after eight.', 'ride|Can I have a ride on your scooter?',
+      'home|It is time to go home.', 'bone|The dog buried a bone.', 'rope|Climb up the rope.', 'nose|A koala has a big black nose.',
+      'note|Write a note to your friend.', 'cube|An ice cube is cold.', 'tune|Hum a happy tune.', 'huge|A whale is huge.',
+      'plane|The plane flew over our house.', 'smile|You have a lovely smile.', 'stone|I skipped a stone across the water.', 'shape|A circle is a round shape.',
+      'snake|A snake slid under the rock.', 'slide|Go down the slide at the park.', 'white|Clouds are white and fluffy.', 'these|These shoes are too small.',
+      'those|Can I have one of those?', 'shine|The stars shine at night.', 'brave|The brave firefighter saved the cat.', 'whale|A whale swam past the boat.'
+    ],
+    5: [
+      'rain|The rain fell all day.', 'train|We caught the train to the city.', 'paint|Paint a picture of your family.', 'wait|Wait for me at the gate.',
+      'play|Can you come out to play?', 'day|Today is a sunny day.', 'stay|Stay close to me.', 'away|The bird flew away.',
+      'tree|A koala sleeps in a tree.', 'green|Grass is green.', 'sleep|Babies sleep a lot.', 'feet|I have two feet.',
+      'sea|Dolphins swim in the sea.', 'eat|What would you like to eat?', 'beach|We went to the beach on Saturday.', 'read|I love to read books.',
+      'boat|We went fishing on a boat.', 'coat|Wear your coat, it is cold.', 'road|Look both ways before you cross the road.', 'snow|Snow is cold and white.',
+      'grow|Plants need water to grow.', 'slow|A snail is very slow.', 'light|Turn on the light.', 'night|Owls hunt at night.',
+      'bright|The sun is very bright.', 'moon|The moon is up in the sky.', 'food|What is your favourite food?', 'spoon|Eat your soup with a spoon.',
+      'book|This book is about dinosaurs.', 'look|Look at that rainbow!', 'cool|That is a really cool trick.', 'cow|The cow said moo.',
+      'now|We have to go now.', 'house|My house has a red door.', 'out|Let us go out to play.', 'round|A ball is round.',
+      'boy|The boy kicked the ball.', 'toy|My favourite toy is a robot.', 'coin|I found a gold coin.', 'point|Point to the biggest number.'
+    ],
+    6: [
+      'said|Mum said it is time for dinner.', 'was|It was a hot day.', 'were|We were at the park.', 'what|What is your favourite colour?',
+      'where|Where are my shoes?', 'there|Put the box over there.', 'their|The kids rode their bikes.', 'they|They are my friends.',
+      'because|I am happy because it is my birthday.', 'friend|My friend sits next to me.', 'people|Lots of people were at the beach.', 'could|Could you help me please?',
+      'would|Would you like a drink?', 'should|You should wear a hat in the sun.', 'come|Come and see my drawing.', 'some|Can I have some water?',
+      'one|I have one sister.', 'two|I have two eyes.', 'once|Once upon a time there was a dragon.', 'who|Who wants to play?',
+      'any|Do you have any pets?', 'many|How many apples are there?', 'very|It is very hot today.', 'again|Read it again please!',
+      'every|I brush my teeth every day.', 'does|Does your dog like to swim?', 'your|Is this your hat?', 'laugh|That joke made me laugh.',
+      'school|I ride my bike to school.', 'little|A little mouse ran past.', 'love|I love my family.', 'water|Drink lots of water.'
+    ],
+    7: [
+      'jumping|The kangaroo is jumping.', 'running|We are running in a race.', 'swimming|I am swimming at the pool.', 'played|We played footy after school.',
+      'jumped|The cat jumped onto the fence.', 'wanted|I wanted to win the race.', 'bigger|My brother is bigger than me.', 'faster|A cheetah is faster than a horse.',
+      'happy|I feel happy today.', 'funny|That clown is so funny.', 'sunny|It is a sunny day.', 'rabbit|The rabbit hopped away.',
+      'kitten|The kitten played with the wool.', 'pencil|Sharpen your pencil.', 'family|I love my family.', 'animal|What is your favourite animal?',
+      'birthday|Happy birthday to you!', 'holiday|We went camping on the holiday.', 'shopping|We went shopping for new shoes.', 'sleeping|The baby is sleeping.',
+      'helped|I helped Dad wash the car.', 'looked|We looked for the lost ball.', 'kangaroo|A kangaroo has a pouch.', 'koala|A koala eats gum leaves.',
+      'summer|Summer is the hottest season.', 'garden|We grow tomatoes in the garden.', 'monster|The monster was green and fuzzy.', 'rocket|The rocket blasted into space.',
+      'dinner|We have pasta for dinner.', 'sister|My sister is seven.', 'number|Pick a number from one to ten.', 'button|Press the red button.'
+    ],
+    8: [
+      'colour|What colour is your bike?', 'favourite|Blue is my favourite colour.', 'neighbour|Our neighbour has a big dog.', 'centre|Stand in the centre of the circle.',
+      'metre|The pool is one metre deep.', 'maths|Maths is my favourite subject.', 'beautiful|What a beautiful sunset.', 'together|Let us build it together.',
+      'different|Every snowflake is different.', 'today|Today we are going to the zoo.', 'tomorrow|Tomorrow is Saturday.', 'morning|I eat breakfast in the morning.',
+      'afternoon|We swim in the afternoon.', 'everyone|Everyone clapped and cheered.', 'something|I can hear something in the bush.', 'outside|Let us play outside.',
+      'thought|I thought it was going to rain.', 'through|The train went through the tunnel.', 'enough|Have you had enough to eat?', 'answer|Do you know the answer?',
+      'caught|I caught the ball with one hand.', 'knife|Cut the cake with a knife.', 'write|Write a story about a dragon.', 'island|We sailed to a little island.',
+      'dinosaur|A dinosaur stomped through the jungle.', 'lightning|Lightning flashed in the sky.', 'surprise|We planned a surprise party.', 'friendly|The dog is very friendly.',
+      'travelled|We travelled to the city.', 'organise|Help me organise my toys.', 'humour|Dad has a funny sense of humour.', 'harbour|Boats are tied up in the harbour.'
+    ]
+  };
+  var words = [], seen = {};
+  for (var lv = 1; lv <= 8; lv++) for (var i = 0; i < W[lv].length; i++) {
+    var p = W[lv][i].split('|'); if (seen[p[0]]) continue; seen[p[0]] = 1;
+    words.push({ w: p[0], s: p[1], lv: lv });
+  }
+
+  // ---------------------------------------------------------------- word problems (read out in full)
+  // sk = which maths skill it belongs to, a = answer, d = rough difficulty 0..100
+  var stories = [
+    ['add10', 4, 'Mia has 3 shells. She finds 1 more. How many shells does she have now?', 10],
+    ['add10', 7, 'There are 4 ducks in the pond. 3 more ducks fly in. How many ducks are there now?', 20],
+    ['sub10', 5, 'Sam had 8 lollies. He ate 3 of them. How many lollies are left?', 20],
+    ['sub10', 2, 'There were 6 birds on a fence. 4 flew away. How many birds are still on the fence?', 30],
+    ['add20', 12, 'Ella scored 7 goals. Then she scored 5 more. How many goals did she score?', 30],
+    ['add20', 15, 'A kangaroo hopped 9 times, then hopped 6 more times. How many hops is that?', 40],
+    ['sub20', 8, 'There were 15 sausages on the barbecue. The family ate 7. How many are left?', 40],
+    ['sub20', 9, 'Jack had 17 stickers. He gave 8 to his friend. How many stickers does Jack have now?', 50],
+    ['add100', 45, 'A koala climbed 20 metres, rested, then climbed 25 metres more. How far did it climb?', 50],
+    ['add100', 63, 'The class read 38 books in term one and 25 books in term two. How many books is that altogether?', 70],
+    ['sub100', 26, 'There were 50 people at the pool. 24 people went home. How many people are still at the pool?', 60],
+    ['sub100', 37, 'Grandpa picked 64 mangoes. He gave away 27. How many mangoes does he have left?', 80],
+    ['groups', 15, 'There are 3 plates. Each plate has 5 lamingtons. How many lamingtons are there altogether?', 40],
+    ['groups', 20, 'A starfish has 5 arms. How many arms do 4 starfish have?', 50],
+    ['groups', 12, 'There are 6 kids. Each kid has 2 shoes. How many shoes are there?', 30],
+    ['groups', 30, 'Mum bought 3 packets of pencils. Each packet has 10 pencils. How many pencils did she buy?', 40],
+    ['groups', 24, 'There are 4 cars. Each car has 6 people in it. How many people are there?', 70],
+    ['share', 4, 'Share 12 strawberries equally between 3 friends. How many strawberries does each friend get?', 50],
+    ['share', 5, 'Dad cut a pizza into 10 slices and shared them equally between 2 kids. How many slices does each kid get?', 40],
+    ['share', 6, 'There are 24 chairs. The teacher puts them into 4 equal rows. How many chairs are in each row?', 70],
+    ['money', 50, 'An ice block costs 50 cents. Lily pays with a 1 dollar coin. How many cents change does she get?', 70],
+    ['money', 7, 'A toy costs 5 dollars and a book costs 2 dollars. How many dollars is that altogether?', 40],
+    ['double', 16, 'Noah has 8 marbles. His sister has double that number. How many marbles does his sister have?', 40],
+    ['double', 9, 'There are 18 biscuits. Half of them are chocolate. How many chocolate biscuits are there?', 50],
+    ['time', 3, 'The movie starts at 1 o\'clock and finishes 2 hours later. At what o\'clock does it finish?', 50],
+    ['add20', 13, 'At the beach, Ava saw 6 crabs and 7 seagulls. How many animals did she see?', 40],
+    ['sub20', 6, 'There are 14 kids in the pool. 8 kids get out for lunch. How many kids are still in the pool?', 50],
+    ['add100', 90, 'Our team scored 40 points in the first half and 50 in the second half. How many points did we score?', 50],
+    ['groups', 18, 'A tricycle has 3 wheels. How many wheels do 6 tricycles have?', 70],
+    ['share', 3, 'Nine puppies are shared equally between 3 baskets. How many puppies go in each basket?', 50],
+    ['times', 40, 'Each box holds 10 eggs. How many eggs are in 4 boxes?', 50],
+    ['times', 21, 'There are 7 days in a week. How many days are in 3 weeks?', 80]
+  ];
+  stories = stories.map(function (s, i) { return { id: 'st' + i, sk: s[0], a: s[1], t: s[2], d: s[3] }; });
+
+  // ---------------------------------------------------------------- sticker album
+  // e = emoji, r = rarity 1 common, 2 rare, 3 legendary
+  var stickers = [
+    ['koala', '🐨', 'Koala', 1, 'Koalas sleep for up to twenty hours a day, and they only eat gum leaves.'],
+    ['roo', '🦘', 'Kangaroo', 1, 'A baby kangaroo is called a joey, and it lives in its mum\'s pouch.'],
+    ['croc', '🐊', 'Saltwater croc', 2, 'Saltwater crocodiles are the biggest reptiles in the world.'],
+    ['shark', '🦈', 'Great white shark', 2, 'Sharks have been around since before the dinosaurs.'],
+    ['turtle', '🐢', 'Sea turtle', 1, 'Sea turtles swim back to the same beach where they hatched to lay their eggs.'],
+    ['parrot', '🦜', 'Rainbow lorikeet', 1, 'Rainbow lorikeets have a brush tongue for drinking nectar from flowers.'],
+    ['snake', '🐍', 'Carpet python', 1, 'Carpet pythons can climb trees and swim really well.'],
+    ['lizard', '🦎', 'Frill necked lizard', 2, 'Frill necked lizards open a big frill around their neck to scare enemies away.'],
+    ['dolphin', '🐬', 'Dolphin', 1, 'Dolphins talk to each other with clicks and whistles.'],
+    ['whale', '🐳', 'Humpback whale', 2, 'Humpback whales swim past the Gold Coast every winter and sing long songs.'],
+    ['crab', '🦀', 'Soldier crab', 1, 'Soldier crabs march across the sand in huge armies.'],
+    ['octopus', '🐙', 'Octopus', 2, 'An octopus has three hearts and blue blood.'],
+    ['owl', '🦉', 'Powerful owl', 2, 'Owls can turn their heads almost all the way around.'],
+    ['bat', '🦇', 'Flying fox', 1, 'Flying foxes are bats that eat fruit and help plant new trees.'],
+    ['bee', '🐝', 'Native bee', 1, 'Some Australian native bees have no sting at all.'],
+    ['butterfly', '🦋', 'Ulysses butterfly', 2, 'The Ulysses butterfly has bright electric blue wings.'],
+    ['frog', '🐸', 'Green tree frog', 1, 'Green tree frogs have sticky toe pads for climbing up windows.'],
+    ['penguin', '🐧', 'Little penguin', 2, 'Little penguins are the smallest penguins in the world.'],
+    ['trex', '🦖', 'T. rex', 3, 'A T. rex had teeth as big as bananas.'],
+    ['dino', '🦕', 'Long neck dinosaur', 3, 'Some long neck dinosaurs were longer than three buses.'],
+    ['dragon', '🐉', 'Star dragon', 3, 'Star dragons are legendary. Only the bravest maths heroes find one!'],
+    ['unicorn', '🦄', 'Rainbow unicorn', 3, 'Rainbow unicorns only appear to people who spell really well!'],
+    ['wolf', '🐺', 'Dingo', 2, 'Dingoes are wild dogs. They howl instead of bark.'],
+    ['eagle', '🦅', 'Wedge tailed eagle', 2, 'The wedge tailed eagle is Australia\'s biggest bird of prey.']
+  ].map(function (s) { return { id: s[0], e: s[1], n: s[2], r: s[3], f: s[4] }; });
+
+  var names = ['Sparky', 'Nugget', 'Ziggy', 'Pip', 'Bolt', 'Biscuit', 'Comet', 'Wombo'];
+
+  // ---------------------------------------------------------------- voice lines
+  var L = {
+    // welcome + story
+    welcome: 'Welcome to Hatchling Heroes!',
+    welcome_back: 'Welcome back, hero! Your hatchling missed you.',
+    pick_egg: 'Choose an egg. Something amazing is inside!',
+    hatch_tap: 'Press OK to help it hatch!',
+    hatched: 'It hatched! Say hello to your very own hatchling!',
+    pick_name: 'What should we call your hatchling? Pick a name.',
+    story1: 'The grumpy monsters have stolen the Star Crystals! Answer maths and spelling questions to power up your hatchling, and win them back!',
+    map_hi: 'Where shall we fly next?',
+    mission_go: 'Let\'s go!',
+    warm_hi: 'Time for a warm-up flight! Use the arrows to fly, and zoom through the gate with the right answer!',
+    warm_done: 'Wow, great flying! Now I know just the right level for you. Let\'s go exploring!',
+    world_hi: 'This is your island! Walk up to a glowing portal and press OK to fly.',
+    sp_catch: 'Catch the letters in the right order!',
+    shake: 'Shake it off! Keep flying!',
+    finish: 'Nearly there! Fly through the finish ring!',
+    power_full: 'Power full! Super attack!',
+    shield: 'It has a shield! Only a right answer can break it!',
+    last_q: 'Last one!',
+    // maths prompts
+    m_whatis: 'What is', m_plus: 'plus', m_minus: 'take away', m_times: 'times', m_equals: 'equals', m_something: 'something',
+    m_missing: 'What is the missing number?',
+    m_bond1: 'What goes with', m_bond2: 'to make',
+    m_after: 'What number comes just after', m_before: 'What number comes just before',
+    m_next: 'What number comes next in the pattern?',
+    m_countby: 'Count by', m_s: 's.',
+    m_tens: 'How many tens are in the number', m_ones: 'How many ones are in the number', m_hundreds: 'How many hundreds are in the number',
+    m_blocks: 'What number do these blocks make?',
+    m_biggest: 'Which number is the biggest?', m_smallest: 'Which number is the smallest?',
+    m_odd: 'Which number is odd?', m_even: 'Which number is even?',
+    m_double: 'What is double', m_half: 'What is half of',
+    m_rows: 'How many dots altogether?', m_rowsof: 'rows of',
+    m_share1: 'Share', m_share2: 'between', m_share3: 'friends. How many does each friend get?',
+    m_coins: 'How much money is this altogether?',
+    m_clock: 'What time does the clock say?',
+    m_frac: 'How much of the shape is coloured in?',
+    m_ansis: 'The answer is',
+    m_dollar: 'dollar', m_dollars: 'dollars', m_cents: 'cents',
+    t_oclock: 'o\'clock', t_halfpast: 'half past', t_qpast: 'quarter past', t_qto: 'quarter to',
+    fr_half: 'one half', fr_quarter: 'one quarter', fr_3quarter: 'three quarters', fr_third: 'one third', fr_2third: 'two thirds', fr_whole: 'the whole thing', fr_none: 'none of it',
+    and: 'and',
+    // spelling prompts
+    sp_spell: 'Spell the word', sp_pick: 'Which one is spelt right?', sp_missing: 'Which letters are missing?', sp_build: 'Build the word, one letter at a time.',
+    sp_notthat: 'Not that letter. Try another one!', sp_done: 'You spelt it!', sp_together: 'Let\'s spell it together.',
+    sp_itspelt: 'It\'s spelt',
+    // praise and help
+    y1: 'Yes!', y2: 'Awesome!', y3: 'Smashed it!', y4: 'Ripper!', y5: 'You got it!', y6: 'Brilliant!', y7: 'Correct!', y8: 'Too easy!', y9: 'Legend!', y10: 'Boom!',
+    combo3: 'Three in a row! Combo!', combo5: 'Five in a row! You\'re on fire!', combo10: 'Ten in a row! Unstoppable!',
+    oops: 'Not quite.', tryagain: 'Have another go!', nearly: 'So close!',
+    hint: 'Here\'s a hint. I took away one wrong answer.',
+    // results + rewards
+    r_great: 'Mission complete! Amazing work!', r_good: 'Mission complete! Great job!', r_ok: 'You made it! You\'re getting better every single time.',
+    r_stars: 'You earned stars! Spend them in your Sky Base.',
+    r_levelup: 'Level up!',
+    evolve1: 'Whoa! Your hatchling is evolving!', evolve2: 'It grew wings! Super form!', evolve3: 'Mega form unlocked! Your hatchling is a legend!',
+    chest_pick: 'Treasure! Pick a chest.', chest_open: 'What\'s inside?', chest_sticker: 'A new sticker for your album!', chest_stars: 'A big pile of stars!', chest_item: 'A brand new item!',
+    daily: 'Daily treasure! Here\'s a present for coming back.',
+    unlock_realm: 'A new land has opened!',
+    // boss
+    boss_warn: 'Uh oh. A boss is blocking the way!', boss_go: 'Answer questions to power up your attacks!',
+    boss_super: 'Super attack!', boss_ouch: 'Shields down! Keep going!', boss_win: 'You beat the boss! You won back a Star Crystal!',
+    boss_lose: 'Your hatchling needs a little rest. Let\'s try again! Upgrades in your Sky Base can help.',
+    // shop + base
+    shop_hi: 'Welcome to your Sky Base! Spend your stars on cool upgrades.', shop_buy: 'Bought it!', shop_poor: 'You need more stars for that one. Keep playing!',
+    album_hi: 'Your sticker album. Can you collect them all?',
+    practice_m: 'Quick maths! Let\'s go.', practice_s: 'Quick spelling! Let\'s go.',
+    bye: 'See you next time, hero!',
+    // numbers spoken as parts, letters
+    h1: 'one hundred', h2: 'two hundred', h3: 'three hundred', h4: 'four hundred', h5: 'five hundred', h6: 'six hundred', h7: 'seven hundred', h8: 'eight hundred', h9: 'nine hundred', n1000: 'one thousand'
+  };
+  var ONES = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
+  var TENS = ['', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
+  for (var n = 0; n <= 100; n++) L['n' + n] = n < 20 ? ONES[n] : n === 100 ? 'one hundred' : TENS[Math.floor(n / 10)] + (n % 10 ? ' ' + ONES[n % 10] : '');
+  // whole questions recorded as one natural sentence (the engine falls back to joining word clips when one is missing)
+  var a2, b2;
+  // (the early years, where a young player spends most time: sums within 10, take-aways from 10 or less, bonds to 5 and 10, small doubles and halves)
+  for (a2 = 0; a2 <= 9; a2++) for (b2 = 1; b2 <= 10 && a2 + b2 <= 10; b2++) L['qa_' + a2 + '_' + b2] = 'What is ' + L['n' + a2] + ' plus ' + L['n' + b2] + '?';
+  for (a2 = 2; a2 <= 10; a2++) for (b2 = 1; b2 <= 10 && b2 <= a2; b2++) L['qs_' + a2 + '_' + b2] = 'What is ' + L['n' + a2] + ' take away ' + L['n' + b2] + '?';
+  [5, 10].forEach(function (to) { for (var a3 = 1; a3 < to; a3++) L['qb_' + a3 + '_' + to] = 'What goes with ' + L['n' + a3] + ' to make ' + L['n' + to] + '?'; });
+  for (a2 = 1; a2 <= 10; a2++) { L['qd_' + a2] = 'What is double ' + L['n' + a2] + '?'; L['qh_' + a2 * 2] = 'What is half of ' + L['n' + a2 * 2] + '?'; }
+  var LET = { a: 'ay', b: 'bee', c: 'see', d: 'dee', e: 'ee', f: 'eff', g: 'gee', h: 'aitch', i: 'eye', j: 'jay', k: 'kay', l: 'el', m: 'em', n: 'en', o: 'oh', p: 'pee', q: 'cue', r: 'ar', s: 'ess', t: 'tee', u: 'you', v: 'vee', w: 'double you', x: 'ex', y: 'why', z: 'zed' };
+  for (var k in LET) L['l_' + k] = LET[k] + '.';
+  for (i = 0; i < words.length; i++) { L['w_' + words[i].w] = words[i].w + '.'; L['s_' + words[i].w] = words[i].s; }
+  for (i = 0; i < stories.length; i++) L[stories[i].id] = stories[i].t;
+  for (i = 0; i < stickers.length; i++) L['k_' + stickers[i].id] = stickers[i].n + '! ' + stickers[i].f;
+  for (i = 0; i < names.length; i++) L['nm_' + names[i].toLowerCase()] = 'Go ' + names[i] + '!';
+  var BOSSL = {
+    b1: ['I am Captain Pinch! Nobody gets past my claws!', 'Ouch! My claws!', 'Nooo! Take your crystal, you clever thing!'],
+    b2: ['I am Grumblevine! My vines will tangle you up!', 'Ow! My leaves!', 'You chopped me down! Fine, take the crystal!'],
+    b3: ['Gloomfang is my name, and darkness is my game!', 'Eek! Too bright!', 'I am going back to sleep. Take your crystal!'],
+    b4: ['I am Magmaw! I will melt your brains with hard questions!', 'Sizzle! That hurt!', 'I have cooled right down. You win!'],
+    b5: ['Glitchbot three thousand online. You cannot compute me!', 'Error! Error!', 'System shutting down. Crystal returned. You are the champion!']
+  };
+  for (var b in BOSSL) { L[b + '_in'] = BOSSL[b][0]; L[b + '_hit'] = BOSSL[b][1]; L[b + '_out'] = BOSSL[b][2]; }
+
+  return { words: words, stories: stories, stickers: stickers, names: names, lines: L };
+})();
+if (typeof module !== 'undefined' && module.exports) module.exports = MQ_DATA; else window.MQ_DATA = MQ_DATA;

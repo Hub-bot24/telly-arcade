@@ -1,0 +1,200 @@
+/*
+ * Real sky maths, small enough for a TV:
+ *  - sun and moon positions (accurate to about a degree) and the moon's phase
+ *  - the ~110 brightest stars, Aussie star patterns and the Milky Way band
+ *  - the International Space Station from its published orbit (TLE),
+ *    with Earth's flattening (J2) taken into account. Good to about a minute.
+ * No libraries. ES5.
+ */
+(function () {
+  'use strict';
+  var D2R = Math.PI / 180, R2D = 180 / Math.PI;
+  function norm360(x) { x %= 360; return x < 0 ? x + 360 : x; }
+  function jd(date) { return date.getTime() / 86400000 + 2440587.5; }
+  function gmst(date) { return norm360(280.46061837 + 360.98564736629 * (jd(date) - 2451545.0)); }
+
+  function eclToEq(lam, beta, eps) {
+    var l = lam * D2R, b = beta * D2R, e = eps * D2R;
+    var ra = Math.atan2(Math.sin(l) * Math.cos(e) - Math.tan(b) * Math.sin(e), Math.cos(l));
+    var dec = Math.asin(Math.sin(b) * Math.cos(e) + Math.cos(b) * Math.sin(e) * Math.sin(l));
+    return { ra: norm360(ra * R2D), dec: dec * R2D };
+  }
+  function sun(date) {
+    var n = jd(date) - 2451545;
+    var L = norm360(280.460 + 0.9856474 * n), g = norm360(357.528 + 0.9856003 * n) * D2R;
+    var lam = L + 1.915 * Math.sin(g) + 0.020 * Math.sin(2 * g);
+    var eq = eclToEq(lam, 0, 23.439 - 0.0000004 * n);
+    eq.lam = lam;
+    return eq;
+  }
+  function moon(date) {
+    var d = jd(date) - 2451545;
+    var L = norm360(218.316 + 13.176396 * d);
+    var M = norm360(134.963 + 13.064993 * d) * D2R;
+    var F = norm360(93.272 + 13.229350 * d) * D2R;
+    var Ms = norm360(357.529 + 0.98560028 * d) * D2R;
+    var Dm = norm360(297.850 + 12.190749 * d) * D2R;
+    var lam = L + 6.289 * Math.sin(M) + 1.274 * Math.sin(2 * Dm - M) + 0.658 * Math.sin(2 * Dm) -
+      0.186 * Math.sin(Ms) + 0.214 * Math.sin(2 * M) - 0.114 * Math.sin(2 * F);
+    var beta = 5.128 * Math.sin(F);
+    var eq = eclToEq(lam, beta, 23.439 - 0.0000004 * d);
+    eq.lam = lam;
+    return eq;
+  }
+  function moonPhase(date) {
+    var el = norm360(moon(date).lam - sun(date).lam); // 0 new, 180 full
+    var frac = (1 - Math.cos(el * D2R)) / 2;
+    var name = el < 8 || el > 352 ? 'New moon' : el < 82 ? 'Waxing crescent' : el < 98 ? 'First quarter' :
+      el < 172 ? 'Waxing gibbous' : el < 188 ? 'Full moon' : el < 262 ? 'Waning gibbous' : el < 278 ? 'Last quarter' : 'Waning crescent';
+    return { frac: frac, elong: el, waxing: el < 180, name: name };
+  }
+  function altaz(ra, dec, date, lat, lon, lst) {
+    if (lst == null) lst = norm360(gmst(date) + lon);
+    var H = (lst - ra) * D2R, d = dec * D2R, p = lat * D2R;
+    var sa = Math.sin(p) * Math.sin(d) + Math.cos(p) * Math.cos(d) * Math.cos(H);
+    var alt = Math.asin(sa);
+    var az = Math.atan2(-Math.sin(H) * Math.cos(d), Math.cos(p) * Math.sin(d) - Math.sin(p) * Math.cos(d) * Math.cos(H));
+    return { alt: alt * R2D, az: norm360(az * R2D) };
+  }
+
+  // name, RA (hours), Dec (deg), magnitude
+  var STARS = [
+    ['Sirius', 6.752, -16.72, -1.46], ['Canopus', 6.399, -52.70, -0.74], ['Rigil Kentaurus', 14.660, -60.83, -0.27],
+    ['Arcturus', 14.261, 19.18, -0.05], ['Vega', 18.616, 38.78, 0.03], ['Capella', 5.278, 46.00, 0.08],
+    ['Rigel', 5.242, -8.20, 0.13], ['Procyon', 7.655, 5.22, 0.34], ['Achernar', 1.629, -57.24, 0.46],
+    ['Betelgeuse', 5.919, 7.41, 0.50], ['Hadar', 14.064, -60.37, 0.61], ['Altair', 19.846, 8.87, 0.76],
+    ['Acrux', 12.443, -63.10, 0.77], ['Aldebaran', 4.599, 16.51, 0.86], ['Antares', 16.490, -26.43, 0.96],
+    ['Spica', 13.420, -11.16, 0.97], ['Pollux', 7.755, 28.03, 1.14], ['Fomalhaut', 22.961, -29.62, 1.16],
+    ['Deneb', 20.690, 45.28, 1.25], ['Mimosa', 12.795, -59.69, 1.25], ['Regulus', 10.140, 11.97, 1.35],
+    ['Adhara', 6.977, -28.97, 1.50], ['Castor', 7.577, 31.89, 1.58], ['Shaula', 17.560, -37.10, 1.62],
+    ['Gacrux', 12.519, -57.11, 1.63], ['Bellatrix', 5.419, 6.35, 1.64], ['Elnath', 5.438, 28.61, 1.65],
+    ['Miaplacidus', 9.220, -69.72, 1.67], ['Alnilam', 5.604, -1.20, 1.69], ['Alnair', 22.137, -46.96, 1.73],
+    ['Alnitak', 5.679, -1.94, 1.77], ['Alioth', 12.900, 55.96, 1.77], ['Mirfak', 3.405, 49.86, 1.79],
+    ['Dubhe', 11.062, 61.75, 1.79], ['Wezen', 7.140, -26.39, 1.83], ['Sargas', 17.622, -43.00, 1.86],
+    ['Kaus Australis', 18.403, -34.38, 1.85], ['Avior', 8.375, -59.51, 1.86], ['Alkaid', 13.792, 49.31, 1.86],
+    ['Menkalinan', 5.992, 44.95, 1.90], ['Atria', 16.811, -69.03, 1.91], ['Alhena', 6.629, 16.40, 1.92],
+    ['Peacock', 20.427, -56.74, 1.94], ['Delta Velorum', 8.745, -54.71, 1.96], ['Mirzam', 6.378, -17.96, 1.98],
+    ['Alphard', 9.460, -8.66, 1.98], ['Hamal', 2.120, 23.46, 2.00], ['Diphda', 0.727, -17.99, 2.04],
+    ['Nunki', 18.921, -26.30, 2.05], ['Menkent', 14.111, -36.37, 2.06], ['Alpheratz', 0.140, 29.09, 2.06],
+    ['Mirach', 1.162, 35.62, 2.05], ['Saiph', 5.796, -9.67, 2.07], ['Kochab', 14.845, 74.16, 2.08],
+    ['Rasalhague', 17.582, 12.56, 2.08], ['Algol', 3.136, 40.96, 2.09], ['Almach', 2.065, 42.33, 2.10],
+    ['Denebola', 11.818, 14.57, 2.13], ['Tiaki', 22.711, -46.88, 2.07], ['Muhlifain', 12.692, -48.96, 2.20],
+    ['Naos', 8.060, -40.00, 2.21], ['Aspidiske', 9.285, -59.28, 2.21], ['Suhail', 9.133, -43.43, 2.21],
+    ['Alphecca', 15.578, 26.71, 2.22], ['Mintaka', 5.533, -0.30, 2.23], ['Sadr', 20.370, 40.26, 2.23],
+    ['Schedar', 0.675, 56.54, 2.24], ['Eltanin', 17.943, 51.49, 2.24], ['Dschubba', 16.006, -22.62, 2.29],
+    ['Larawag', 16.836, -34.29, 2.29], ['Alpha Lupi', 14.699, -47.39, 2.30], ['Eta Centauri', 14.592, -42.16, 2.31],
+    ['Merak', 11.031, 56.38, 2.37], ['Ankaa', 0.438, -42.31, 2.40], ['Girtab', 17.708, -39.03, 2.39],
+    ['Enif', 21.736, 9.88, 2.40], ['Scheat', 23.063, 28.08, 2.42], ['Sabik', 17.173, -15.72, 2.43],
+    ['Phecda', 11.897, 53.69, 2.44], ['Aludra', 7.402, -29.30, 2.45], ['Markeb', 9.368, -55.01, 2.47],
+    ['Markab', 23.079, 15.21, 2.48], ['Menkar', 3.038, 4.09, 2.54], ['Zeta Centauri', 13.926, -47.29, 2.55],
+    ['Acrab', 16.090, -19.81, 2.56], ['Zosma', 11.235, 20.52, 2.56], ['Arneb', 5.546, -17.82, 2.58],
+    ['Gienah', 12.263, -17.54, 2.59], ['Ascella', 19.044, -29.88, 2.60], ['Zubeneschamali', 15.283, -9.38, 2.61],
+    ['Unukalhai', 15.738, 6.43, 2.63], ['Epsilon Crucis', 12.356, -60.40, 3.59], ['Delta Crucis', 12.252, -58.75, 2.79],
+    ['Kaus Media', 18.350, -29.83, 2.70], ['Kaus Borealis', 18.466, -25.42, 2.81], ['Tau Sagittarii', 19.116, -27.67, 3.32],
+    ['Phi Sagittarii', 18.761, -26.99, 3.17], ['Sigma Scorpii', 16.353, -25.59, 2.89], ['Tau Scorpii', 16.598, -28.22, 2.82],
+    ['Mu Scorpii', 16.864, -38.05, 3.00], ['Zeta Scorpii', 16.910, -42.36, 3.62], ['Eta Scorpii', 17.203, -43.24, 3.33],
+    ['Iota Scorpii', 17.793, -40.13, 2.99], ['Pi Scorpii', 15.981, -26.11, 2.89], ['Theta Orionis', 5.588, -5.39, 4.0],
+    ['Iota Orionis', 5.590, -5.91, 2.77], ['Alcyone', 3.791, 24.11, 2.87], ['Beta Trianguli Australis', 15.919, -63.43, 2.85],
+    ['Gamma Trianguli Australis', 15.315, -68.68, 2.89]
+  ];
+  // star patterns, by name pairs. Labels are the names Aussies use.
+  var LINES = {
+    'Southern Cross': [['Acrux', 'Gacrux'], ['Mimosa', 'Delta Crucis']],
+    'The Pointers': [['Rigil Kentaurus', 'Hadar']],
+    'The Saucepan': [['Alnitak', 'Alnilam'], ['Alnilam', 'Mintaka'], ['Alnilam', 'Iota Orionis'], ['Theta Orionis', 'Iota Orionis']],
+    'Orion': [['Betelgeuse', 'Bellatrix'], ['Bellatrix', 'Mintaka'], ['Betelgeuse', 'Alnitak'], ['Alnitak', 'Saiph'], ['Mintaka', 'Rigel'], ['Saiph', 'Rigel']],
+    'Scorpius': [['Acrab', 'Dschubba'], ['Dschubba', 'Pi Scorpii'], ['Dschubba', 'Sigma Scorpii'], ['Sigma Scorpii', 'Antares'], ['Antares', 'Tau Scorpii'],
+      ['Tau Scorpii', 'Larawag'], ['Larawag', 'Mu Scorpii'], ['Mu Scorpii', 'Zeta Scorpii'], ['Zeta Scorpii', 'Eta Scorpii'], ['Eta Scorpii', 'Sargas'],
+      ['Sargas', 'Iota Scorpii'], ['Iota Scorpii', 'Girtab'], ['Girtab', 'Shaula']],
+    'The Teapot': [['Kaus Australis', 'Kaus Media'], ['Kaus Media', 'Kaus Borealis'], ['Kaus Media', 'Phi Sagittarii'], ['Phi Sagittarii', 'Nunki'],
+      ['Nunki', 'Tau Sagittarii'], ['Tau Sagittarii', 'Ascella'], ['Ascella', 'Phi Sagittarii'], ['Ascella', 'Kaus Australis']],
+    'Southern Triangle': [['Atria', 'Beta Trianguli Australis'], ['Beta Trianguli Australis', 'Gamma Trianguli Australis'], ['Gamma Trianguli Australis', 'Atria']]
+  };
+  var CLUSTERS = [
+    { name: 'Seven Sisters', ra: 3.79, dec: 24.1, r: 1.2 },
+    { name: 'Large Magellanic Cloud', ra: 5.39, dec: -69.8, r: 4.5 },
+    { name: 'Small Magellanic Cloud', ra: 0.88, dec: -72.8, r: 2.6 },
+    { name: 'Emu in the Sky', ra: 12.85, dec: -62.5, r: 0, dark: true } // the Coalsack: the Emu's head
+  ];
+  // points along the Milky Way (galactic plane, b = 0), brighter towards the centre
+  function milkyWay() {
+    var out = [], aG = 192.85948 * D2R, dG = 27.12825 * D2R, lN = 122.93192 * D2R;
+    for (var l = 0; l < 360; l += 4) {
+      for (var b = -8; b <= 8; b += 8) {
+        var L = l * D2R, B = b * D2R;
+        var sd = Math.sin(dG) * Math.sin(B) + Math.cos(dG) * Math.cos(B) * Math.cos(lN - L);
+        var dec = Math.asin(sd);
+        var ra = aG + Math.atan2(Math.cos(B) * Math.sin(lN - L), Math.cos(dG) * Math.sin(B) - Math.sin(dG) * Math.cos(B) * Math.cos(lN - L));
+        var bright = 0.35 + 0.65 * Math.pow(Math.cos((l > 180 ? l - 360 : l) * D2R / 2), 4);
+        out.push({ ra: norm360(ra * R2D), dec: dec * R2D, w: b === 0 ? 1 : 0.55, k: bright });
+      }
+    }
+    return out;
+  }
+
+  // ---------- ISS ----------
+  var MU = 398600.4418, RE = 6378.137, J2 = 1.08262668e-3;
+  function parseTLE(l1, l2) {
+    var yy = +l1.substr(18, 2), day = parseFloat(l1.substr(20, 12));
+    var year = yy < 57 ? 2000 + yy : 1900 + yy;
+    return {
+      epoch: Date.UTC(year, 0, 1) + (day - 1) * 86400000,
+      i: parseFloat(l2.substr(8, 8)) * D2R, raan: parseFloat(l2.substr(17, 8)) * D2R,
+      e: parseFloat('0.' + l2.substr(26, 7).replace(/\s/g, '')), argp: parseFloat(l2.substr(34, 8)) * D2R,
+      M: parseFloat(l2.substr(43, 8)) * D2R, n: parseFloat(l2.substr(52, 11))
+    };
+  }
+  function satECI(t, date) {
+    var n = t.n * 2 * Math.PI / 86400, a = Math.pow(MU / (n * n), 1 / 3), e = t.e, i = t.i, p = a * (1 - e * e);
+    var f = 1.5 * J2 * (RE / p) * (RE / p) * n, dt = (date.getTime() - t.epoch) / 1000;
+    var si2 = Math.sin(i) * Math.sin(i);
+    var raan = t.raan - f * Math.cos(i) * dt;
+    var argp = t.argp + f * (2 - 2.5 * si2) * dt;
+    var M = (t.M + (n + f * Math.sqrt(1 - e * e) * (1 - 1.5 * si2)) * dt) % (2 * Math.PI);
+    var E = M;
+    for (var k = 0; k < 8; k++) E = E - (E - e * Math.sin(E) - M) / (1 - e * Math.cos(E));
+    var nu = 2 * Math.atan2(Math.sqrt(1 + e) * Math.sin(E / 2), Math.sqrt(1 - e) * Math.cos(E / 2));
+    var r = a * (1 - e * Math.cos(E)), u = argp + nu;
+    var cO = Math.cos(raan), sO = Math.sin(raan), cu = Math.cos(u), su = Math.sin(u), ci = Math.cos(i), sI = Math.sin(i);
+    return [r * (cO * cu - sO * su * ci), r * (sO * cu + cO * su * ci), r * su * sI];
+  }
+  function satLook(t, date, lat, lon) {
+    var r = satECI(t, date), th = gmst(date) * D2R;
+    var x = r[0] * Math.cos(th) + r[1] * Math.sin(th), y = -r[0] * Math.sin(th) + r[1] * Math.cos(th), z = r[2];
+    var f = 1 / 298.257223563, e2 = f * (2 - f), p = lat * D2R, l = lon * D2R;
+    var N = RE / Math.sqrt(1 - e2 * Math.sin(p) * Math.sin(p));
+    var ox = N * Math.cos(p) * Math.cos(l), oy = N * Math.cos(p) * Math.sin(l), oz = N * (1 - e2) * Math.sin(p);
+    var dx = x - ox, dy = y - oy, dz = z - oz;
+    var E = -Math.sin(l) * dx + Math.cos(l) * dy;
+    var Nn = -Math.sin(p) * Math.cos(l) * dx - Math.sin(p) * Math.sin(l) * dy + Math.cos(p) * dz;
+    var U = Math.cos(p) * Math.cos(l) * dx + Math.cos(p) * Math.sin(l) * dy + Math.sin(p) * dz;
+    var rng = Math.sqrt(E * E + Nn * Nn + U * U);
+    var s = sun(date), sra = s.ra * D2R, sdec = s.dec * D2R;
+    var sv = [Math.cos(sdec) * Math.cos(sra), Math.cos(sdec) * Math.sin(sra), Math.sin(sdec)];
+    var dot = r[0] * sv[0] + r[1] * sv[1] + r[2] * sv[2];
+    var lit = dot > 0 || (r[0] * r[0] + r[1] * r[1] + r[2] * r[2] - dot * dot) > RE * RE;
+    return { alt: Math.asin(U / rng) * R2D, az: norm360(Math.atan2(E, Nn) * R2D), lit: lit };
+  }
+  // Visible passes: ISS above 10°, sunlit, while it's dark where you are.
+  function passes(t, from, hours, lat, lon) {
+    var out = [], cur = null, step = 20000, end = from.getTime() + hours * 3600000;
+    for (var ms = from.getTime(); ms < end; ms += step) {
+      var d = new Date(ms), lk = satLook(t, d, lat, lon);
+      if (lk.alt > 10) {
+        if (!cur) cur = { start: d, startAz: lk.az, max: lk.alt, maxAt: d, seen: false };
+        if (lk.alt > cur.max) { cur.max = lk.alt; cur.maxAt = d; }
+        var sa = altaz(sun(d).ra, sun(d).dec, d, lat, lon).alt;
+        if (lk.lit && sa < -6) cur.seen = true;
+        cur.end = d; cur.endAz = lk.az;
+      } else if (cur) { if (cur.seen) out.push(cur); cur = null; }
+    }
+    if (cur && cur.seen) out.push(cur);
+    return out;
+  }
+
+  window.ASTRO = {
+    sun: sun, moon: moon, moonPhase: moonPhase, altaz: altaz, gmst: gmst,
+    stars: STARS, lines: LINES, clusters: CLUSTERS, milkyWay: milkyWay,
+    parseTLE: parseTLE, satLook: satLook, passes: passes
+  };
+})();

@@ -1,0 +1,159 @@
+/* Sample data for the browser preview only. Not used on the TV. */
+window.DASH_DEMO = true;
+window.DASH_ASSET_BASE = '../';
+// preview/index.html?real = what the TV sees today: NRL off-season, real TheSportsDB team names, no calendar link yet
+var DASH_REAL = /[?&]real/.test(location.search);
+if (DASH_REAL) window.DASH_DEMO_NOCAL = true;
+(function () {
+  var H = 3600000, DAY = 86400000;
+  function p(n) { return n < 10 ? '0' + n : '' + n; }
+  function iso(d, time) { return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + (time === false ? '' : 'T' + p(d.getHours()) + ':' + p(d.getMinutes())); }
+  function today() { var n = new Date(); return new Date(n.getFullYear(), n.getMonth(), n.getDate()); }
+  function addD(d, n) { return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n); }
+  function at(d, h, m) { return new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, m || 0); }
+  function ics(d) { return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + 'T' + p(d.getHours()) + p(d.getMinutes()) + '00'; }
+  function utcStr(d) { return d.toISOString().slice(0, 19); }
+  var WX = window.DASH_SAMPLE_WX || {};
+
+  function weather() {
+    var t = today(), times = [], i;
+    for (i = 0; i < 6; i++) times.push(iso(addD(t, i), false));
+    var hr = new Date().getHours();
+    return {
+      current: {
+        temperature_2m: WX.temp != null ? WX.temp : 28.6, apparent_temperature: 31.2, relative_humidity_2m: 64,
+        weather_code: WX.code != null ? WX.code : 2, cloud_cover: WX.cloud != null ? WX.cloud : 35,
+        wind_speed_10m: 14, wind_direction_10m: 95, is_day: hr >= 5 && hr < 19 ? 1 : 0
+      },
+      hourly: (function () {
+        var o = { time: [], temperature_2m: [], precipitation_probability: [], weather_code: [], is_day: [] }, b = new Date(); b.setMinutes(0, 0, 0);
+        for (var j = 0; j < 26; j++) {
+          var dd = new Date(b.getTime() + j * H), h2 = dd.getHours();
+          o.time.push(iso(dd)); o.temperature_2m.push(22 + 7.5 * Math.sin((h2 - 8) / 24 * 2 * Math.PI));
+          o.precipitation_probability.push(h2 >= 14 && h2 <= 18 ? 35 + (h2 - 14) * 8 : 5);
+          o.weather_code.push(h2 >= 15 && h2 <= 17 ? 80 : h2 > 11 && h2 < 15 ? 2 : 1); o.is_day.push(h2 >= 5 && h2 < 19 ? 1 : 0);
+        }
+        return o;
+      })(),
+      daily: {
+        time: times,
+        weather_code: [2, 95, 80, 1, 3, 61],
+        temperature_2m_max: [30.4, 31.8, 29.1, 28.7, 27.9, 26.5],
+        temperature_2m_min: [21.2, 22.4, 21.6, 20.3, 20.1, 19.8],
+        precipitation_probability_max: [20, 75, 55, 5, 25, 60],
+        uv_index_max: [12.4, 11.1, 9.8, 12.9, 8.6, 7.2],
+        sunrise: [iso(at(t, 4, 46))], sunset: [iso(at(t, 18, 31))]
+      }
+    };
+  }
+  function marine() {
+    var start = addD(today(), -1), time = [], sl = [], wh = [], i;
+    var ref = at(today(), 9, 40).getTime();
+    for (i = 0; i < 72; i++) {
+      var d = new Date(start.getTime() + i * H), x = (d.getTime() - ref) / H;
+      time.push(iso(d));
+      sl.push(+(0.62 * Math.cos(2 * Math.PI * x / 12.42) + 0.12 * Math.cos(2 * Math.PI * x / 24.84)).toFixed(3));
+      wh.push(+(1.25 + 0.2 * Math.sin(i / 7)).toFixed(2));
+    }
+    function fill(v) { var a = []; for (var j = 0; j < 72; j++) a.push(v); return a; }
+    return { hourly: {
+      time: time, wave_height: wh, wave_period: fill(9.6), wave_direction: fill(112),
+      swell_wave_height: fill(1.1), swell_wave_period: fill(10.4), swell_wave_direction: fill(128),
+      sea_level_height_msl: sl, sea_surface_temperature: fill(25.4)
+    } };
+  }
+  function nrl(past) {
+    var t = today();
+    if (DASH_REAL) return past ? { events: [
+      { strHomeTeam: 'Brisbane Broncos', strAwayTeam: 'Melbourne Storm', intHomeScore: '26', intAwayScore: '22', strTimestamp: utcStr(at(addD(t, -52), 19, 30)), intRound: '27', strStatus: 'Match Finished' }] } : { events: [] };
+    if (past) return { events: [
+      { strHomeTeam: 'Brisbane Broncos', strAwayTeam: 'Melbourne Storm', intHomeScore: '26', intAwayScore: '18', strTimestamp: utcStr(at(addD(t, -4), 19, 50)), intRound: '12', strStatus: 'Match Finished', strVenue: 'Suncorp Stadium' },
+      { strHomeTeam: 'Penrith Panthers', strAwayTeam: 'Sydney Roosters', intHomeScore: '14', intAwayScore: '20', strTimestamp: utcStr(at(addD(t, -3), 18, 0)), intRound: '12', strStatus: 'Match Finished' },
+      { strHomeTeam: 'Dolphins', strAwayTeam: 'Gold Coast Titans', intHomeScore: '32', intAwayScore: '12', strTimestamp: utcStr(at(addD(t, -3), 15, 0)), intRound: '12', strStatus: 'Match Finished' },
+      { strHomeTeam: 'South Sydney Rabbitohs', strAwayTeam: 'Canterbury-Bankstown Bulldogs', intHomeScore: '16', intAwayScore: '22', strTimestamp: utcStr(at(addD(t, -2), 16, 5)), intRound: '12', strStatus: 'Match Finished' },
+      { strHomeTeam: 'Cronulla-Sutherland Sharks', strAwayTeam: 'Parramatta Eels', intHomeScore: '30', intAwayScore: '10', strTimestamp: utcStr(at(addD(t, -2), 18, 15)), intRound: '12', strStatus: 'Match Finished' }
+    ] };
+    return { events: [
+      { strHomeTeam: 'North Queensland Cowboys', strAwayTeam: 'Brisbane Broncos', intHomeScore: null, intAwayScore: null, strTimestamp: utcStr(at(addD(t, 2), 19, 50)), intRound: '13', strStatus: 'Not Started', strVenue: 'Queensland Country Bank Stadium' }
+    ] };
+  }
+  function intl(id, past) {
+    var t = today();
+    if (DASH_REAL) {
+      var E = function (h, a, hs, as, d, venue) { return { strHomeTeam: h, strAwayTeam: a, intHomeScore: hs, intAwayScore: as, strTimestamp: utcStr(d), strStatus: hs == null ? 'Not Started' : 'Match Finished', strVenue: venue }; };
+      if (id === '5852') return past ? { events: [E('Wales Rugby Union', 'Australia Rugby Union', '26', '29', at(addD(t, -3), 2, 10))] }
+        : { events: [E('Italy Rugby', 'Fiji Rugby', null, null, at(addD(t, 3), 2, 40), 'Twickenham Stadium')] };
+      if (id === '5806') return past ? { events: [E('Australia Rugby League', 'New Zealand Rugby League', '32', '12', at(addD(t, -10), 19, 45)), E('Papua New Guinea Rugby League', 'Cook Islands Rugby League', '24', '18', at(addD(t, -11), 16, 0))] } : { events: [] };
+      return { events: [] };
+    }
+    function ev(h, a, hs, as, d, venue) { return { strHomeTeam: h, strAwayTeam: a, intHomeScore: hs, intAwayScore: as, strTimestamp: utcStr(d), strStatus: hs == null ? 'Not Started' : 'Match Finished', strVenue: venue }; }
+    if (id === '5806') return past ? { events: [ev('Australia', 'Tonga', '34', '12', at(addD(t, -4), 19, 45)), ev('England', 'New Zealand', '18', '22', at(addD(t, -5), 17, 0))] }
+      : { events: [ev('Australia', 'New Zealand', null, null, at(addD(t, 3), 19, 45), 'Suncorp Stadium')] };
+    if (id === '5852') return past ? { events: [ev('Ireland', 'Australia', '21', '24', at(addD(t, -3), 4, 10))] }
+      : { events: [ev('England', 'Australia', null, null, at(addD(t, 4), 2, 40), 'Allianz Stadium, Twickenham')] };
+    return { events: [] };
+  }
+  function afl() {
+    var t = today(), g = [];
+    function add(h, a, hs, as, d, done) { g.push({ hteam: h, ateam: a, hscore: hs, ascore: as, unixtime: Math.floor(d.getTime() / 1000), complete: done, round: 14, roundname: 'Round 14', venue: 'Gabba' }); }
+    add('Brisbane Lions', 'Collingwood', 98, 71, at(addD(t, -5), 19, 40), 100);
+    add('Geelong', 'Sydney', 82, 85, at(addD(t, -4), 16, 35), 100);
+    add('Gold Coast', 'Carlton', 91, 64, at(addD(t, -4), 13, 20), 100);
+    add('Fremantle', 'Richmond', 104, 58, at(addD(t, -3), 18, 10), 100);
+    add('Adelaide', 'Port Adelaide', 77, 80, at(addD(t, -3), 13, 45), 100);
+    g.push({ hteam: 'Hawthorn', ateam: 'Brisbane Lions', hscore: null, ascore: null, unixtime: Math.floor(at(addD(t, 3), 19, 25).getTime() / 1000), complete: 0, round: 15, roundname: 'Round 15', venue: 'MCG' });
+    return { games: g };
+  }
+  function calendar() {
+    var t = today(), e = [];
+    function ev(start, end, title, extra) { e.push('BEGIN:VEVENT', 'UID:' + Math.random(), 'DTSTART;TZID=Australia/Brisbane:' + ics(start), 'DTEND;TZID=Australia/Brisbane:' + ics(end), 'SUMMARY:' + title); if (extra) e.push(extra); e.push('END:VEVENT'); }
+    ev(at(t, 17, 30), at(t, 18, 30), 'Footy training');
+    ev(at(t, 19, 0), at(t, 21, 0), 'Dinner at Sam\'s');
+    ev(at(addD(t, 1), 7, 0), at(addD(t, 1), 8, 0), 'Gym with Tom');
+    ev(at(addD(t, 2), 9, 0), at(addD(t, 2), 17, 0), 'Work offsite');
+    ev(at(addD(t, 3), 19, 0), at(addD(t, 3), 22, 0), 'League final at Sam\'s');
+    ev(at(addD(t, 5), 10, 0), at(addD(t, 5), 11, 0), 'Car service');
+    ev(at(addD(t, 1), 15, 30), at(addD(t, 1), 16, 0), 'Dentist');
+    var bin = addD(t, -14);
+    while (bin.getDay() !== (t.getDay() + 2) % 7) bin = addD(bin, 1);
+    ev(at(bin, 18, 0), at(bin, 18, 15), 'Bins out', 'RRULE:FREQ=WEEKLY');
+    e.push('BEGIN:VEVENT', 'UID:x1', 'DTSTART;VALUE=DATE:' + ics(addD(t, 4)).slice(0, 8), 'DTEND;VALUE=DATE:' + ics(addD(t, 5)).slice(0, 8), 'SUMMARY:Mum\'s birthday', 'END:VEVENT');
+    ev(at(addD(t, 4), 12, 0), at(addD(t, 4), 14, 0), 'BBQ at the beach');
+    return 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\n' + e.join('\r\n') + '\r\nEND:VCALENDAR\r\n';
+  }
+
+  // 15-minute rain forecast: dry unless the preview's "Rain in 15 min" / "Storm coming" buttons are pressed
+  function rainNow() {
+    var mode = window.DASH_SAMPLE_RAIN, b = new Date(), o = { time: [], precipitation: [], weather_code: [] };
+    b.setMinutes(Math.floor(b.getMinutes() / 15) * 15, 0, 0);
+    for (var j = 0; j < 12; j++) {
+      var d = new Date(b.getTime() + j * 15 * 60000), wet = mode && j >= 2 && j <= 6;
+      o.time.push(iso(d)); o.precipitation.push(wet ? (mode === 'storm' ? 3.2 : 0.9) : 0); o.weather_code.push(wet ? (mode === 'storm' ? 95 : 61) : 3);
+    }
+    return { current: { precipitation: 0, weather_code: 3 }, minutely_15: o };
+  }
+  function parcels() {
+    if (DASH_REAL) return '';
+    var t = today(), msg = JSON.stringify({ v: 1, t: Date.now(), parcels: [
+      { s: 'out', e: iso(t, false), i: 'BUZIO 950 ml Insulated Stainless Steel', m: 0 },
+      { s: 'shipped', e: iso(addD(t, 1), false), i: 'Anker USB-C Charger', m: 1 },
+      { s: 'shipped', e: iso(addD(t, 3), false), i: 'LEGO Technic Ford Raptor', m: 0 } ] });
+    return JSON.stringify({ event: 'message', time: Math.floor(Date.now() / 1000), message: msg }) + '\n';
+  }
+  window.DASH_SAMPLE = function (url) {
+    if (url.indexOf('marine-api') >= 0) return marine();
+    if (url.indexOf('minutely_15') >= 0) return rainNow();
+    if (url.indexOf('telly-parcels') >= 0) return parcels();
+    if (url.indexOf('open-meteo') >= 0 && url.indexOf('wind_gusts') >= 0) return { current: { wind_speed_10m: 11, wind_direction_10m: 262, wind_gusts_10m: 19 } };
+    if (url.indexOf('open-meteo') >= 0) return weather();
+    var lid = (url.match(/id=(\d+)/) || [])[1];
+    if (lid && lid !== '4416') return intl(lid, url.indexOf('eventspastleague') >= 0);
+    if (url.indexOf('eventspastleague') >= 0) return nrl(true);
+    if (url.indexOf('eventsnextleague') >= 0) return nrl(false);
+    if (url.indexOf('squiggle') >= 0) return afl();
+    if (url.indexOf('demo:calendar') === 0) return calendar();
+    return null;
+  };
+})();
+// two devices reporting their battery (phone settling, iPad on the charger and climbing)
+if (!DASH_REAL) window.DASH_SAMPLE_BATT = [["Joel's iPhone 64", 42], ['iPad 47', 6], ['iPad 52', 1]];

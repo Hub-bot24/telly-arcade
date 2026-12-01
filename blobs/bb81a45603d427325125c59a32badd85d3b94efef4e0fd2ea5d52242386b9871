@@ -1,0 +1,1286 @@
+/*
+ * TIDEWAR: a sonar fleet battle. Versus the computer (Cadet, Captain or Admiral) or two players on one TV.
+ *
+ * Twists:
+ *  - A hit earns another shot, so a good run can swing the game.
+ *  - Sonar (once per game): ping a 3x3 patch and learn how many ship sections hide in it.
+ *  - Barrage (earned each time you sink a ship): five shells in a plus shape.
+ * Two players pass the remote (or each use a controller); a curtain hides the boards between turns.
+ */
+(function () {
+  'use strict';
+  var A = window.ARCADE; if (!A) return;
+  var W = 1920, H = 1080, N = 10;
+  var FLEET = [{ n: 'Dreadnought', l: 5 }, { n: 'Cruiser', l: 4 }, { n: 'Destroyer', l: 3 }, { n: 'Submarine', l: 3 }, { n: 'Corvette', l: 2 }];
+  var LET = 'ABCDEFGHIJ';
+  var T = null;
+
+  function rr(x, px, py, w, h, r) { x.beginPath(); x.moveTo(px + r, py); x.lineTo(px + w - r, py); x.quadraticCurveTo(px + w, py, px + w, py + r); x.lineTo(px + w, py + h - r); x.quadraticCurveTo(px + w, py + h, px + w - r, py + h); x.lineTo(px + r, py + h); x.quadraticCurveTo(px, py + h, px, py + h - r); x.lineTo(px, py + r); x.quadraticCurveTo(px, py, px + r, py); x.closePath(); }
+  function rgb(hex) { var n = parseInt(hex.slice(1), 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; }
+  function rgba(hex, a) { var c = rgb(hex); return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + a + ')'; }
+  function font(sz, wt) { return (wt || 700) + ' ' + sz + 'px "Bricolage Grotesque", Manrope, sans-serif'; }
+  function mfont(sz, wt) { return (wt || 600) + ' ' + sz + 'px Manrope, sans-serif'; }
+  function hi() { return !!(A.fxHigh && A.fxHigh()); }
+  function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function lsPut(k, v) { try { localStorage.setItem(k, v); } catch (e) { } }
+  // Tidewar's own switches (pause menu): cinematic camera on big moments, and coach tips for new admirals
+  // "Say which ship was hit": the fleet trackers name the ship each hit landed on (the computer is told too, so it stays fair)
+  var OPT = { cine: lsGet('arcade.twCine') !== 'off', tips: lsGet('arcade.twTips') !== 'off', which: lsGet('arcade.twWhich') !== 'off' };
+  // computer levels: 1 Easy, 2 Normal, 3 Hard, 4 Expert (remembered; changing the arcade's setup choice takes over again)
+  var LVL = ['', 'Easy', 'Normal', 'Hard', 'Expert'], RANK = ['', 'Cadet', 'Captain', 'Admiral', 'Fleet Admiral'];
+  function levelFor(opts) {
+    var map = [1, 2, 3][opts.diff == null ? 1 : opts.diff] || 2, st = parseInt(lsGet('arcade.twLevel'), 10);
+    if (st >= 1 && st <= 4 && lsGet('arcade.twLevelFrom') === String(opts.diff)) return st;
+    return map;
+  }
+  // cached soft sprites (stamped with drawImage: far cheaper than gradients every frame)
+  var SPR = {};
+  function sprite(k) {
+    if (SPR[k]) return SPR[k];
+    var c = document.createElement('canvas'), z = 128, m = 64, x; c.width = c.height = z; x = c.getContext('2d');
+    var g = x.createRadialGradient(m, m, 0, m, m, m);
+    if (k === 'fire') { g.addColorStop(0, 'rgba(255,250,225,1)'); g.addColorStop(0.18, 'rgba(255,214,120,.95)'); g.addColorStop(0.45, 'rgba(255,110,40,.55)'); g.addColorStop(1, 'rgba(160,30,10,0)'); }
+    else if (k === 'light') { g.addColorStop(0, 'rgba(255,200,140,.85)'); g.addColorStop(0.35, 'rgba(255,140,70,.3)'); g.addColorStop(1, 'rgba(255,90,40,0)'); }
+    else if (k === 'teal') { g.addColorStop(0, 'rgba(160,255,235,.9)'); g.addColorStop(0.4, 'rgba(94,242,208,.3)'); g.addColorStop(1, 'rgba(94,242,208,0)'); }
+    else if (k === 'smoke') { g.addColorStop(0, 'rgba(46,52,60,.75)'); g.addColorStop(0.6, 'rgba(36,40,48,.35)'); g.addColorStop(1, 'rgba(30,34,40,0)'); }
+    else if (k === 'oil') { g.addColorStop(0, 'rgba(6,6,10,.8)'); g.addColorStop(0.55, 'rgba(30,14,40,.45)'); g.addColorStop(0.8, 'rgba(40,90,90,.18)'); g.addColorStop(1, 'rgba(10,20,30,0)'); }
+    else if (k === 'foam') { g.addColorStop(0, 'rgba(240,252,255,.95)'); g.addColorStop(0.5, 'rgba(200,240,255,.5)'); g.addColorStop(1, 'rgba(180,230,255,0)'); }
+    x.fillStyle = g; x.fillRect(0, 0, z, z); SPR[k] = c; return c;
+  }
+  function stamp(x, k, px, py, w, h, a) { if (a <= 0) return; x.globalAlpha = Math.min(1, a); x.drawImage(sprite(k), px - w / 2, py - h / 2, w, h); x.globalAlpha = 1; }
+
+  // ------------------------------------------------------------------ fleets
+  function placeFleet() {
+    for (var tries = 0; tries < 200; tries++) {
+      var occ = [], ships = [], ok = true;
+      for (var i = 0; i < N * N; i++) occ.push(-1);
+      for (var s = 0; s < FLEET.length && ok; s++) {
+        var L = FLEET[s].l, placed = false;
+        for (var k = 0; k < 300 && !placed; k++) {
+          var hz = Math.random() < 0.5, x = Math.floor(Math.random() * (hz ? N - L + 1 : N)), y = Math.floor(Math.random() * (hz ? N : N - L + 1)), fit = true;
+          for (var j = 0; j < L && fit; j++) {
+            var cx = x + (hz ? j : 0), cy = y + (hz ? 0 : j);
+            // keep a one-cell gap between ships (diagonals allowed) so fleets look tidy
+            for (var dy = -1; dy <= 1 && fit; dy++) for (var dx = -1; dx <= 1 && fit; dx++) {
+              if (dx && dy) continue; var nx = cx + dx, ny = cy + dy;
+              if (nx >= 0 && ny >= 0 && nx < N && ny < N && occ[ny * N + nx] >= 0) fit = false;
+            }
+          }
+          if (!fit) continue;
+          var cells = [];
+          for (var m = 0; m < L; m++) { var px = x + (hz ? m : 0), py = y + (hz ? 0 : m); occ[py * N + px] = s; cells.push(py * N + px); }
+          ships.push({ n: FLEET[s].n, l: L, x: x, y: y, hz: hz, cells: cells, hits: 0, sunk: false, sunkT: 0 });
+          placed = true;
+        }
+        if (!placed) ok = false;
+      }
+      if (ok) return { occ: occ, ships: ships };
+    }
+    return placeFleet();
+  }
+  // Expert's own fleet: many candidate layouts scored for spread, a mix of headings and a varying number of
+  // ships on the edge, then one of the best few picked at random, so it never settles into a pattern
+  function smartFleet() {
+    var cands = [], want = Math.floor(Math.random() * 3);
+    for (var k = 0; k < 50; k++) {
+      var f = placeFleet(), sc = 0, edge = 0, hz = 0, i, j;
+      for (i = 0; i < f.ships.length; i++) {
+        var a = f.ships[i]; if (a.hz) hz++;
+        if (a.x === 0 || a.y === 0 || (a.hz ? a.x + a.l : a.x + 1) === N || (a.hz ? a.y + 1 : a.y + a.l) === N) edge++;
+        for (j = i + 1; j < f.ships.length; j++) {
+          var b = f.ships[j], md = 99;
+          for (var p = 0; p < a.cells.length; p++) for (var q = 0; q < b.cells.length; q++) { var dd = Math.abs(a.cells[p] % N - b.cells[q] % N) + Math.abs(Math.floor(a.cells[p] / N) - Math.floor(b.cells[q] / N)); if (dd < md) md = dd; }
+          sc += Math.min(md, 5);
+        }
+      }
+      sc -= Math.abs(edge - want) * 3 + Math.abs(hz - 2.5) * 2;
+      cands.push({ f: f, sc: sc + Math.random() * 3 });
+    }
+    cands.sort(function (u, v) { return v.sc - u.sc; });
+    return cands[Math.floor(Math.random() * 4)].f;
+  }
+  function Side(pid, ai) {
+    var p = pid ? A.profile(pid) : null;
+    this.p = p; this.name = p ? p.name : RANK[ai] + ' Vex'; this.color = p ? p.color : '#ff6b7a';
+    this.ai = ai || 0; var f = ai === 4 ? smartFleet() : placeFleet(); this.occ = f.occ; this.ships = f.ships;
+    this.shots = []; for (var i = 0; i < N * N; i++) this.shots.push(0); // shots fired AT this side: 0 none, 1 miss, 2 hit
+    this.sonar = []; // sonar readings taken ON this side
+    this.fired = 0; this.hitsMade = 0; this.sonarLeft = 1; this.barrages = 0; this.weapon = 0;
+    this.cursor = 44; this.burn = {}; this.hitAt = {}; this.parK = Math.floor(Math.random() * 6);
+  }
+  Side.prototype.reshuffle = function () { var f = this.ai === 4 ? smartFleet() : placeFleet(); this.occ = f.occ; this.ships = f.ships; };
+  Side.prototype.setLevel = function (l) { this.ai = l; this.name = RANK[l] + ' Vex'; this.reshuffle(); };
+  Side.prototype.alive = function () { for (var i = 0; i < this.ships.length; i++) if (!this.ships[i].sunk) return true; return false; };
+
+  // ------------------------------------------------------------------ computer commander
+  // The computer plays fair: it only ever sees what you would see on its screen (its own hits and misses,
+  // sonar counts, which ships it has sunk, which ship types are still afloat and, with "Say which ship was
+  // hit" on, the name of the ship each hit landed on). It never reads where your ships are.
+  function publicView(foe) {
+    var v = { shots: foe.shots.slice(0), sunk: [], left: [], leftId: [], owner: null, sonar: [] }, i;
+    for (i = 0; i < N * N; i++) v.sunk.push(false);
+    if (OPT.which) { v.owner = []; for (i = 0; i < N * N; i++) v.owner.push(foe.shots[i] === 2 ? foe.occ[i] : -1); }   // told on every hit, so public
+    for (var s = 0; s < foe.ships.length; s++) {
+      var sh = foe.ships[s];
+      if (sh.sunk) { for (i = 0; i < sh.cells.length; i++) v.sunk[sh.cells[i]] = true; }   // sunk ships are revealed to both players
+      else { v.left.push(sh.l); v.leftId.push(s); }                                          // the fleet list is public
+    }
+    for (i = 0; i < foe.sonar.length; i++) v.sonar.push({ c: foe.sonar[i].c, n: foe.sonar[i].n });   // sonar counts are shown on screen
+    return v;
+  }
+  function zeros() { var z = []; for (var i = 0; i < N * N; i++) z.push(0); return z; }
+  function randOf(a) { return a[Math.floor(Math.random() * a.length)]; }
+  // Easy: random open water. Normal: hunt on a parity grid, then finish off what it hits. Hard: a heat map
+  // of every place each ship could still be. Expert: Hard's aim plus a well-hidden fleet of its own.
+  function aiPick(me, foe) {
+    var V = publicView(foe), shots = V.shots, lvl = me.ai, open = [], live = [], heat = zeros(), i;
+    for (i = 0; i < N * N; i++) { if (!shots[i]) open.push(i); else if (shots[i] === 2 && !V.sunk[i]) live.push(i); }
+    if (lvl <= 1) { for (i = 0; i < open.length; i++) heat[open[i]] = 1; return { kind: 'shot', cell: randOf(open), heat: heat, mode: 'hunt' }; }
+    if (lvl === 2) {
+      if (live.length) {
+        var fu = followUp(V, live);
+        if (fu.length) { for (i = 0; i < fu.length; i++) heat[fu[i]] = 1; return { kind: 'shot', cell: randOf(fu), heat: heat, mode: 'target' }; }
+      }
+      var Lm = 9; for (i = 0; i < V.left.length; i++) Lm = Math.min(Lm, V.left[i]);
+      var par = []; for (i = 0; i < open.length; i++) if (((open[i] % N) + Math.floor(open[i] / N)) % Lm === me.parK % Lm) par.push(open[i]);
+      var pool = par.length ? par : open;
+      for (i = 0; i < pool.length; i++) heat[pool[i]] = 1;
+      return { kind: 'shot', cell: randOf(pool), heat: heat, mode: 'hunt' };
+    }
+    var d = density(V, live);
+    if (!live.length && me.sonarLeft && me.fired > 6) { var best = bestPatch(d, V); if (best >= 0) return { kind: 'sonar', cell: best, heat: d, mode: 'hunt' }; }
+    if (!live.length && me.barrages > 0) { var bp = bestPlus(d, V); if (bp >= 0) return { kind: 'barrage', cell: bp, heat: d, mode: 'hunt' }; }
+    var top = -1, ties = [];
+    for (i = 0; i < open.length; i++) { var v = d[open[i]]; if (v > top + 1e-9) { top = v; ties = [open[i]]; } else if (Math.abs(v - top) <= 1e-9) ties.push(open[i]); }
+    return { kind: 'shot', cell: randOf(ties.length ? ties : open), heat: d, mode: live.length ? 'target' : 'hunt' };
+  }
+  // Normal's follow-up: once two hits line up, keep going along that line both ways; otherwise try the four neighbours
+  function followUp(V, live) {
+    var shots = V.shots, line = [], nb = [], i, k;
+    function same(a, b) { return !V.owner || V.owner[a] === V.owner[b]; }
+    function isLive(c) { return shots[c] === 2 && !V.sunk[c]; }
+    var dirs = [[1, 0], [0, 1]];
+    for (i = 0; i < live.length; i++) {
+      var h = live[i], hx = h % N, hy = Math.floor(h / N);
+      for (k = 0; k < 2; k++) {
+        var dx = dirs[k][0], dy = dirs[k][1], lined = false;
+        for (var sg = -1; sg <= 1; sg += 2) { var nx = hx + dx * sg, ny = hy + dy * sg; if (nx >= 0 && ny >= 0 && nx < N && ny < N && isLive(ny * N + nx) && same(h, ny * N + nx)) lined = true; }
+        if (!lined) continue;
+        for (var sg2 = -1; sg2 <= 1; sg2 += 2) {
+          var cx = hx, cy = hy;
+          while (true) { cx += dx * sg2; cy += dy * sg2; if (cx < 0 || cy < 0 || cx >= N || cy >= N) break; var c = cy * N + cx; if (isLive(c) && same(h, c)) continue; if (!shots[c]) line.push(c); break; }
+        }
+      }
+      var cand = [[hx - 1, hy], [hx + 1, hy], [hx, hy - 1], [hx, hy + 1]];
+      for (k = 0; k < 4; k++) { var ax = cand[k][0], ay = cand[k][1]; if (ax >= 0 && ay >= 0 && ax < N && ay < N && !shots[ay * N + ax]) nb.push(ay * N + ax); }
+    }
+    return line.length ? line : nb;
+  }
+  // how many ways each remaining ship could still fit over each square, given only what's public. Placements
+  // over unresolved hits count far more; with ship names on, each ship must cover the hits known to be its own.
+  function density(V, live) {
+    var d = zeros(), shots = V.shots, i, emptyPatch = zeros(), warm = zeros();
+    for (i = 0; i < V.sonar.length; i++) { var pc = patch(V.sonar[i].c); for (var k = 0; k < pc.length; k++) { if (!V.sonar[i].n) emptyPatch[pc[k]] = 1; else warm[pc[k]] = 1; } }
+    for (var s = 0; s < V.left.length; s++) {
+      var L = V.left[s], id = V.leftId[s], mine = 0;
+      if (V.owner) for (i = 0; i < N * N; i++) if (V.owner[i] === id && !V.sunk[i]) mine++;
+      for (var hz = 0; hz < 2; hz++) for (var y = 0; y < N; y++) for (var x = 0; x < N; x++) {
+        if (hz ? x + L > N : y + L > N) continue;
+        var ok = true, hitsIn = 0, mineIn = 0, wm = 0;
+        for (var j = 0; j < L; j++) {
+          var c = (y + (hz ? 0 : j)) * N + x + (hz ? j : 0);
+          if (shots[c] === 1 || V.sunk[c] || (!shots[c] && emptyPatch[c])) { ok = false; break; }
+          if (shots[c] === 2) { if (V.owner && V.owner[c] !== id) { ok = false; break; } hitsIn++; if (V.owner) mineIn++; }
+          if (warm[c] && !shots[c]) wm++;
+        }
+        if (!ok || (V.owner && mineIn < mine)) continue;
+        var w = live.length ? (hitsIn ? 1 + hitsIn * 30 : 1) : 1;
+        if (wm) w *= 1 + wm * 0.4;
+        for (var m = 0; m < L; m++) { var cc = (y + (hz ? 0 : m)) * N + x + (hz ? m : 0); if (!shots[cc]) d[cc] += w; }
+      }
+    }
+    return d;
+  }
+  // headless benchmark: the computer at a given level against random fleets, counting shells to a win
+  function sim(level, games) {
+    var tot = 0, saveT = T, list = [];
+    for (var gi = 0; gi < games; gi++) {
+      var me = new Side(null, level), fo = new Side(null, 1);
+      while (fo.alive()) {
+        var pk = aiPick(me, fo), cells;
+        if (pk.kind === 'sonar') { me.sonarLeft = 0; var pc = patch(pk.cell), n = 0; for (var i = 0; i < pc.length; i++) if (fo.occ[pc[i]] >= 0 && fo.shots[pc[i]] !== 2) n++; fo.sonar.push({ c: pk.cell, n: n }); continue; }
+        if (pk.kind === 'barrage') { me.barrages--; cells = plus(pk.cell).filter(function (c) { return !fo.shots[c]; }); if (!cells.length) cells = [pk.cell]; } else cells = [pk.cell];
+        for (var k = 0; k < cells.length; k++) {
+          var c = cells[k]; if (fo.shots[c]) continue; me.fired++;
+          var si = fo.occ[c]; if (si >= 0) { fo.shots[c] = 2; var sh = fo.ships[si]; sh.hits++; if (sh.hits >= sh.l) { sh.sunk = true; me.barrages++; } } else fo.shots[c] = 1;
+        }
+      }
+      tot += me.fired; list.push(me.fired);
+    }
+    T = saveT; list.sort(function (a, b) { return a - b; });
+    return { level: LVL[level], games: games, avg: Math.round(tot / games * 10) / 10, median: list[Math.floor(games / 2)], best: list[0], worst: list[games - 1] };
+  }
+  function bestPatch(d, V) { var foe = V; var b = -1, bv = 0; for (var y = 1; y < N - 1; y++) for (var x = 1; x < N - 1; x++) { var v = 0, open = 0; for (var dy = -1; dy <= 1; dy++) for (var dx = -1; dx <= 1; dx++) { v += d[(y + dy) * N + x + dx]; if (!foe.shots[(y + dy) * N + x + dx]) open++; } if (open >= 7 && v > bv) { bv = v; b = y * N + x; } } return b; }
+  function bestPlus(d, V) { var foe = V; var b = -1, bv = 0; for (var y = 1; y < N - 1; y++) for (var x = 1; x < N - 1; x++) { var c = plus(y * N + x), v = 0; for (var i = 0; i < c.length; i++) if (!foe.shots[c[i]]) v += d[c[i]]; if (v > bv) { bv = v; b = y * N + x; } } return b; }
+  function plus(c) { var x = c % N, y = Math.floor(c / N), out = [c]; if (x > 0) out.push(c - 1); if (x < N - 1) out.push(c + 1); if (y > 0) out.push(c - N); if (y < N - 1) out.push(c + N); return out; }
+  function patch(c) { var x = c % N, y = Math.floor(c / N), out = []; for (var dy = -1; dy <= 1; dy++) for (var dx = -1; dx <= 1; dx++) { var nx = x + dx, ny = y + dy; if (nx >= 0 && ny >= 0 && nx < N && ny < N) out.push(ny * N + nx); } return out; }
+
+  // ------------------------------------------------------------------ sound
+  function sfx(n, o) {
+    if (A.play && A.play('tw_' + n, o || { vary: n === 'move' ? 0.04 : 0 })) return;
+    var t = A.tone, z = A.noise;
+    if (n === 'launch') { z(0.35, 0.3, 300, 0, 0.7, 80); t(120, 0.3, 'sine', 0.3, 40); return; }
+    if (n === 'alarm') { t(620, 0.18, 'square', 0.05); t(460, 0.25, 'square', 0.05, 0, 0.2); return; }
+    if (n === 'streak') { t(523, 0.15, 'sawtooth', 0.06); t(784, 0.3, 'sawtooth', 0.06, 0, 0.1); return; }
+    if (n === 'turn') { z(0.35, 0.12, 900, 0, 0.8, 4000); return; }
+    if (n === 'creak') { t(90, 1.2, 'sawtooth', 0.05, 60); return; }
+    if (n === 'hiss') { z(1.6, 0.18, 5000, 0, 0.9, 1500); return; }
+    if (n === 'secondary') { z(0.5, 0.35, 700, 0, 0.6, 90); t(110, 0.4, 'sine', 0.3, 45); return; }
+    if (n === 'buzz') { t(98, 0.12, 'square', 0.06); t(98, 0.12, 'square', 0.06, 0, 0.15); return; }
+    if (n === 'rotate') { t(300, 0.2, 'sawtooth', 0.03, 800); return; }
+    if (n === 'place') { t(95, 0.3, 'sine', 0.3, 50); z(0.3, 0.15, 2600, 0, 0.7, 300); return; }
+    if (n === 'ping') { t(1180, 1.6, 'sine', 0.2); t(1180, 1.2, 'sine', 0.06, 0, 0.32); t(1180, 0.8, 'sine', 0.025, 0, 0.64); }
+    else if (n === 'whistle') { t(1900, 0.5, 'sine', 0.05, 500); }
+    else if (n === 'splash') { z(0.6, 0.25, 1400, 0, 0.7, 300); t(300, 0.2, 'sine', 0.1, 120); }
+    else if (n === 'boom') { z(0.9, 0.45, 500, 0, 0.6, 60); t(90, 0.7, 'sine', 0.5, 30); t(180, 0.3, 'sawtooth', 0.08, 50); }
+    else if (n === 'sink') { z(2.2, 0.35, 300, 0, 0.8, 50); t(140, 2, 'sawtooth', 0.08, 40); t(70, 2.2, 'sine', 0.4, 25); t(620, 1.4, 'triangle', 0.04, 380, 0.4); }
+    else if (n === 'move') { t(900, 0.03, 'sine', 0.05); }
+    else if (n === 'weapon') { t(700, 0.08, 'square', 0.05, 1100); }
+    else if (n === 'win') { [392, 523, 659, 784, 1047].forEach(function (f, i) { t(f, 0.5, 'triangle', 0.14, 0, i * 0.13); }); }
+    else if (n === 'lose') { [392, 349, 311, 262].forEach(function (f, i) { t(f, 0.5, 'triangle', 0.12, 0, i * 0.18); }); }
+  }
+  var MUSIC = { bpm: 70, track: 'mu_tw', play: function (step, tt, spb, bus, a) {
+    var s = step % 32, m = A.mtone, n = A.note, roots = [38, 38, 41, 36];
+    var r = roots[Math.floor(step / 32) % 4];
+    if (s === 0) { m(a, bus, tt, n(r), spb * 30, 'sawtooth', 0.12, 380); m(a, bus, tt, n(r + 7), spb * 30, 'triangle', 0.06, 700); m(a, bus, tt, n(r + 15), spb * 30, 'sine', 0.04, 1200); }
+    if (s === 16) m(a, bus, tt, n(r + 36 + 7), spb * 6, 'sine', 0.035, 3000);
+    if (s % 8 === 4) m(a, bus, tt, n(r + 24 + [0, 3, 7, 10][(step / 8 | 0) % 4]), spb * 3, 'triangle', 0.025, 2000);
+  } };
+
+  // ------------------------------------------------------------------ layout
+  var C = 60, GL = { x: 160, y: 300 }, GR = { x: 1160, y: 300 }, GS = N * C;
+  function cellXY(g, c) { return { x: g.x + (c % N) * C, y: g.y + Math.floor(c / N) * C }; }
+
+  // ------------------------------------------------------------------ High effects (Fire TV Cube): a night sea under the moon
+  var OC = null;
+  function oceanInit() {
+    OC = { stars: [], sky: null, glints: [] };
+    var c = document.createElement('canvas'); c.width = 960; c.height = 540; var k = c.getContext('2d');
+    var g = k.createLinearGradient(0, 0, 0, 540); g.addColorStop(0, '#020611'); g.addColorStop(0.32, '#06182a'); g.addColorStop(0.36, '#0b2a3c'); g.addColorStop(1, '#010a12');
+    k.fillStyle = g; k.fillRect(0, 0, 960, 540);
+    for (var i = 0; i < 160; i++) { k.fillStyle = 'rgba(255,255,255,' + (0.1 + Math.random() * 0.6) + ')'; var sz = Math.random() < 0.1 ? 1.6 : 0.9; k.fillRect(Math.random() * 960, Math.random() * 165, sz, sz); }
+    var mx = 896, my = 40, mg = k.createRadialGradient(mx, my, 0, mx, my, 120); mg.addColorStop(0, 'rgba(220,240,255,.35)'); mg.addColorStop(1, 'rgba(220,240,255,0)'); k.fillStyle = mg; k.fillRect(mx - 120, my - 120, 240, 240);
+    var md = k.createRadialGradient(mx - 6, my - 6, 2, mx, my, 26); md.addColorStop(0, '#fbfdff'); md.addColorStop(1, '#c9dbe8'); k.fillStyle = md; k.beginPath(); k.arc(mx, my, 24, 0, 6.29); k.fill();
+    // far islands
+    k.fillStyle = '#03111c'; k.beginPath(); k.moveTo(0, 180); k.quadraticCurveTo(80, 160, 170, 178); k.quadraticCurveTo(230, 170, 300, 182); k.lineTo(300, 190); k.lineTo(0, 190); k.fill();
+    k.beginPath(); k.moveTo(820, 182); k.quadraticCurveTo(880, 166, 960, 176); k.lineTo(960, 190); k.lineTo(820, 190); k.fill();
+    OC.sky = c;
+    for (var j = 0; j < 90; j++) OC.glints.push({ x: 1800 + (Math.random() - 0.5) * 160 * (1 + Math.random()), y: 380 + Math.random() * 700, ph: Math.random() * 6, w: 10 + Math.random() * 40 });
+  }
+  function drawOcean(x, now, dt) {
+    if (!OC) oceanInit();
+    x.drawImage(OC.sky, 0, 0, W, H);
+    var hz = 366, t = now / 1000;
+    // rolling swells toward the viewer
+    x.strokeStyle = 'rgba(120,200,230,.10)'; x.lineWidth = 2;
+    for (var r = 0; r < 22; r++) {
+      var zz = ((r + t * 0.35) % 22) / 22, y = hz + Math.pow(zz, 2.2) * (H - hz + 120), amp = 2 + zz * 14;
+      x.globalAlpha = 0.25 + zz * 0.75; x.beginPath();
+      for (var xx = 0; xx <= W; xx += 48) x.lineTo(xx, y + Math.sin(xx / (80 + zz * 160) + t * 1.3 + r) * amp);
+      x.stroke();
+    }
+    x.globalAlpha = 1;
+    // moonlight glitter on the water
+    x.globalCompositeOperation = 'lighter';
+    for (var i = 0; i < OC.glints.length; i++) {
+      var gl = OC.glints[i], a = Math.max(0, Math.sin(t * 2.2 + gl.ph)); if (a < 0.2) continue;
+      x.fillStyle = 'rgba(210,235,255,' + (a * 0.35) + ')'; x.fillRect(gl.x - gl.w / 2, gl.y, gl.w, 2);
+    }
+    x.globalCompositeOperation = 'source-over';
+  }
+  // big moments get extra: sparks, debris and water columns
+  function sparks(px, py, n, col) { for (var i = 0; i < n; i++) { var a = Math.random() * 6.28, v = 0.3 + Math.random() * 0.7; T.parts.push({ x: px, y: py, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 0.3, life: 0, max: 500 + Math.random() * 600, s: 2 + Math.random() * 3, k: 'spark', col: col || '255,210,140' }); } }
+  function geyser(px, py) { for (var i = 0; i < 30; i++) T.parts.push({ x: px + (Math.random() - 0.5) * 18, y: py, vx: (Math.random() - 0.5) * 0.06, vy: -0.45 - Math.random() * 0.35, life: 0, max: 900 + Math.random() * 500, s: 3 + Math.random() * 5, k: 'drop' }); }
+
+  // ------------------------------------------------------------------ effects
+  function boom(x, y, big) {
+    var H2 = hi(), lim = H2 ? 1400 : 420;
+    // a fireball that swells then fades, a hard white shockwave, and a burst of light over the water
+    T.parts.push({ x: x, y: y, vx: 0, vy: -0.01, life: 0, max: big ? 900 : 560, s: big ? 170 : 105, k: 'ball' });
+    T.rip.push({ x: x, y: y, t: 0, dur: big ? 520 : 340, r: C * (big ? 3.4 : 1.9), shock: true });
+    T.lights.push({ x: x, y: y, t: 0, dur: big ? 1300 : 700, r: big ? 560 : 320, k: 'light' });
+    if (H2) { sparks(x, y, big ? 60 : 24); T.rip.push({ x: x, y: y, t: 0, dur: big ? 900 : 600, r: C * (big ? 3.2 : 1.6), fire: true }); }
+    // flying wreckage that trails smoke (High) or just tumbles (Light)
+    for (var d = 0; d < (big ? (H2 ? 16 : 7) : (H2 ? 7 : 3)); d++) { var da = -Math.PI / 2 + (Math.random() - 0.5) * 2.6, dv = 0.25 + Math.random() * (big ? 0.55 : 0.35); T.parts.push({ x: x, y: y, vx: Math.cos(da) * dv, vy: Math.sin(da) * dv - 0.2, life: 0, max: 700 + Math.random() * 600, s: 3 + Math.random() * 6, k: 'debris', r: Math.random() * 6, vr: (Math.random() - 0.5) * 0.03 }); }
+    for (var i = 0; i < (big ? (H2 ? 70 : 30) : (H2 ? 34 : 16)); i++) { var a = Math.random() * 6.28, v = Math.random() * (big ? 0.55 : 0.35); T.parts.push({ x: x, y: y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 0.15, life: 0, max: 400 + Math.random() * 700, s: 4 + Math.random() * 10, k: 'fire' }); }
+    for (var j = 0; j < (big ? 20 : 8); j++) T.parts.push({ x: x + (Math.random() - 0.5) * 30, y: y, vx: (Math.random() - 0.5) * 0.05, vy: -0.04 - Math.random() * 0.05, life: 0, max: 1500 + Math.random() * 1500, s: 14 + Math.random() * 20, k: 'smoke' });
+    if (T.parts.length > lim) T.parts.splice(0, T.parts.length - lim);
+    T.flash = big ? 0.5 : 0.25; T.shake = big ? 22 : 10;
+  }
+  function splash(x, y) {
+    T.rip.push({ x: x, y: y, t: 0, dur: 700, r: C * 0.8 });
+    // a tall white water column that rises and collapses, then a ring of foam
+    T.parts.push({ x: x, y: y, vx: 0, vy: 0, life: 0, max: 900, s: 1, k: 'plume' });
+    T.lights.push({ x: x, y: y, t: 0, dur: 500, r: 160, k: 'teal' });
+    var n = hi() ? 46 : 22;
+    for (var i = 0; i < n; i++) { var a = -Math.PI / 2 + (Math.random() - 0.5) * 1.6, v = 0.15 + Math.random() * 0.35; T.parts.push({ x: x, y: y, vx: Math.cos(a) * v * 0.6, vy: Math.sin(a) * v, life: 0, max: 500 + Math.random() * 500, s: 2 + Math.random() * 4, k: 'drop' }); }
+    T.rip.push({ x: x, y: y, t: 0, dur: 1100, r: C * 1.3 });
+    T.shake = Math.max(T.shake, 3);
+  }
+  // a hit keeps going off: one (Light) or two (High) smaller blasts a moment later, plus a column of water
+  // thrown up by the shell. They stay on the struck square, so nothing gives away which way the ship lies.
+  function secondary(px, py) {
+    var n = hi() ? 2 : 1;
+    if (hi()) T.parts.push({ x: px, y: py, vx: 0, vy: 0, life: 0, max: 700, s: 1, k: 'plume', small: 1 });
+    for (var i = 0; i < n; i++) (function (i) {
+      setTimeout(function () {
+        if (!T) return; var ox = px + (Math.random() - 0.5) * 18, oy = py + (Math.random() - 0.5) * 18;
+        T.parts.push({ x: ox, y: oy, vx: 0, vy: -0.015, life: 0, max: 480, s: 70, k: 'ball' });
+        T.lights.push({ x: ox, y: oy, t: 0, dur: 500, r: 200, k: 'light' }); sparks(ox, oy, hi() ? 16 : 6);
+        for (var j = 0; j < 4; j++) T.parts.push({ x: ox, y: oy, vx: (Math.random() - 0.5) * 0.04, vy: -0.05 - Math.random() * 0.04, life: 0, max: 1800, s: 12 + Math.random() * 12, k: 'smoke' });
+        T.shake = Math.max(T.shake, 5); sfx('secondary', { vol: 0.7, vary: 0.08 });
+      }, 420 + i * 380 + Math.random() * 200);
+    })(i);
+  }
+  // the gun flash where a shell leaves your fleet
+  function muzzle(px, py) {
+    T.lights.push({ x: px, y: py, t: 0, dur: 380, r: 220, k: 'light' });
+    T.parts.push({ x: px, y: py, vx: 0, vy: -0.02, life: 0, max: 260, s: 70, k: 'ball' });
+    for (var j = 0; j < 5; j++) T.parts.push({ x: px + (Math.random() - 0.5) * 16, y: py, vx: (Math.random() - 0.5) * 0.06, vy: -0.05 - Math.random() * 0.04, life: 0, max: 900 + Math.random() * 600, s: 8 + Math.random() * 10, k: 'smoke' });
+    if (hi()) sparks(px, py, 10, '255,230,170');
+  }
+  // camera: a quick punch toward a hit, and (Cinematic camera on) a slow zoom onto a sinking ship
+  function cam(px, py, z, hold, slow) {
+    if (!OPT.cine) return;
+    var c = T.cam; c.fx = px; c.fy = py; c.tz = z; c.hold = hold;
+    if (slow) { T.slow = slow; T.slowT = 900; }
+  }
+  function punch(px, py, amt) { var c = T.cam; c.px = px; c.py = py; c.p = 1; c.pa = amt; }
+  function camUpdate(dt) {
+    var c = T.cam;
+    if (c.hold > 0) { c.hold -= dt; if (c.hold <= 0) { c.tz = 1; c.fx = W / 2; c.fy = H / 2; } }
+    var k = Math.min(1, dt / 220); c.z += (c.tz - c.z) * k; c.x += (c.fx - c.x) * k; c.y += (c.fy - c.y) * k;
+    c.lb += ((c.tz > 1.01 ? 1 : 0) - c.lb) * Math.min(1, dt / 160);
+    c.p = Math.max(0, c.p - dt / 260);
+  }
+  function camApply(x) {
+    var c = T.cam, z = c.z;
+    if (z > 1.001) { var hw = W / (2 * z), hh = H / (2 * z), cx = Math.max(hw, Math.min(W - hw, c.x)), cy = Math.max(hh, Math.min(H - hh, c.y)); x.translate(W / 2, H / 2); x.scale(z, z); x.translate(-cx, -cy); }
+    if (c.p > 0) { var pz = 1 + c.pa * c.p * c.p; x.translate(c.px, c.py); x.scale(pz, pz); x.translate(-c.px, -c.py); }
+  }
+
+  // ------------------------------------------------------------------ game flow
+  function start(opts) {
+    T = { opts: opts, sides: [new Side(opts.p1, 0), opts.mode ? new Side(opts.p2, 0) : new Side(null, levelFor(opts))], turn: 0, phase: 'place', placeFor: 0, placeIdx: 0,
+      place: { row: 0, mode: 'list', ship: 0, shake: 0, src: 'remote' }, aiLock: 0, aiMode: 'hunt', dtLast: 16,
+      parts: [], rip: [], shells: [], banners: [], flash: 0, shake: 0, t: 0, busy: false, aiT: 0, aiCursor: 44, aiTarget: null, curtain: null, over: false, sweep: 0, extra: false,
+      lights: [], cam: { z: 1, x: W / 2, y: H / 2, tz: 1, fx: W / 2, fy: H / 2, hold: 0, lb: 0, p: 0, pa: 0, px: 0, py: 0 }, stop: 0, slow: 1, slowT: 0, streak: 0, hurt: 0,
+      swipe: null, tip: null, tipsDone: {}, card: null, end: null, fw: [] };
+    T.sides[0].shufAt = T.sides[1].shufAt = 0;
+    ['launch', 'alarm', 'streak', 'turn', 'creak', 'hiss', 'secondary', 'buzz', 'rotate', 'place'].forEach(function (n) { if (A.play) A.play('tw_' + n, { vol: 0 }); });   // warm up the newer sounds
+    A.tint([[30, 200, 190], [20, 70, 140], [60, 255, 210]]);
+    if (A.soundPack) { A.soundPack('tw'); A.musicRestart(); } if (A.dj) A.dj.startFor('tidewar'); A.music(MUSIC, 70);
+  }
+  function me() { return T.sides[T.turn]; }
+  function foe() { return T.sides[1 - T.turn]; }
+  function human(s) { return !s.ai; }
+
+  // the big sweep across the screen when the turn changes
+  function swipe(txt, sub, col) { T.swipe = { txt: txt, sub: sub, col: col, t: 0, dur: 1250 }; sfx('turn', { vol: 0.7 }); }
+  // coach tips: a little bubble next to the thing it explains, once per game (switch off in the pause menu)
+  function tip(txt, at, dur) { if (!OPT.tips) return; T.tip = { txt: txt, at: at, t: 0, dur: dur || 4000 }; }
+  function banner(txt, sub, col, dur) { T.banners.push({ txt: txt, sub: sub || '', col: col || '#fff', t: 0, dur: dur || 1800 }); if (T.banners.length > 2) T.banners.shift(); }
+
+  function fire(kind, cell) {
+    var a = me(), d = foe(), cells;
+    if (kind === 'sonar') {
+      if (!a.sonarLeft) return; a.sonarLeft = 0; a.weapon = 0;
+      cells = patch(cell); var cnt = 0; for (var i = 0; i < cells.length; i++) if (d.occ[cells[i]] >= 0 && d.shots[cells[i]] !== 2) cnt++;
+      d.sonar.push({ c: cell, n: cnt, t: 0 }); sfx('ping');
+      var g = gridOf(d), pt = cellXY(g, cell); T.rip.push({ x: pt.x + C / 2, y: pt.y + C / 2, t: 0, dur: 1600, r: C * 2.2, sonar: true });
+      banner(cnt ? cnt + ' contact' + (cnt > 1 ? 's' : '') : 'Nothing there', 'Sonar sweep', '#5ef2d0', 1600);
+      T.busy = true; setTimeout(function () { T && (T.busy = false, afterShot(true)); }, 1500);
+      return;
+    }
+    if (kind === 'barrage') { if (a.barrages <= 0) return; a.barrages--; a.weapon = 0; cells = plus(cell).filter(function (c) { return !d.shots[c]; }); if (!cells.length) cells = [cell]; }
+    else { if (d.shots[cell]) { A.sfx.back(); return; } cells = [cell]; }
+    T.busy = true; T.tipsDone.aim = 1; if (T.tip && T.tip.first) T.tip = null;
+    var g2 = gridOf(d), res = { hit: false, n: cells.length, done: 0 };
+    var gun = launchPoint(a);
+    cells.forEach(function (c, i) {
+      var to = cellXY(g2, c), from = gun.off ? launchPoint(a) : gun, dx = to.x + C / 2 - from.x, dy = to.y + C / 2 - from.y, sh0 = from.ship, d0 = sh0 && defOf(sh0), ti = d0 && d0.tur.length ? i % d0.tur.length : -1;
+      // a visible ship first swings its turrets onto the target, then fires
+      if (sh0) sh0.aim = { x: to.x + C / 2, y: to.y + C / 2, until: T.t + 1500 + i * 160 };
+      T.shells.push({ x0: from.x, y0: from.y, x1: to.x + C / 2, y1: to.y + C / 2, t: -i * 160 - (sh0 ? 380 : 0), dur: 480 + Math.min(260, Math.sqrt(dx * dx + dy * dy) * 0.16), cell: c, res: res, src: from, fired: false, gun: sh0 ? { g: gridOf(a), ship: sh0, i: ti } : null });
+    });
+    sfx('whistle');
+  }
+  // shells leave from one of your own ships. Hidden fleets never give themselves away: the computer's shells
+  // (and a fleet the viewer can't see) come in from over the horizon instead.
+  function launchPoint(side) {
+    var g = gridOf(side), visible = !side.ai && g === GL, live = [];
+    if (!visible) return { x: g === GR ? W + 60 : -60, y: 120 + Math.random() * 120, off: true };
+    for (var i = 0; i < side.ships.length; i++) if (!side.ships[i].sunk) live.push(side.ships[i]);
+    if (!live.length) return { x: g.x + GS / 2, y: g.y + GS + 40 };
+    var gunned = live.filter(function (z) { return defOf(z).tur.length; }), s = randOf(gunned.length ? gunned : live), p = cellXY(g, s.cells[Math.floor(s.l / 2)]);
+    return { x: p.x + C / 2, y: p.y + C / 2, ship: s };
+  }
+  function land(sh) {
+    var a = me(), d = foe(), c = sh.cell, s = d.occ[c];
+    a.fired++;
+    if (s >= 0) {
+      d.shots[c] = 2; a.hitsMade++; sh.res.hit = true;
+      var ship = d.ships[s]; ship.hits++; ship.flashAt = T.t; d.hitAt[c] = T.t;
+      boom(sh.x1, sh.y1, false); sfx('boom'); secondary(sh.x1, sh.y1);
+      T.stop = 70; punch(sh.x1, sh.y1, 0.035);
+      T.streak++;
+      if (!T.opts.mode && d === T.sides[0]) { T.hurt = 1; sfx('alarm', { vol: 0.7 }); }
+      var named = OPT.which ? (a.ai ? 'Your ' + ship.n + ' is hit' : ship.n + ' hit') : '';
+      if (T.streak >= 2 && !(ship.hits >= ship.l)) { var SN = ['', '', 'Double hit', 'Triple hit', 'Quad hit']; banner(SN[T.streak] || 'Rampage ×' + T.streak, named || (a.ai ? 'They keep firing' : 'Keep firing'), '#ffd36b', 1300); sfx('streak', { rate: 1 + Math.min(4, T.streak - 2) * 0.08 }); }
+      else if (named && !(ship.hits >= ship.l)) banner(named, ship.hits + ' of ' + ship.l + ' sections hit', a.ai ? '#ff8a95' : '#ffb07a', 1300);
+      else if (T.streak === 1 && !a.ai && !T.tipsDone.hit) { T.tipsDone.hit = 1; tip('Hit! A hit earns another shot', 'aim', 2600); }
+      if (ship.hits >= ship.l) {
+        ship.sunk = true; ship.sunkT = 0; ship.sunkAt = T.t + 250; a.barrages++;
+        var gS = gridOf(d), q0 = cellXY(gS, ship.cells[0]), q1 = cellXY(gS, ship.cells[ship.l - 1]), mxS = (q0.x + q1.x) / 2 + C / 2, myS = (q0.y + q1.y) / 2 + C / 2;
+        cam(mxS, myS, 1.32, 2000, 0.4);
+        setTimeout(function () { if (!T) return; var g = gridOf(d); boom(mxS, myS, true); sfx('sink'); sfx('creak', { vol: 0.8 });
+          T.card = { txt: ship.n + ' sunk', sub: a.ai ? A.esc(a.name) + ' finds its mark' : (human(a) ? 'Barrage ready  ·  ' : '') + (d.ships.filter(function (z) { return !z.sunk; }).length) + ' left in ' + (a.ai ? 'your' : 'their') + ' fleet', col: a.ai ? '#ff6b7a' : '#ff9a5c', t: 0, dur: 2000 };
+          if (hi()) ship.cells.forEach(function (cc, i) { setTimeout(function () { if (!T) return; var q = cellXY(g, cc); geyser(q.x + C / 2, q.y + C / 2); }, 120 * i); }); }, 250);
+        if (!OPT.cine) banner(ship.n + ' sunk', human(a) ? 'Barrage ready' : '', '#ff8a5c', 2200);
+        if (human(a) && !T.tipsDone.barrage) { T.tipsDone.barrage = 1; setTimeout(function () { if (T && !T.over) tip('Barrage earned: press ▶❚❚ / CH / Y to switch weapon', 'weapon2', 5200); }, 2300); }
+      }
+    } else { d.shots[c] = 1; splash(sh.x1, sh.y1); sfx('splash'); }
+    sh.res.done++;
+    var sankNow = false; for (var k2 = 0; k2 < d.ships.length; k2++) if (d.ships[k2].sunkAt && T.t - d.ships[k2].sunkAt < 400) sankNow = true;
+    if (sh.res.done >= sh.res.n) setTimeout(function () { if (T) { T.busy = false; afterShot(sh.res.hit); } }, sankNow ? (OPT.cine ? 2300 : 1400) : sh.res.hit ? 900 : 650);
+  }
+  function afterShot(again) {
+    var a = me(), d = foe();
+    if (!d.alive()) { finish(a, d); return; }
+    if (again && T.opts.again !== false) { if (a.ai) T.aiT = 900; return; } // hits (and sonar) keep the turn, unless switched off
+    // turn passes
+    T.turn = 1 - T.turn; T.streak = 0;
+    if (me().ai) { T.aiT = 1400; swipe(A.esc(me().name) + ' is hunting', 'Enemy turn', me().color); }
+    else if (T.opts.mode) { T.curtain = { to: me(), t: 0 }; }
+    else { swipe('Your shot', 'Your turn', '#5ef2d0'); if (!T.tipsDone.sonar && me().fired >= 10 && me().sonarLeft) { T.tipsDone.sonar = 1; tip('Stuck? Sonar counts the ship parts hiding in a 3×3 patch', 'weapon1', 5200); } }
+  }
+  function finish(win, lose) {
+    T.over = true; T.phase = 'end';
+    A.musicStop();
+    var humanWon = !win.ai;
+    T.end = { win: win, lose: lose, good: humanWon, t: 0 }; T.tip = null; T.card = null; T.swipe = null; T.banners = [];
+    var cm = T.cam; cm.tz = 1; cm.hold = 0; cm.fx = W / 2; cm.fy = H / 2;
+    setTimeout(function () { if (T) sfx(humanWon ? 'win' : 'lose'); }, 900);
+    setTimeout(function () {
+      if (!T) return;
+      var shots = win.fired;
+      if (win.p) { win.p.tw.wins++; if (!win.p.tw.best || shots < win.p.tw.best) { win.newBest = true; win.p.tw.best = shots; } }
+      if (lose.p) lose.p.tw.losses++;
+      for (var i = 0; i < 2; i++) { var s = T.sides[i]; if (s.p) { s.p.tw.shots += s.fired; s.p.tw.hits += s.hitsMade; } }
+      A.saveProfiles();
+      var rows = '';
+      [win, lose].forEach(function (s, i) {
+        rows += '<div class="ar-rr"><span class="ar-rk">' + (i ? '' : '★') + '</span><span class="ar-rn" style="color:' + s.color + '">' + A.esc(s.name) + (s.newBest ? '<span class="ar-nb">FASTEST WIN</span>' : '') + '</span>' +
+          '<span class="ar-rx">' + s.fired + ' shots · ' + (s.fired ? Math.round(100 * s.hitsMade / s.fired) : 0) + '% hit</span><span class="ar-rs" style="width:200px;text-align:right">' + (i ? 'sunk' : 'victory') + '</span></div>';
+      });
+      A.menu({ wide: true, eyebrow: 'Tidewar', title: humanWon ? A.esc(win.name) + ' rules the waves' : 'Your fleet is lost', body: '<div class="ar-res">' + rows + '</div>' + A.boardHtml('tidewar', [], 4), opts: [
+        { label: 'Play again', go: true, run: function () { A.closeModal(); start(T.opts); } },
+        { label: 'Change settings', run: function () { A.exitGame('twSetup'); } },
+        { label: 'Back to the arcade', run: function () { A.exitGame('home'); } }], back: function () { A.exitGame('home'); } });
+    }, 4200);
+  }
+  function gridOf(side) {
+    // the side whose turn it is (or the human in 1-player) sits on the left
+    var left = T.opts.mode ? me() : T.sides[0];
+    return side === left ? GL : GR;
+  }
+
+  // ------------------------------------------------------------------ input
+  function input(ev) {
+    if (!T) return;
+    var a = ev.act;
+    if (a === 'BACK' || a === 'START') { if (!T.over) pause(); return; }
+    if (T.curtain && T.curtain.place) { if (a === 'A' || a === 'X') { T.curtain = null; A.sfx.ok(); T.sides[T.placeFor].shufAt = T.t; } return; }
+    if (T.phase === 'place') { placeInput(a, ev.src || 'remote', ev.repeat); return; }
+    if (T.curtain) { if (a === 'A' || a === 'X') { T.curtain = null; A.sfx.ok(); banner(me().name + ', your shot', '', me().color, 1000); } return; }
+    if (T.phase !== 'battle' || T.busy || me().ai || T.over) return;
+    var s = me(), c = s.cursor, x = c % N, y = Math.floor(c / N);
+    if (a === 'L') x = (x + N - 1) % N; else if (a === 'R') x = (x + 1) % N; else if (a === 'U') y = (y + N - 1) % N; else if (a === 'D') y = (y + 1) % N;
+    else if (a === 'Y' || a === 'LB' || a === 'RB' || a === 'B') { cycleWeapon(s, a === 'LB' ? -1 : 1); return; }
+    else if (a === 'A' || a === 'X') { fire(['shot', 'sonar', 'barrage'][s.weapon], c); return; }
+    else return;
+    s.cursor = y * N + x; sfx('move');
+  }
+  function cycleWeapon(s, d) {
+    var ok = [true, s.sonarLeft > 0, s.barrages > 0], w = s.weapon;
+    for (var k = 0; k < 3; k++) { w = (w + d + 3) % 3; if (ok[w]) break; }
+    if (w === s.weapon && !ok[(s.weapon + d + 3) % 3]) { A.toast(s.sonarLeft ? 'Sink a ship to earn a Barrage' : 'Sonar used · sink a ship to earn a Barrage'); }
+    s.weapon = w; sfx('weapon'); if (T.tip && T.tip.at.indexOf('weapon') === 0) T.tip = null;
+  }
+  function shuffle(s) { s.reshuffle(); s.shufAt = T.t; sfx('weapon'); if (A.play) A.play('tw_splash', { vol: 0.35, rate: 1.3 }); }
+  // ---- fleet placement: pick a ship, glide it about with the arrows, turn it, set it down
+  function shipCells(sh) { var out = []; for (var m = 0; m < sh.l; m++) out.push((sh.y + (sh.hz ? 0 : m)) * N + sh.x + (sh.hz ? m : 0)); return out; }
+  function badShip(side, i) {
+    var mine = shipCells(side.ships[i]);
+    for (var k = 0; k < side.ships.length; k++) { if (k === i) continue; var o = shipCells(side.ships[k]); for (var p = 0; p < mine.length; p++) if (o.indexOf(mine[p]) >= 0) return true; }
+    return false;
+  }
+  function rebuild(side) { for (var i = 0; i < N * N; i++) side.occ[i] = -1; for (var s = 0; s < side.ships.length; s++) { var sh = side.ships[s]; sh.cells = shipCells(sh); for (var m = 0; m < sh.cells.length; m++) side.occ[sh.cells[m]] = s; } }
+  function clampShip(sh) { sh.x = Math.max(0, Math.min(sh.hz ? N - sh.l : N - 1, sh.x)); sh.y = Math.max(0, Math.min(sh.hz ? N - 1 : N - sh.l, sh.y)); }
+  function placeRows() { var r = ['s0', 's1', 's2', 's3', 's4']; if (!T.opts.mode) r.push('lvl'); r.push('which', 'shuf', 'ready'); return r; }
+  function setLevel(l) { var cpu = T.sides[1]; cpu.setLevel(l); lsPut('arcade.twLevel', String(l)); lsPut('arcade.twLevelFrom', String(T.opts.diff)); }
+  function setWhich(v) { OPT.which = v; lsPut('arcade.twWhich', v ? 'on' : 'off'); }
+  function remoteSrc(src) { return !A.isPad(src) && src !== 'kb2'; }
+  function pickUp(P, s, i) { var sh = s.ships[i]; P.mode = 'move'; P.ship = i; P.orig = { x: sh.x, y: sh.y, hz: sh.hz }; sfx('rotate', { vol: 0.5, rate: 1.4 }); }
+  function placeInput(a, src, rep) {
+    var s = T.sides[T.placeFor], P = T.place, rows = placeRows(), key = rows[P.row];
+    P.src = src;
+    if (P.mode === 'move') {
+      var sh = s.ships[P.ship], rot = a === 'A' || a === 'RB' || (a === 'Y' && !remoteSrc(src)), put = a === 'X' || a === 'LB' || (a === 'Y' && remoteSrc(src)) || a === 'B';
+      if (a === 'L' || a === 'R' || a === 'U' || a === 'D') {
+        var ox = sh.x, oy = sh.y;
+        if (a === 'L') sh.x--; else if (a === 'R') sh.x++; else if (a === 'U') sh.y--; else sh.y++;
+        clampShip(sh); if (sh.x !== ox || sh.y !== oy) sfx('move'); else { P.shake = 1; A.sfx.back(); }
+        return;
+      }
+      if (rot) { sh.hz = !sh.hz; clampShip(sh); sfx('rotate'); return; }
+      if (put) {
+        if (badShip(s, P.ship)) {
+          if (a === 'B') { sh.x = P.orig.x; sh.y = P.orig.y; sh.hz = P.orig.hz; P.mode = 'list'; A.sfx.back(); return; }   // B on a bad spot: back where it was
+          P.shake = 1; sfx('buzz'); A.toast('Ships can’t overlap. Move it somewhere clear.'); return;
+        }
+        rebuild(s); sfx('place');
+        var pp = poseOf(T.placeGrid || GL, sh); T.rip.push({ x: pp.x, y: pp.y, t: 0, dur: 800, r: C * (sh.l * 0.5 + 0.4) });
+        if (a === 'B' || P.ship >= s.ships.length - 1) { P.mode = 'list'; P.row = a === 'B' ? P.ship : rows.indexOf('ready'); }
+        else { P.row = P.ship + 1; pickUp(P, s, P.ship + 1); }
+      }
+      return;
+    }
+    if (a === 'U' || a === 'D') {
+      var n = rows.length, bot = key === 'shuf' || key === 'ready';   // Shuffle and Ready sit side by side
+      if (bot) P.row = a === 'D' ? 0 : rows.indexOf('which'); else P.row = (P.row + (a === 'D' ? 1 : n - 1)) % n;
+      if (!bot && a === 'U' && rows[P.row] === 'ready') P.row = rows.indexOf('ready');
+      A.sfx.nav(); return;
+    }
+    if (a === 'Y') { shuffle(s); return; }
+    if (key.charAt(0) === 's' && key !== 'shuf') {
+      var si = +key.charAt(1);
+      if (a === 'A' || a === 'X') pickUp(P, s, si);
+      else if (a === 'RB') { pickUp(P, s, si); var z = s.ships[si]; z.hz = !z.hz; clampShip(z); }
+      return;
+    }
+    if (key === 'lvl') { if (a === 'L' || a === 'R' || a === 'A' || a === 'X') { var cpu = T.sides[1], l = cpu.ai + (a === 'L' ? -1 : 1); if (l > 4) l = 1; if (l < 1) l = 4; setLevel(l); A.sfx.nav(); } return; }
+    if (key === 'which') { if (a === 'L' || a === 'R' || a === 'A' || a === 'X') { setWhich(!OPT.which); A.sfx.nav(); } return; }
+    if (key === 'shuf' || key === 'ready') {
+      if (a === 'L' || a === 'R') { P.row = rows.indexOf(key === 'shuf' ? 'ready' : 'shuf'); A.sfx.nav(); return; }
+      if (a !== 'A' && a !== 'X') return;
+      if (key === 'shuf') { shuffle(s); return; }
+      A.sfx.ok(); rebuild(s);
+      if (T.opts.mode && T.placeFor === 0) { T.placeFor = 1; T.place = { row: 0, mode: 'list', ship: 0, shake: 0, src: P.src }; T.curtain = { to: T.sides[1], t: 0, place: true }; return; }
+      T.phase = 'battle'; T.turn = 0;
+      if (T.opts.mode) T.curtain = { to: T.sides[0], t: 0 }; else banner('Find the enemy fleet', LVL[T.sides[1].ai] + ' computer  ·  ' + (T.opts.again === false ? 'one shot per turn' : 'hits earn another shot'), '#5ef2d0', 2000);
+      if (!T.tipsDone.aim) { tip('Arrows aim  ·  OK fires', 'aim', 9000); T.tip && (T.tip.first = true); }
+    }
+  }
+  function pause() {
+    A.menu({ eyebrow: 'Tidewar', title: 'Paused', sub: 'Arrows aim · OK fires · ▶❚❚ / CH / Y switch weapon<br>' + (T.opts.again === false ? 'One shot per turn.' : 'A hit earns another shot.') + ' Sinking a ship earns a Barrage.', opts: [
+      { label: 'Resume', go: true, run: A.closeModal },
+      { label: 'Game options', run: gameOpts },
+      { label: 'Sound & visuals', run: soundMenu },
+      { label: 'Restart', run: function () { A.closeModal(); start(T.opts); } },
+      { label: 'Quit to the arcade', run: function () { A.exitGame('home'); } }], back: A.closeModal });
+  }
+  // Tidewar's own switches, kept short so nothing wraps
+  function gameOpts() {
+    A.menu({ eyebrow: 'Tidewar', title: 'Game options', sub: 'Cinematic camera: zoom and slow-mo as a ship goes down.<br>Ship names: the trackers show which ship each hit struck.', opts: [
+      { label: 'Cinematic camera', value: function () { return OPT.cine ? 'On' : 'Off'; }, change: function () { OPT.cine = !OPT.cine; lsPut('arcade.twCine', OPT.cine ? 'on' : 'off'); } },
+      { label: 'Coach tips', value: function () { return OPT.tips ? 'On' : 'Off'; }, change: function () { OPT.tips = !OPT.tips; lsPut('arcade.twTips', OPT.tips ? 'on' : 'off'); if (!OPT.tips && T) T.tip = null; } },
+      { label: 'Say which ship was hit', value: function () { return OPT.which ? 'On' : 'Off'; }, change: function () { setWhich(!OPT.which); } },
+      { label: 'Back', go: true, run: pause }], back: pause });
+  }
+  function soundMenu() {
+    A.menu({ title: 'Sound & visuals', opts: A.soundOpts ? A.soundOpts() : [], back: pause });   // BACK returns to the pause menu
+  }
+
+  // ------------------------------------------------------------------ drawing
+  // pre-drawn markers (cheap to stamp every frame, even on the Samsung): 0 miss peg, 1 hit peg, 2 fire glow
+  var PEGS = [], HIFX = false;
+  function pegSprite(k) {
+    if (PEGS[k]) return PEGS[k];
+    var c = document.createElement('canvas'), z = k === 2 ? Math.round(C * 1.4) : Math.round(C * 0.5); c.width = c.height = z; var x = c.getContext('2d'), m = z / 2;
+    if (k === 2) { var rg = x.createRadialGradient(m, m, 0, m, m, z * 0.44); rg.addColorStop(0, 'rgba(255,240,200,1)'); rg.addColorStop(0.25, 'rgba(255,140,60,.85)'); rg.addColorStop(1, 'rgba(255,60,40,0)'); x.fillStyle = rg; x.fillRect(0, 0, z, z); }
+    else {
+      var r = C * (k ? 0.13 : 0.14); x.fillStyle = 'rgba(0,0,0,0.35)'; x.beginPath(); x.arc(m + 2, m + 3, r + 1, 0, 6.29); x.fill();
+      var pg = x.createRadialGradient(m - 3, m - 3, 1, m, m, r + 1); pg.addColorStop(0, k ? '#ffd0c0' : '#ffffff'); pg.addColorStop(1, k ? '#e0301e' : '#9fb8c8');
+      x.fillStyle = pg; x.beginPath(); x.arc(m, m, r, 0, 6.29); x.fill();
+    }
+    PEGS[k] = c; return c;
+  }
+  function drawGrid(x, g, side, fog, active, now, title, sub) {
+    HIFX = !!(A.fxHigh && A.fxHigh());
+    // panel
+    x.save();
+    rr(x, g.x - 22, g.y - 22, GS + 44, GS + 44, 26); x.fillStyle = 'rgba(4,20,28,0.78)'; x.fill();
+    x.lineWidth = 2; x.strokeStyle = active ? 'rgba(94,242,208,0.7)' : 'rgba(94,242,208,0.18)'; x.stroke();
+    // water: slow caustic shimmer
+    x.save(); rr(x, g.x, g.y, GS, GS, 8); x.clip();
+    var wg = x.createLinearGradient(g.x, g.y, g.x + GS, g.y + GS); wg.addColorStop(0, '#062a33'); wg.addColorStop(1, '#03141c'); x.fillStyle = wg; x.fillRect(g.x, g.y, GS, GS);
+    x.globalAlpha = 0.07; x.strokeStyle = '#7ff7e4'; x.lineWidth = 2;
+    for (var w = 0; w < 14; w++) { x.beginPath(); var yy = g.y + w * 48 + ((now / 60) % 48); for (var xx = 0; xx <= GS; xx += 24) x.lineTo(g.x + xx, yy + Math.sin(xx / 60 + now / 900 + w) * 8); x.stroke(); }
+    x.globalAlpha = 1;
+    // sonar sweep on the enemy grid
+    if (fog) {
+      var cx = g.x + GS / 2, cy = g.y + GS / 2, ang = (now / 2600) * Math.PI * 2;
+      for (var k = 0; k < 24; k++) { x.beginPath(); x.moveTo(cx, cy); x.arc(cx, cy, GS * 0.75, ang - (k + 1) * 0.03, ang - k * 0.03); x.closePath(); x.fillStyle = 'rgba(94,242,208,' + (0.12 * (1 - k / 24)) + ')'; x.fill(); }
+      x.strokeStyle = 'rgba(94,242,208,0.12)'; x.lineWidth = 1.5; for (var ring = 1; ring <= 3; ring++) { x.beginPath(); x.arc(cx, cy, ring * GS / 6.5, 0, 6.29); x.stroke(); }
+    }
+    // grid lines
+    x.strokeStyle = 'rgba(127,247,228,0.13)'; x.lineWidth = 1; x.beginPath();
+    for (var i = 1; i < N; i++) { x.moveTo(g.x + i * C + 0.5, g.y); x.lineTo(g.x + i * C + 0.5, g.y + GS); x.moveTo(g.x, g.y + i * C + 0.5); x.lineTo(g.x + GS, g.y + i * C + 0.5); }
+    x.stroke();
+    // oil slicks spreading from struck squares (round, so they never hint at which way a ship lies)
+    for (var oc = 0; oc < N * N; oc++) if (side.shots[oc] === 2) { var oq = cellXY(g, oc), oa = side.hitAt[oc] != null ? Math.min(1, (T.t - side.hitAt[oc]) / 4000) : 1, orr = C * (0.9 + oa * 0.9); stamp(x, 'oil', oq.x + C / 2 + 4, oq.y + C / 2 + 6, orr * 2, orr * 1.7, 0.55 + 0.25 * oa); }
+    // ships (own waters, or revealed when sunk)
+    for (var s = 0; s < side.ships.length; s++) { var sh = side.ships[s]; if (!fog || sh.sunk) drawShip(x, g, sh, side, fog, now); else if (T.end && T.end.t > 500) { x.globalAlpha = Math.min(0.6, (T.end.t - 500) / 800); drawShip(x, g, sh, side, false, now, true); x.globalAlpha = 1; } }
+    // sonar readings
+    for (var r = 0; r < side.sonar.length; r++) {
+      var so = side.sonar[r], p = cellXY(g, so.c);
+      x.strokeStyle = 'rgba(94,242,208,0.55)'; x.setLineDash([6, 6]); x.lineWidth = 2; x.strokeRect(p.x - C + 3, p.y - C + 3, C * 3 - 6, C * 3 - 6); x.setLineDash([]);
+      x.fillStyle = 'rgba(94,242,208,0.08)'; x.fillRect(p.x - C + 3, p.y - C + 3, C * 3 - 6, C * 3 - 6);
+      x.font = font(40); x.fillStyle = '#9ffbe8'; x.textAlign = 'center'; x.fillText(String(so.n), p.x + C / 2, p.y + C / 2 + 14);
+    }
+    // shot markers
+    for (var c = 0; c < N * N; c++) {
+      var v = side.shots[c]; if (!v) continue; var q = cellXY(g, c), mx = q.x + C / 2, my = q.y + C / 2;
+      if (v === 1) {
+        // a miss: searched water goes dark, with a white marker peg and a slow ripple
+        x.fillStyle = 'rgba(0,8,14,0.45)'; x.fillRect(q.x + 1, q.y + 1, C - 2, C - 2);
+        if (HIFX) { var rp = ((now / 2400) + c * 0.37) % 1; x.strokeStyle = 'rgba(200,240,255,' + (0.35 * (1 - rp)) + ')'; x.lineWidth = 1.5; x.beginPath(); x.arc(mx, my, C * (0.18 + rp * 0.28), 0, 6.29); x.stroke(); }
+        x.drawImage(pegSprite(0), mx - C * 0.25, my - C * 0.25);
+      }
+      else {
+        // a hit: the square glows red under the fire, with a red peg
+        x.fillStyle = 'rgba(255,50,40,0.22)'; x.fillRect(q.x + 1, q.y + 1, C - 2, C - 2);
+        x.strokeStyle = 'rgba(255,90,70,0.65)'; x.lineWidth = 2; x.strokeRect(q.x + 3, q.y + 3, C - 6, C - 6);
+        var own = side.occ[c] >= 0 ? side.ships[side.occ[c]] : null, out = own && own.sunk ? Math.max(0, Math.min(1, (T.t - (own.sunkAt || 0) - 1800) / 1500)) : 0;
+        var fl = (0.75 + 0.25 * Math.sin(now / 70 + c * 1.7) * Math.sin(now / 113 + c)) * (1 - out);
+        if (fl > 0.02) {
+          // a fire that keeps burning on the damaged section: a glow plus licking flames
+          x.globalCompositeOperation = 'lighter'; x.globalAlpha = fl; x.drawImage(pegSprite(2), q.x - C * 0.2, q.y - C * 0.2, C * 1.4, C * 1.4); x.globalAlpha = 1;
+          var tongues = HIFX ? 3 : 1;
+          for (var tn = 0; tn < tongues; tn++) { var ph2 = now / (90 + tn * 23) + c * 2.3 + tn * 2.1, fx2 = mx + Math.sin(ph2 * 0.7 + tn) * 9 + (tn - 1) * 8, fh = C * (0.55 + 0.25 * Math.sin(ph2)); stamp(x, 'fire', fx2, my - fh * 0.35, C * 0.5, fh, fl * 0.85); }
+          x.globalCompositeOperation = 'source-over';
+        } else { x.fillStyle = 'rgba(10,6,4,0.55)'; x.beginPath(); x.arc(mx, my, C * 0.32, 0, 6.29); x.fill(); }   // burnt out
+        x.drawImage(pegSprite(1), mx - C * 0.25, my - C * 0.25);
+        // a smoke column rising from each burning square (thicker on High), thinning once the fire is out
+        var sr = (HIFX ? 0.07 : 0.02) * (out ? 0.3 : 1) * (T.dtLast || 16) / 16;
+        if (Math.random() < sr && T.parts.length < (HIFX ? 1100 : 300)) T.parts.push({ x: mx + (Math.random() - 0.5) * 12, y: my - 6, vx: 0.012 + Math.random() * 0.01, vy: -0.045 - Math.random() * 0.03, life: 0, max: HIFX ? 2600 : 1800, s: 10 + Math.random() * (HIFX ? 14 : 8), k: 'smoke' });
+        if (HIFX && !out && Math.random() < 0.04) sparks(mx, my - 8, 1, '255,190,110');
+      }
+    }
+    x.restore();
+    // coordinates
+    x.font = mfont(19, 700); x.fillStyle = 'rgba(160,240,230,0.45)'; x.textAlign = 'center';
+    for (var j = 0; j < N; j++) { x.fillText(String(j + 1), g.x + j * C + C / 2, g.y - 32); x.fillText(LET[j], g.x - 40, g.y + j * C + C / 2 + 7); }
+    // titles
+    x.textAlign = 'left'; x.font = font(40); x.fillStyle = '#fff'; x.fillText(title, g.x - 20, g.y - 108);
+    x.font = mfont(21); x.fillStyle = 'rgba(200,245,240,0.55)'; x.fillText(sub, g.x - 20, g.y - 74);
+    x.restore();
+  }
+  // ------------------------------------------------------------------ warship art
+  // Each class has its own silhouette, drawn once into a cached canvas (twice the on-screen size, so the
+  // sinking zoom stays crisp). Turrets, radar dishes, funnel smoke and wakes move live on top of it.
+  // Positions are fractions of the hull length from the stern (0) to the bow (1); widths are in cells.
+  var SHIPDEF = {
+    Dreadnought: { hw: 0.40, bow: 0.20, sup: [0.36, 0.63], fun: [0.46, 0.54], radar: 0.61, tur: [[0.13, -1], [0.25, -1], [0.72, 1], [0.84, 1]], tsz: 0.17, bar: 3, boats: [0.39, 0.57], band: '#c94b3a' },
+    Cruiser: { hw: 0.34, bow: 0.22, sup: [0.34, 0.58], fun: [0.47], radar: 0.56, tur: [[0.17, -1], [0.74, 1], [0.86, 1]], tsz: 0.15, bar: 2, boats: [0.38, 0.5], band: '#e0c25a' },
+    Destroyer: { hw: 0.28, bow: 0.30, sup: [0.42, 0.64], fun: [0.53], radar: 0.62, tur: [[0.15, -1], [0.83, 1]], tsz: 0.13, bar: 1, boats: [0.47], tubes: [0.3], band: '#5ef2d0' },
+    Submarine: { hw: 0.24, sub: true, sup: [0.52, 0.68], radar: 0.62, tur: [], fun: [], boats: [] },
+    Corvette: { hw: 0.27, bow: 0.32, sup: [0.40, 0.66], fun: [0.55], radar: 0.62, tur: [[0.83, 1]], tsz: 0.14, bar: 1, boats: [0.47], heli: 0.17, band: '#7ab8ff' }
+  };
+  function defOf(sh) { return SHIPDEF[sh.n] || SHIPDEF.Destroyer; }
+  var SSC = 2, SHIPSPR = {};
+  function hullPath(x, len, hw, d) {
+    var p = C * 0.07, r = hw * 0.45;
+    x.beginPath();
+    if (d.sub) {
+      x.moveTo(p + hw, -hw); x.lineTo(len - p - hw * 1.6, -hw); x.quadraticCurveTo(len - p, -hw, len - p, 0); x.quadraticCurveTo(len - p, hw, len - p - hw * 1.6, hw);
+      x.lineTo(p + hw, hw); x.quadraticCurveTo(p, hw, p, 0); x.quadraticCurveTo(p, -hw, p + hw, -hw); x.closePath(); return;
+    }
+    var bl = len * d.bow;
+    x.moveTo(p + r, -hw); x.lineTo(len - p - bl, -hw); x.quadraticCurveTo(len - p - bl * 0.3, -hw * 0.9, len - p, 0);
+    x.quadraticCurveTo(len - p - bl * 0.3, hw * 0.9, len - p - bl, hw); x.lineTo(p + r, hw);
+    x.quadraticCurveTo(p, hw, p, hw - r); x.lineTo(p, -hw + r); x.quadraticCurveTo(p, -hw, p + r, -hw); x.closePath();
+  }
+  function shipSprite(sh, burnt) {
+    var key = sh.n + (burnt ? '#b' : ''); if (SHIPSPR[key]) return SHIPSPR[key];
+    var d = defOf(sh), len = sh.l * C, hw = d.hw * C, c = document.createElement('canvas'), x, i, u;
+    c.width = Math.ceil(len * SSC); c.height = Math.ceil(C * SSC); x = c.getContext('2d'); x.scale(SSC, SSC); x.translate(0, C / 2);
+    // soft shadow on the water
+    x.save(); x.translate(2, 3); hullPath(x, len, hw, d); x.fillStyle = 'rgba(0,10,16,.35)'; x.fill(); x.translate(1.5, 1.5); hullPath(x, len, hw, d); x.fillStyle = 'rgba(0,10,16,.2)'; x.fill(); x.restore();
+    // hull sides, lit from above
+    hullPath(x, len, hw, d);
+    var hg = x.createLinearGradient(0, -hw, 0, hw);
+    if (d.sub) { hg.addColorStop(0, '#5d6c78'); hg.addColorStop(0.45, '#2f3a44'); hg.addColorStop(1, '#141b22'); }
+    else { hg.addColorStop(0, '#d3dde6'); hg.addColorStop(0.35, '#8d9cab'); hg.addColorStop(1, '#36434f'); }
+    x.fillStyle = hg; x.fill();
+    x.lineWidth = 1.2; x.strokeStyle = 'rgba(12,20,28,.9)'; x.stroke();
+    // deck: an inset copy with plating seams
+    x.save(); x.translate(len * 0.04, 0); x.scale(0.92, 0.78); hullPath(x, len, hw, d); x.restore();
+    var dg = x.createLinearGradient(0, -hw, 0, hw);
+    if (d.sub) { dg.addColorStop(0, '#46535e'); dg.addColorStop(1, '#232c35'); } else { dg.addColorStop(0, '#a3b0bb'); dg.addColorStop(1, '#5f6d79'); }
+    x.fillStyle = dg; x.fill();
+    x.save(); x.clip();
+    x.strokeStyle = d.sub ? 'rgba(0,0,0,.25)' : 'rgba(20,30,40,.22)'; x.lineWidth = 0.7; x.beginPath();
+    for (u = C * 0.12; u < len; u += 9) { x.moveTo(u, -hw); x.lineTo(u, hw); }
+    x.moveTo(0, -hw * 0.38); x.lineTo(len, -hw * 0.38); x.moveTo(0, hw * 0.38); x.lineTo(len, hw * 0.38); x.stroke();
+    x.strokeStyle = 'rgba(255,255,255,.14)'; x.beginPath(); x.moveTo(0, -hw * 0.6); x.lineTo(len, -hw * 0.6); x.stroke();
+    x.restore();
+    // a bright rim along the lit edge
+    x.save(); hullPath(x, len, hw, d); x.clip(); x.strokeStyle = 'rgba(255,255,255,.55)'; x.lineWidth = 1.4; x.beginPath(); x.moveTo(C * 0.1, -hw + 0.8); x.lineTo(len * (1 - (d.bow || 0.2)), -hw + 0.8); x.stroke(); x.restore();
+    if (d.sub) {
+      // submarine: hatches, a rudder cross, and a tall sail with dive planes
+      x.fillStyle = '#10161c'; for (i = 0; i < 6; i++) { x.beginPath(); x.arc(len * (0.2 + i * 0.05), 0, 2.2, 0, 6.29); x.fill(); }
+      x.strokeStyle = '#3c4a56'; x.lineWidth = 2.5; x.beginPath(); x.moveTo(C * 0.12, -hw * 1.25); x.lineTo(C * 0.12, hw * 1.25); x.stroke();
+      var s0 = len * d.sup[0], s1 = len * d.sup[1];
+      x.fillStyle = 'rgba(0,0,0,.35)'; rr(x, s0 + 2, -hw * 0.42 + 2, s1 - s0, hw * 0.84, hw * 0.4); x.fill();
+      var sg = x.createLinearGradient(0, -hw * 0.4, 0, hw * 0.4); sg.addColorStop(0, '#6f7f8c'); sg.addColorStop(1, '#27313a');
+      x.fillStyle = sg; rr(x, s0, -hw * 0.42, s1 - s0, hw * 0.84, hw * 0.4); x.fill(); x.strokeStyle = '#0d1318'; x.lineWidth = 1; x.stroke();
+      x.strokeStyle = '#55636f'; x.lineWidth = 3; x.beginPath(); x.moveTo(s0 + (s1 - s0) * 0.55, -hw * 1.05); x.lineTo(s0 + (s1 - s0) * 0.55, hw * 1.05); x.stroke();
+      x.fillStyle = '#9fb3c3'; x.fillRect(s1 - 6, -1.5, 4, 3);
+    } else {
+      // bow details: anchor chains and a white chevron
+      x.strokeStyle = 'rgba(255,255,255,.5)'; x.lineWidth = 1.2; x.beginPath(); x.moveTo(len * 0.9, -hw * 0.35); x.lineTo(len * 0.95, 0); x.lineTo(len * 0.9, hw * 0.35); x.stroke();
+      x.fillStyle = '#2b333b'; x.beginPath(); x.arc(len * 0.91, -hw * 0.18, 1.6, 0, 6.29); x.arc(len * 0.91, hw * 0.18, 1.6, 0, 6.29); x.fill();
+      // turret barbettes (the turrets themselves turn live)
+      for (i = 0; i < d.tur.length; i++) { x.fillStyle = 'rgba(20,28,36,.55)'; x.beginPath(); x.arc(len * d.tur[i][0], 0, d.tsz * C * 1.15, 0, 6.29); x.fill(); }
+      // superstructure in two tiers, with bridge windows facing the bow
+      var a0 = len * d.sup[0], a1 = len * d.sup[1], bw = hw * 0.62;
+      x.fillStyle = 'rgba(0,0,0,.35)'; rr(x, a0 + 2.5, -bw + 3, a1 - a0, bw * 2, 4); x.fill();
+      var ug = x.createLinearGradient(0, -bw, 0, bw); ug.addColorStop(0, '#eef3f7'); ug.addColorStop(1, '#8f9eab');
+      x.fillStyle = ug; rr(x, a0, -bw, a1 - a0, bw * 2, 4); x.fill(); x.strokeStyle = 'rgba(20,30,40,.7)'; x.lineWidth = 0.8; x.stroke();
+      var t0 = a0 + (a1 - a0) * 0.35, t1 = a1 - (a1 - a0) * 0.05;
+      x.fillStyle = 'rgba(0,0,0,.3)'; rr(x, t0 + 2, -bw * 0.62 + 2, t1 - t0, bw * 1.24, 3); x.fill();
+      var ug2 = x.createLinearGradient(0, -bw, 0, bw); ug2.addColorStop(0, '#ffffff'); ug2.addColorStop(1, '#a9b6c1');
+      x.fillStyle = ug2; rr(x, t0, -bw * 0.62, t1 - t0, bw * 1.24, 3); x.fill();
+      x.fillStyle = '#16222c'; x.fillRect(t1 - 4, -bw * 0.55, 3, bw * 1.1);
+      x.fillStyle = 'rgba(140,230,255,.85)'; for (i = 0; i < 4; i++) x.fillRect(t1 - 3.5, -bw * 0.45 + i * bw * 0.3, 2, bw * 0.16);
+      // lifeboats along both sides
+      for (i = 0; i < d.boats.length; i++) for (var sd = -1; sd <= 1; sd += 2) {
+        u = len * d.boats[i]; x.fillStyle = '#ff8a3c'; rr(x, u, sd * hw * 0.8 - 2.2, C * 0.17, 4.4, 2.2); x.fill(); x.fillStyle = 'rgba(255,255,255,.75)'; x.fillRect(u + 2, sd * hw * 0.8 - 0.8, C * 0.17 - 4, 1.6);
+      }
+      // funnels with a coloured band and a sooty mouth
+      for (i = 0; i < d.fun.length; i++) {
+        u = len * d.fun[i]; var fr = C * 0.085;
+        x.fillStyle = 'rgba(0,0,0,.35)'; x.beginPath(); x.ellipse ? x.ellipse(u + 3, 3, fr * 1.3, fr, 0, 0, 6.29) : x.arc(u + 3, 3, fr, 0, 6.29); x.fill();
+        var fg = x.createLinearGradient(0, -fr, 0, fr); fg.addColorStop(0, '#5b6874'); fg.addColorStop(1, '#262f37');
+        x.fillStyle = fg; x.beginPath(); x.ellipse ? x.ellipse(u, 0, fr * 1.3, fr, 0, 0, 6.29) : x.arc(u, 0, fr, 0, 6.29); x.fill();
+        x.strokeStyle = d.band; x.lineWidth = 1.6; x.stroke();
+        x.fillStyle = '#07090b'; x.beginPath(); x.ellipse ? x.ellipse(u, 0, fr * 0.85, fr * 0.6, 0, 0, 6.29) : x.arc(u, 0, fr * 0.6, 0, 6.29); x.fill();
+      }
+      if (d.tubes) for (i = 0; i < d.tubes.length; i++) { u = len * d.tubes[i]; x.fillStyle = '#3b4752'; rr(x, u - 6, -hw * 0.5, 12, hw, 2); x.fill(); x.fillStyle = '#1c242b'; x.fillRect(u - 4, -hw * 0.35, 8, hw * 0.7); }
+      if (d.heli) { u = len * d.heli; x.fillStyle = '#3e4a55'; x.beginPath(); x.arc(u, 0, hw * 0.8, 0, 6.29); x.fill(); x.strokeStyle = '#ffd36b'; x.lineWidth = 1.2; x.stroke(); x.fillStyle = '#fff'; x.font = '700 ' + Math.round(hw * 0.9) + 'px Manrope, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.save(); x.translate(u, 0); x.rotate(Math.PI / 2); x.fillText('H', 0, 0.5); x.restore(); }
+      // radar mast base
+      x.fillStyle = '#2b333b'; x.beginPath(); x.arc(len * d.radar, 0, 3, 0, 6.29); x.fill();
+    }
+    if (burnt) {
+      // scorched wreck: soot over everything, blistered paint, a few holes
+      x.globalCompositeOperation = 'source-atop';
+      x.fillStyle = 'rgba(38,16,10,.72)'; x.fillRect(0, -C / 2, len, C);
+      for (i = 0; i < sh.l * 3; i++) { var bx = Math.random() * len, by = (Math.random() - 0.5) * hw * 1.6, br = 4 + Math.random() * 8, bgr = x.createRadialGradient(bx, by, 0, bx, by, br); bgr.addColorStop(0, 'rgba(0,0,0,.85)'); bgr.addColorStop(1, 'rgba(0,0,0,0)'); x.fillStyle = bgr; x.fillRect(bx - br, by - br, br * 2, br * 2); }
+      x.fillStyle = 'rgba(255,110,50,.25)'; for (i = 0; i < sh.l * 2; i++) x.fillRect(Math.random() * len, (Math.random() - 0.5) * hw * 1.4, 3, 1.5);
+      x.globalCompositeOperation = 'source-over';
+    }
+    SHIPSPR[key] = c; return c;
+  }
+  // where a ship sits: its centre on screen and its heading (glides while you move it during placement)
+  function poseTarget(sh) { var L = sh.l * C; return sh.hz ? { x: sh.x * C + L / 2, y: sh.y * C + C / 2, a: 0 } : { x: sh.x * C + C / 2, y: sh.y * C + L / 2, a: Math.PI / 2 }; }
+  function poseOf(g, sh) { var p = sh.pose || poseTarget(sh); return { x: g.x + p.x, y: g.y + p.y, a: p.a }; }
+  function toWorld(P, sh, u, v) { var ca = Math.cos(P.a), sa = Math.sin(P.a), du = u - sh.l * C / 2; return { x: P.x + ca * du - sa * v, y: P.y + sa * du + ca * v }; }
+  function glide(sh, dt) {
+    var t = poseTarget(sh); if (!sh.pose) sh.pose = { x: t.x, y: t.y, a: t.a, sp: 0 };
+    var p = sh.pose, k = 1 - Math.pow(0.0005, dt / 1000), ox = p.x, oy = p.y;
+    p.x += (t.x - p.x) * k; p.y += (t.y - p.y) * k; p.a += (t.a - p.a) * k;
+    p.sp = Math.sqrt((p.x - ox) * (p.x - ox) + (p.y - oy) * (p.y - oy)) / Math.max(1, dt) * 1000;
+  }
+  // turret angle (relative to the hull): forward guns face the bow, aft guns the stern, unless aiming
+  function turretAngle(sh, i, P, tp) {
+    var d = defOf(sh), rest = d.tur[i][1] > 0 ? 0 : Math.PI;
+    sh.ta = sh.ta || []; if (sh.ta[i] == null) sh.ta[i] = rest;
+    var want = rest;
+    if (sh.aim && T.t < sh.aim.until) want = Math.atan2(sh.aim.y - tp.y, sh.aim.x - tp.x) - P.a;
+    var diff = want - sh.ta[i]; while (diff > Math.PI) diff -= 6.2832; while (diff < -Math.PI) diff += 6.2832;
+    sh.ta[i] += diff * Math.min(1, (T.dtLast || 16) / 90);
+    return sh.ta[i];
+  }
+  function drawTurret(x, d, sh, i, P, now) {
+    var len = sh.l * C, u = len * d.tur[i][0], tp = toWorld(P, sh, u, 0), a = turretAngle(sh, i, P, tp), r = d.tsz * C;
+    x.save(); x.translate(tp.x, tp.y); x.rotate(P.a + a);
+    var rec = sh.recoil && sh.recoil.i === i ? Math.max(0, 1 - (T.t - sh.recoil.t) / 220) : 0;
+    x.fillStyle = '#28323b';
+    for (var b = 0; b < d.bar; b++) { var off = (b - (d.bar - 1) / 2) * r * 0.42; x.fillRect(r * 0.3 - rec * 5, off - 1.4, r * 1.9, 2.8); }
+    x.fillStyle = 'rgba(0,0,0,.35)'; x.beginPath(); x.arc(1.5, 2, r, 0, 6.29); x.fill();
+    var tg = x.createLinearGradient(0, -r, 0, r); tg.addColorStop(0, '#c8d3dc'); tg.addColorStop(1, '#55636f');
+    x.fillStyle = tg; x.beginPath(); x.moveTo(-r, -r * 0.8); x.lineTo(r * 0.55, -r * 0.8); x.quadraticCurveTo(r * 1.15, 0, r * 0.55, r * 0.8); x.lineTo(-r, r * 0.8); x.closePath(); x.fill();
+    x.strokeStyle = 'rgba(15,22,30,.8)'; x.lineWidth = 0.8; x.stroke();
+    x.fillStyle = 'rgba(255,255,255,.35)'; x.fillRect(-r * 0.7, -r * 0.6, r * 0.9, r * 0.18);
+    x.restore();
+  }
+  // a turret's muzzle in screen space (shells leave from here)
+  function muzzleOf(g, sh, i) { var d = defOf(sh), P = poseOf(g, sh), len = sh.l * C, tp = toWorld(P, sh, len * d.tur[i][0], 0), a = (sh.ta && sh.ta[i] != null ? sh.ta[i] : 0) + P.a, r = d.tsz * C; return { x: tp.x + Math.cos(a) * r * 2.2, y: tp.y + Math.sin(a) * r * 2.2 }; }
+
+  function drawShip(x, g, sh, side, fog, now, ghost) {
+    var P = poseOf(g, sh), si = side.ships.indexOf(sh), d = defOf(sh), len = sh.l * C, hw = d.hw * C;
+    // a freshly shuffled fleet drops into the water one ship after another
+    var drop = 0;
+    if (T.phase === 'place' && side.shufAt != null) { var age = T.t - side.shufAt - si * 70; drop = age < 0 ? 1 : age < 320 ? 1 - age / 320 : 0; if (age < 0) return; if (age < 30 && !sh._spl) { sh._spl = 1; T.rip.push({ x: P.x, y: P.y, t: 0, dur: 700, r: C * 1.2 }); } }
+    var lifted = T.place && T.place.mode === 'move' && T.place.ship === si && side === T.sides[T.placeFor];
+    if (ghost) { x.save(); x.translate(P.x, P.y); x.rotate(P.a); x.translate(-len / 2, 0); hullPath(x, len, hw, d); x.fillStyle = 'rgba(255,107,122,0.16)'; x.fill(); x.setLineDash([7, 6]); x.lineWidth = 2.5; x.strokeStyle = '#ff8a95'; x.stroke(); x.setLineDash([]); x.restore(); return; }
+    if (sh.sunk) { drawWreck(x, g, sh, P, d, now); return; }
+    // wake: foam behind the stern, much bigger while the ship is gliding into place
+    var sp = sh.pose ? sh.pose.sp : 0, wk = Math.min(1, sp / 400);
+    if (!fog) {
+      var st = toWorld(P, sh, C * 0.05, 0), ang = P.a + Math.PI;
+      x.save(); x.translate(st.x, st.y); x.rotate(ang);
+      x.strokeStyle = 'rgba(220,250,255,' + (0.08 + 0.05 * Math.sin(now / 300 + si) + wk * 0.55) + ')'; x.lineWidth = 1.5 + wk * 3; x.beginPath();
+      var wl = C * (0.45 + wk * 1.2); x.moveTo(0, -hw * 0.5); x.quadraticCurveTo(wl * 0.5, -hw * 0.8, wl, -hw * (1.1 + wk)); x.moveTo(0, hw * 0.5); x.quadraticCurveTo(wl * 0.5, hw * 0.8, wl, hw * (1.1 + wk)); x.stroke();
+      if (wk > 0.05) stamp(x, 'foam', wl * 0.4, 0, wl, hw * 2.2, wk * 0.7);
+      x.restore();
+      if (wk > 0.05) { var bw2 = toWorld(P, sh, len - C * 0.05, 0); stamp(x, 'foam', bw2.x, bw2.y, hw * 3, hw * 3, wk * 0.6); }
+    }
+    x.save(); x.translate(P.x, P.y); x.rotate(P.a + (fog ? 0 : Math.sin(now / 1300 + si * 1.7) * 0.012));
+    if (drop) { var ds = 1 + drop * 0.35; x.scale(ds, ds); x.translate(0, -drop * 40); x.globalAlpha = 1 - drop; }
+    if (lifted) { var ls = 1.06 + Math.sin(now / 200) * 0.015; x.scale(ls, ls); }
+    x.drawImage(shipSprite(sh, false), -len / 2, -C / 2, len, C);
+    if (!d.sub) {
+      // radar dish sweeping round
+      var ra = now / 500 + si, ru = len * d.radar - len / 2;
+      x.strokeStyle = '#dfe8ee'; x.lineWidth = 2; x.beginPath(); x.moveTo(ru + Math.cos(ra) * -6, Math.sin(ra) * -6); x.lineTo(ru + Math.cos(ra) * 6, Math.sin(ra) * 6); x.stroke();
+      x.fillStyle = (Math.sin(now / 300 + si) > 0.5) ? '#ff5c5c' : '#5a1f1f'; x.beginPath(); x.arc(ru, 0, 1.6, 0, 6.29); x.fill();
+      // navigation lights
+      var bl = (Math.sin(now / 400 + sh.l) > 0.6) ? 1 : 0.35;
+      x.fillStyle = 'rgba(255,80,80,' + bl + ')'; x.beginPath(); x.arc(len * 0.5 - C * 0.2, -hw * 0.85, 2, 0, 6.29); x.fill();
+      x.fillStyle = 'rgba(120,255,160,' + bl + ')'; x.beginPath(); x.arc(len * 0.5 - C * 0.2, hw * 0.85, 2, 0, 6.29); x.fill();
+    } else {
+      var pr = now / 900 + si; x.strokeStyle = '#c7d3dc'; x.lineWidth = 1.5; x.beginPath(); var pu = len * 0.6 - len / 2; x.moveTo(pu, 0); x.lineTo(pu + Math.cos(pr) * 5, Math.sin(pr) * 5); x.stroke();
+    }
+    x.restore();
+    if (!drop) for (var i = 0; i < d.tur.length; i++) drawTurret(x, d, sh, i, P, now);
+    if (lifted) { x.save(); x.translate(P.x, P.y); x.rotate(P.a); x.translate(-len / 2, 0); hullPath(x, len, hw, d); x.lineWidth = 3; x.strokeStyle = T.place.bad ? '#ff4d5e' : 'rgba(94,242,208,' + (0.6 + 0.4 * Math.sin(now / 150)) + ')'; x.stroke(); if (T.place.bad) { x.fillStyle = 'rgba(255,60,70,.35)'; x.fill(); } x.restore(); }
+    // funnel smoke drifting off downwind
+    if (!fog && !drop && T.phase !== 'end') for (var f = 0; f < d.fun.length; f++) {
+      if (Math.random() < (hi() ? 0.09 : 0.025) * (T.dtLast || 16) / 16 && T.parts.length < (hi() ? 900 : 260)) { var fp = toWorld(P, sh, len * d.fun[f], 0); T.parts.push({ x: fp.x, y: fp.y, vx: 0.012 + Math.random() * 0.01, vy: -0.012 - Math.random() * 0.01, life: 0, max: 1400 + Math.random() * 800, s: 4 + Math.random() * 3, k: 'smoke', thin: 1 }); }
+    }
+  }
+  // a sunk ship: it breaks its back, both halves lift and slide under in a swirl of foam, and the wreck stays
+  // visible (scorched, with a red outline) so everyone can see which ship went down
+  function drawWreck(x, g, sh, P, d, now) {
+    var len = sh.l * C, hw = d.hw * C, sk = sh.sunkAt != null ? Math.max(0, Math.min(1, (T.t - sh.sunkAt) / 3200)) : 1;
+    var split = len * (sh.l >= 4 ? 0.5 : 0.48), crack = Math.min(1, sk * 5), plunge = sk < 0.2 ? 0 : sk < 0.75 ? (sk - 0.2) / 0.55 : 1;
+    var dip = Math.sin(Math.min(1, plunge) * Math.PI);                     // deepest mid-way, then the wreck settles
+    var gap = 4 + crack * 6, ang = 0.06 + crack * 0.12 + dip * 0.06, fore = 1 - dip * 0.42, alpha = 1 - plunge * 0.45 - dip * 0.25;
+    var spr = shipSprite(sh, false), burnt = shipSprite(sh, true), burn = Math.min(1, sk * 2.5);
+    x.save(); x.translate(P.x, P.y); x.rotate(P.a); x.translate(-len / 2, 0);
+    for (var half = 0; half < 2; half++) {
+      x.save();
+      var s0 = half ? split : 0, s1 = half ? len : split, pivot = split;
+      x.translate(pivot + (half ? gap : -gap), 0); x.rotate((half ? 1 : -1) * ang); x.scale(fore, 1 - dip * 0.08); x.translate(-pivot, 0);
+      x.globalAlpha = alpha * (1 - burn); if (burn < 1) x.drawImage(spr, s0 * SSC, 0, (s1 - s0) * SSC, C * SSC, s0, -C / 2, s1 - s0, C);
+      x.globalAlpha = alpha * burn; x.drawImage(burnt, s0 * SSC, 0, (s1 - s0) * SSC, C * SSC, s0, -C / 2, s1 - s0, C);
+      x.restore();
+    }
+    x.globalAlpha = 1;
+    // the outline of the whole ship stays, so it's clear which one went down
+    hullPath(x, len, hw, d); x.setLineDash([8, 6]); x.lineWidth = 2; x.strokeStyle = 'rgba(255,120,90,' + (0.25 + 0.5 * sk) + ')'; x.stroke(); x.setLineDash([]);
+    x.restore();
+    if (sk < 1) {
+      var mid = toWorld(P, sh, split, 0);
+      // fire along the hull dying out, hissing steam, bubbles, and a whirlpool of foam
+      x.globalCompositeOperation = 'lighter';
+      for (var k = 0; k < sh.l; k++) { var fpt = toWorld(P, sh, (k + 0.5) * C, 0); stamp(x, 'fire', fpt.x, fpt.y - 6, C * 1.3, C * 1.1, (1 - plunge) * (0.55 + 0.35 * Math.sin(now / 70 + k * 2))); }
+      x.globalCompositeOperation = 'source-over';
+      var w = Math.min(1, sk * 3) * (1 - Math.max(0, (sk - 0.7) / 0.3)), rot = now / 380;
+      x.save(); x.translate(mid.x, mid.y); x.rotate(rot); x.lineCap = 'round';
+      for (var arm = 0; arm < 3; arm++) { x.strokeStyle = 'rgba(225,248,255,' + (0.55 * w) + ')'; x.lineWidth = 3; x.beginPath(); for (var q = 0; q <= 16; q++) { var th = arm * 2.094 + q * 0.32, rr2 = 6 + q * (C * 0.075) * (0.6 + 0.4 * dip); x.lineTo(Math.cos(th) * rr2 * 1.3, Math.sin(th) * rr2); } x.stroke(); }
+      x.restore();
+      var rate = (hi() ? 0.5 : 0.18) * (T.dtLast || 16) / 16;
+      if (Math.random() < rate * (1 - sk)) { var bp = toWorld(P, sh, Math.random() * len, (Math.random() - 0.5) * hw * 2); T.parts.push({ x: bp.x, y: bp.y, vx: 0, vy: -0.02, life: 0, max: 700, s: 2 + Math.random() * 4, k: 'bubble' }); }
+      if (sk > 0.15 && sk < 0.7 && Math.random() < rate * 0.8) { var sp2 = toWorld(P, sh, Math.random() * len, 0); T.parts.push({ x: sp2.x, y: sp2.y, vx: 0.01, vy: -0.05 - Math.random() * 0.03, life: 0, max: 1200, s: 8 + Math.random() * 8, k: 'steam' }); }
+      if (!sh._hiss && sk > 0.2) { sh._hiss = 1; sfx('hiss', { vol: 0.8 }); }
+    }
+  }
+  // a little side-on silhouette for the fleet lists
+  function shipIcon(x, sh, cx, cy, w, alpha, tilt) {
+    var len = sh.l * C, sc = w / len; x.save(); x.globalAlpha = alpha == null ? 1 : alpha; x.translate(cx, cy); if (tilt) x.rotate(tilt); x.scale(sc, sc);
+    x.drawImage(shipSprite(sh, !!sh.sunk), -len / 2, -C / 2, len, C); x.restore();
+  }
+  function drawHud(x, now) {
+    if (T.phase !== 'battle') return;
+    var s = me(), g = gridOf(foe()), y = g.y + GS + 46;
+    var names = ['Shot', 'Sonar', 'Barrage'], avail = [true, s.sonarLeft > 0, s.barrages > 0], extra = ['', s.sonarLeft ? '×1' : 'used', s.barrages ? '×' + s.barrages : 'sink a ship'];
+    if (!s.ai) {
+      for (var i = 0; i < 3; i++) {
+        var bx = g.x - 20 + i * 196, sel = s.weapon === i;
+        rr(x, bx, y, 180, 62, 31); x.fillStyle = sel ? '#5ef2d0' : 'rgba(255,255,255,0.06)'; x.fill();
+        x.textAlign = 'center'; x.font = font(25); x.fillStyle = sel ? '#03201c' : avail[i] ? '#fff' : 'rgba(255,255,255,0.3)'; x.fillText(names[i], bx + 90, y + 32);
+        x.font = mfont(14, 700); x.fillStyle = sel ? 'rgba(3,32,28,0.7)' : 'rgba(255,255,255,0.4)'; x.fillText(extra[i].toUpperCase(), bx + 90, y + 51);
+      }
+      x.textAlign = 'center'; x.font = mfont(17); x.fillStyle = 'rgba(200,245,240,0.5)'; x.fillText('▶❚❚ / CH / Y', (GL.x + GS + GR.x) / 2, y + 26); x.fillText('switch weapon', (GL.x + GS + GR.x) / 2, y + 50);
+    }
+    // middle column: whose turn, and the enemy fleet
+    var mx = (GL.x + GS + GR.x) / 2, my = GL.y + 10, lside = gridOf(T.sides[0]) === GL ? T.sides[0] : T.sides[1], enemy = lside === T.sides[0] ? T.sides[1] : T.sides[0];
+    x.textAlign = 'center'; x.font = mfont(16, 800); x.fillStyle = 'rgba(200,245,240,0.45)'; x.fillText(s.ai ? 'INCOMING' : T.opts.mode ? A.esc(s.name).toUpperCase() + '’S SHOT' : 'YOUR SHOT', mx, my);
+    x.font = font(46); x.fillStyle = s.ai ? '#ff6b7a' : '#5ef2d0'; x.fillText(s.ai ? '◀' : '▶', mx, my + 54);
+    drawTracker(x, enemy, mx, my + 128, now, false);
+    drawStrip(x, lside, now);
+  }
+  // the enemy fleet tracker: one row per ship with its silhouette, name and a pip per section. Pips go red
+  // as it takes hits (with "Say which ship was hit" on; otherwise only when it sinks), then SUNK is struck through.
+  function shown(side, sh, own) { return sh.sunk ? sh.l : own || OPT.which ? sh.hits : 0; }
+  function drawTracker(x, side, mx, ty, now, own) {
+    x.textAlign = 'center'; x.font = mfont(15, 800); x.fillStyle = 'rgba(200,245,240,0.45)'; x.fillText(T.opts.mode ? 'THEIR FLEET' : 'ENEMY FLEET', mx, ty);
+    for (var k = 0; k < side.ships.length; k++) {
+      var sh = side.ships[k], yy = ty + 22 + k * 84, hits = shown(side, sh, own), sk = sh.sunk && sh.sunkAt != null ? Math.max(0, Math.min(1, (T.t - sh.sunkAt) / 900)) : sh.sunk ? 1 : 0;
+      var fl = sh.flashAt != null && (own || OPT.which || sh.sunk) ? Math.max(0, 1 - (T.t - sh.flashAt) / 700) : 0;
+      rr(x, mx - 166, yy, 332, 74, 16); x.fillStyle = sh.sunk ? 'rgba(80,16,12,0.45)' : 'rgba(255,255,255,' + (0.04 + fl * 0.22) + ')'; x.fill();
+      if (fl > 0) { x.lineWidth = 2; x.strokeStyle = 'rgba(255,120,90,' + fl + ')'; x.stroke(); }
+      // the silhouette: lists, settles lower and darkens as it goes down
+      var iw = Math.min(120, sh.l * 26);
+      shipIcon(x, sh, mx - 100, yy + 37 + sk * 7, iw, 1 - sk * 0.45, sk * 0.18);
+      if (sk > 0 && sk < 1) for (var b = 0; b < 3; b++) { var bp = ((T.t / 500) + b / 3) % 1; x.strokeStyle = 'rgba(200,240,255,' + (0.6 * (1 - bp)) + ')'; x.lineWidth = 1.2; x.beginPath(); x.arc(mx - 120 + b * 18, yy + 44 - bp * 26, 2 + bp * 2, 0, 6.29); x.stroke(); }
+      x.textAlign = 'left'; x.font = mfont(20, 700); x.fillStyle = sh.sunk ? 'rgba(255,150,120,0.85)' : '#e9fffb'; x.fillText(sh.n, mx - 26, yy + 31);
+      if (sh.sunk) { var nw = x.measureText(sh.n).width; x.strokeStyle = 'rgba(255,120,90,0.95)'; x.lineWidth = 2.5; x.beginPath(); x.moveTo(mx - 28, yy + 24); x.lineTo(mx - 28 + (nw + 4) * Math.min(1, sk * 2), yy + 24); x.stroke(); }
+      for (var m = 0; m < sh.l; m++) { rr(x, mx - 26 + m * 17, yy + 44, 13, 11, 3); x.fillStyle = m < hits ? (sh.sunk ? '#ff5a3c' : '#ff7a4a') : 'rgba(200,245,240,0.22)'; x.fill(); }
+      var st = sh.sunk ? 'SUNK' : hits ? 'DAMAGED' : '';
+      if (st) { x.font = mfont(13, 800); x.fillStyle = sh.sunk ? '#ff6b5a' : '#ffb07a'; x.fillText(st, mx - 26 + sh.l * 17 + 8, yy + 54); }
+    }
+  }
+  // your own fleet under your grid: what the enemy has hit so far
+  function drawStrip(x, side, now) {
+    var y = GL.y + GS + 30, cw = GS / 5;
+    for (var k = 0; k < side.ships.length; k++) {
+      var sh = side.ships[k], cx = GL.x + cw * k + cw / 2, sk = sh.sunk && sh.sunkAt != null ? Math.max(0, Math.min(1, (T.t - sh.sunkAt) / 900)) : sh.sunk ? 1 : 0;
+      var fl = sh.flashAt != null ? Math.max(0, 1 - (T.t - sh.flashAt) / 700) : 0;
+      if (fl > 0) { x.fillStyle = 'rgba(255,90,70,' + (fl * 0.25) + ')'; rr(x, cx - cw / 2 + 4, y - 6, cw - 8, 76, 12); x.fill(); }
+      shipIcon(x, sh, cx, y + 14 + sk * 5, Math.min(100, sh.l * 20), 1 - sk * 0.45, sk * 0.15);
+      x.textAlign = 'center'; x.font = mfont(15, 700); x.fillStyle = sh.sunk ? 'rgba(255,150,120,0.85)' : sh.hits ? '#ffc49a' : 'rgba(220,250,245,0.75)'; x.fillText(sh.n, cx, y + 48);
+      if (sh.sunk) { var nw = x.measureText(sh.n).width; x.strokeStyle = 'rgba(255,120,90,0.9)'; x.lineWidth = 2; x.beginPath(); x.moveTo(cx - nw / 2 - 2, y + 43); x.lineTo(cx - nw / 2 - 2 + (nw + 4) * Math.min(1, sk * 2), y + 43); x.stroke(); }
+      var pw = sh.l * 13 - 3;
+      for (var m = 0; m < sh.l; m++) { rr(x, cx - pw / 2 + m * 13, y + 56, 10, 8, 2); x.fillStyle = m < sh.hits ? '#ff6a4a' : 'rgba(200,245,240,0.22)'; x.fill(); }
+    }
+  }
+  function drawAim(x, now) {
+    var s = me(); if (T.phase !== 'battle') return;
+    var g = gridOf(foe()), c = s.ai ? T.aiCursor : s.cursor, p = cellXY(g, c), pul = 0.6 + 0.4 * Math.sin(now / 160);
+    var cells = s.weapon === 1 && !s.ai ? patch(c) : s.weapon === 2 && !s.ai ? plus(c) : [c];
+    x.save();
+    x.fillStyle = 'rgba(94,242,208,0.07)'; x.fillRect(g.x, p.y, GS, C); x.fillRect(p.x, g.y, C, GS);
+    for (var i = 0; i < cells.length; i++) { var q = cellXY(g, cells[i]); x.fillStyle = s.ai ? 'rgba(255,107,122,' + (0.18 * pul) + ')' : 'rgba(94,242,208,' + ((cells.length > 1 ? 0.3 : 0.16) * pul) + ')'; x.fillRect(q.x + 2, q.y + 2, C - 4, C - 4); }
+    var col = s.ai ? '#ff6b7a' : '#5ef2d0', k = C * 0.28, o = 3 + pul * 3;
+    x.strokeStyle = col; x.lineWidth = 4; x.beginPath();
+    x.moveTo(p.x - o, p.y - o + k); x.lineTo(p.x - o, p.y - o); x.lineTo(p.x - o + k, p.y - o);
+    x.moveTo(p.x + C + o - k, p.y - o); x.lineTo(p.x + C + o, p.y - o); x.lineTo(p.x + C + o, p.y - o + k);
+    x.moveTo(p.x - o, p.y + C + o - k); x.lineTo(p.x - o, p.y + C + o); x.lineTo(p.x - o + k, p.y + C + o);
+    x.moveTo(p.x + C + o - k, p.y + C + o); x.lineTo(p.x + C + o, p.y + C + o); x.lineTo(p.x + C + o, p.y + C + o - k); x.stroke();
+    var lbl = LET[Math.floor(c / N)] + (c % N + 1);
+    if (s.ai && T.aiLock) { lbl += '  ·  LOCKED'; var lk = Math.min(1, (T.t - T.aiLock) / 350); x.strokeStyle = 'rgba(255,107,122,' + (0.9 - lk * 0.5) + ')'; x.lineWidth = 2; x.beginPath(); x.arc(p.x + C / 2, p.y + C / 2, C * (1.3 - lk * 0.65), 0, 6.29); x.stroke(); }
+    else if (s.ai && T.aiMode === 'target') lbl += '  ·  FOLLOW-UP';
+    x.font = mfont(18, 800); x.fillStyle = col; x.textAlign = 'center'; x.fillText(lbl, p.x + C / 2, p.y - 14 - o);
+    x.restore();
+  }
+  function drawFx(x, dt) {
+    for (var i = T.rip.length - 1; i >= 0; i--) {
+      var r = T.rip[i]; r.t += dt; var p = r.t / r.dur; if (p >= 1) { T.rip.splice(i, 1); continue; }
+      if (r.shock) { var sp = 1 - Math.pow(1 - p, 3); x.strokeStyle = 'rgba(255,250,235,' + (0.9 * (1 - p)) + ')'; x.lineWidth = 10 * (1 - p) + 1; x.beginPath(); x.arc(r.x, r.y, r.r * sp, 0, 6.29); x.stroke(); continue; }
+      for (var k = 0; k < (r.sonar ? 3 : 2); k++) { var pp = Math.max(0, p - k * 0.15); x.strokeStyle = r.sonar ? 'rgba(94,242,208,' + (0.8 * (1 - pp)) + ')' : r.fire ? 'rgba(255,170,90,' + (0.7 * (1 - pp)) + ')' : 'rgba(220,250,255,' + (0.6 * (1 - pp)) + ')'; x.lineWidth = 3 * (1 - pp); x.beginPath(); x.arc(r.x, r.y, r.r * pp, 0, 6.29); x.stroke(); }
+    }
+    for (var j = T.shells.length - 1; j >= 0; j--) {
+      var s = T.shells[j]; s.t += dt; if (s.t < 0) continue; var q = Math.min(1, s.t / s.dur);
+      if (!s.fired) { s.fired = true; if (s.gun) { if (s.gun.i >= 0) { var mz = muzzleOf(s.gun.g, s.gun.ship, s.gun.i); s.x0 = mz.x; s.y0 = mz.y; s.gun.ship.recoil = { i: s.gun.i, t: T.t }; } } if (s.src && !s.src.off) { muzzle(s.x0, s.y0); sfx('launch', { vol: 0.8, vary: 0.06 }); } else sfx('launch', { vol: 0.35, rate: 0.8 }); }
+      var hx = s.x0 + (s.x1 - s.x0) * q, hy = s.y0 + (s.y1 - s.y0) * q - Math.sin(q * Math.PI) * 260;
+      // target reticle closing in on the landing square
+      var rr2 = C * (0.9 - 0.45 * q); x.strokeStyle = 'rgba(255,120,90,' + (0.4 + 0.5 * q) + ')'; x.lineWidth = 2.5;
+      for (var cn = 0; cn < 4; cn++) { var an = cn * Math.PI / 2 + q * 1.2; x.beginPath(); x.arc(s.x1, s.y1, rr2, an + 0.25, an + 1.3); x.stroke(); }
+      // its shadow skimming the water
+      var sx = s.x0 + (s.x1 - s.x0) * q, sy = s.y0 + (s.y1 - s.y0) * q;
+      x.fillStyle = 'rgba(0,0,0,' + (0.15 + 0.25 * q) + ')'; x.beginPath(); x.ellipse ? x.ellipse(sx, sy, 10 + 8 * (1 - Math.sin(q * Math.PI)), 5, 0, 0, 6.29) : x.arc(sx, sy, 8, 0, 6.29); x.fill();
+      // smoke trail and a hot glowing shell
+      x.lineCap = 'round';
+      for (var tr = 14; tr >= 1; tr--) {
+        var q0 = Math.max(0, q - tr * 0.018), q1 = Math.max(0, q - (tr - 1) * 0.018);
+        var ax = s.x0 + (s.x1 - s.x0) * q0, ay = s.y0 + (s.y1 - s.y0) * q0 - Math.sin(q0 * Math.PI) * 260, bx = s.x0 + (s.x1 - s.x0) * q1, by = s.y0 + (s.y1 - s.y0) * q1 - Math.sin(q1 * Math.PI) * 260;
+        x.strokeStyle = 'rgba(255,' + (200 - tr * 8) + ',' + (140 - tr * 8) + ',' + (0.55 * (1 - tr / 15)) + ')'; x.lineWidth = 9 * (1 - tr / 16); x.beginPath(); x.moveTo(ax, ay); x.lineTo(bx, by); x.stroke();
+      }
+      x.globalCompositeOperation = 'lighter';
+      var hg = x.createRadialGradient(hx, hy, 0, hx, hy, 26); hg.addColorStop(0, 'rgba(255,255,240,1)'); hg.addColorStop(0.3, 'rgba(255,190,110,.7)'); hg.addColorStop(1, 'rgba(255,120,60,0)');
+      x.fillStyle = hg; x.beginPath(); x.arc(hx, hy, 26, 0, 6.29); x.fill();
+      x.globalCompositeOperation = 'source-over'; x.globalAlpha = 1;
+      if (q >= 1) { T.shells.splice(j, 1); land(s); }
+    }
+    for (var m = T.parts.length - 1; m >= 0; m--) {
+      var pa = T.parts[m]; pa.life += dt; if (pa.life >= pa.max) { T.parts.splice(m, 1); continue; }
+      var a = 1 - pa.life / pa.max; pa.x += pa.vx * dt; pa.y += pa.vy * dt;
+      if (pa.k === 'ball') { var bp = pa.life / pa.max, bs = pa.s * (0.45 + 0.75 * Math.sqrt(bp)); x.globalCompositeOperation = 'lighter'; stamp(x, 'fire', pa.x, pa.y - bp * 20, bs, bs, (1 - bp) * 1.2); x.globalCompositeOperation = 'source-over'; continue; }
+      if (pa.k === 'steam') { x.fillStyle = 'rgba(225,235,240,' + (0.32 * a) + ')'; x.beginPath(); x.arc(pa.x, pa.y, pa.s * (1.8 - a * 0.8), 0, 6.29); x.fill(); continue; }
+      if (pa.k === 'plume') { var pq = pa.life / pa.max, ph = Math.sin(Math.min(1, pq * 1.4) * Math.PI) * (pa.small ? 90 : 150), pw = (pa.small ? 22 : 34) + pq * 40; stamp(x, 'foam', pa.x, pa.y - ph / 2, pw, ph + 20, (1 - pq) * 1.1); stamp(x, 'foam', pa.x, pa.y, 40 + pq * 90, 18 + pq * 30, (1 - pq) * 0.8); continue; }
+      if (pa.k === 'bubble') { x.strokeStyle = 'rgba(200,240,255,' + (a * 0.7) + ')'; x.lineWidth = 1.5; x.beginPath(); x.arc(pa.x, pa.y, pa.s * (1.2 - a * 0.4), 0, 6.29); x.stroke(); continue; }
+      if (pa.k === 'debris') { pa.vy += 0.0013 * dt; pa.r += pa.vr * dt; if (hi() && Math.random() < 0.3) T.parts.push({ x: pa.x, y: pa.y, vx: 0, vy: -0.01, life: 0, max: 600, s: 5 + Math.random() * 5, k: 'smoke' }); x.save(); x.translate(pa.x, pa.y); x.rotate(pa.r); x.fillStyle = 'rgba(30,26,24,' + a + ')'; x.fillRect(-pa.s, -pa.s * 0.6, pa.s * 2, pa.s * 1.2); x.fillStyle = 'rgba(255,150,80,' + a * 0.8 + ')'; x.fillRect(-pa.s, -pa.s * 0.6, pa.s * 0.7, pa.s * 1.2); x.restore(); continue; }
+      if (pa.k === 'spark') { pa.vy += 0.0011 * dt; x.globalCompositeOperation = 'lighter'; x.strokeStyle = 'rgba(' + pa.col + ',' + a + ')'; x.lineWidth = pa.s; x.beginPath(); x.moveTo(pa.x, pa.y); x.lineTo(pa.x - pa.vx * 30, pa.y - pa.vy * 30); x.stroke(); x.globalCompositeOperation = 'source-over'; }
+      else if (pa.k === 'fire') { pa.vy += 0.0006 * dt; x.globalCompositeOperation = 'lighter'; x.fillStyle = 'rgba(255,' + Math.round(120 + 120 * a) + ',' + Math.round(60 * a) + ',' + a + ')'; x.beginPath(); x.arc(pa.x, pa.y, pa.s * (0.4 + a * 0.6), 0, 6.29); x.fill(); x.globalCompositeOperation = 'source-over'; }
+      else if (pa.k === 'drop') { pa.vy += 0.0012 * dt; x.fillStyle = 'rgba(210,250,255,' + a + ')'; x.fillRect(pa.x, pa.y, pa.s, pa.s * 1.6); }
+      else { x.fillStyle = 'rgba(40,46,52,' + (0.4 * a) + ')'; x.beginPath(); x.arc(pa.x, pa.y, pa.s * (1.6 - a * 0.6), 0, 6.29); x.fill(); }
+    }
+  }
+  function drawBanners(x, dt) {
+    for (var i = T.banners.length - 1; i >= 0; i--) {
+      var b = T.banners[i]; b.t += dt; var p = b.t / b.dur; if (p >= 1) { T.banners.splice(i, 1); continue; }
+      var a = p < 0.1 ? p / 0.1 : p > 0.8 ? (1 - p) / 0.2 : 1;
+      x.save(); x.globalAlpha = a; x.textAlign = 'center';
+      x.font = font(58); x.fillStyle = b.col; x.fillText(b.txt, W / 2, 92); if (b.sub) { x.font = mfont(22, 700); x.fillStyle = 'rgba(255,255,255,0.7)'; x.fillText(b.sub.toUpperCase(), W / 2, 130); }
+      x.restore();
+    }
+  }
+
+  function frame(dt, x, now) {
+    if (!T) return;
+    x.clearRect(0, 0, W, H);
+    var paused = A.modalOpen(); if (paused) dt = 0;
+    var HI = hi();
+    if (HI) drawOcean(x, now, dt);
+    // hit-stop (a few frames frozen on impact) and slow motion while a ship goes down
+    var rdt = dt;
+    if (T.stop > 0) { T.stop -= dt; dt = 0; }
+    else if (T.slowT > 0) { T.slowT -= dt; dt *= T.slow; }
+    T.t += dt; T.dtLast = dt;
+    if (T.flash > 0) T.flash = Math.max(0, T.flash - rdt / 600); T.shake *= Math.pow(0.88, rdt / 16.7);
+    if (T.hurt > 0) T.hurt = Math.max(0, T.hurt - rdt / 900);
+    camUpdate(rdt);
+    // computer turn: glide the crosshair, then fire
+    if (T.phase === 'battle' && me().ai && !T.busy && !T.over && !T.curtain && !paused) {
+      if (!T.aiTarget) { T.aiTarget = aiPick(me(), foe()); T.aiHeat = T.aiTarget.heat; T.aiMode = T.aiTarget.mode; T.aiLock = 0; }
+      var tc = T.aiTarget.cell, cx = T.aiCursor % N, cy = Math.floor(T.aiCursor / N), tx = tc % N, ty = Math.floor(tc / N);
+      T.aiT -= dt;
+      if (T.aiT <= 0) {
+        if (cx !== tx || cy !== ty) { cx += tx > cx ? 1 : tx < cx ? -1 : 0; cy += ty > cy ? 1 : ty < cy ? -1 : 0; T.aiCursor = cy * N + cx; sfx('move'); T.aiT = 70; }
+        else if (!T.aiLock) { T.aiLock = T.t; T.aiT = T.aiMode === 'target' ? 380 : 520; sfx('move', { vol: 0.6, rate: 0.7 }); }   // a short aim pause before it commits
+        else { var tg = T.aiTarget; T.aiTarget = null; T.aiLock = 0; T.aiT = 0; if (tg.kind !== 'shot') banner(me().name + (tg.kind === 'sonar' ? ' pings sonar' : ' fires a barrage'), '', '#ff6b7a', 1200); fire(tg.kind, tg.cell); }
+      }
+    }
+    var sh = T.shake > 0.5 ? T.shake : 0;
+    x.save(); camApply(x); if (sh) x.translate((Math.random() - 0.5) * sh, (Math.random() - 0.5) * sh);
+    if (T.phase === 'place') drawPlace(x, now, rdt);
+    else {
+      var left = gridOf(T.sides[0]) === GL ? T.sides[0] : T.sides[1], right = left === T.sides[0] ? T.sides[1] : T.sides[0];
+      var myTurnLeft = me() === left;
+      drawGrid(x, GL, left, false, !myTurnLeft, now, T.opts.mode ? A.esc(left.name) + '’s fleet' : 'Your fleet', left.ships.filter(function (s) { return !s.sunk; }).length + ' of 5 ships afloat');
+      drawGrid(x, GR, right, true, myTurnLeft, now, T.opts.mode ? A.esc(right.name) + '’s waters' : 'Enemy waters · ' + A.esc(right.name), right.fired + ' shots · ' + right.hitsMade + ' hits  /  you: ' + left.fired + ' shots · ' + left.hitsMade + ' hits');
+      if (!T.opts.mode && T.opts.think !== false && me().ai && T.aiTarget && T.aiHeat) drawThinking(x, gridOf(foe()), now);
+      if (!T.curtain && !T.end) drawAim(x, now);
+      if (!T.end) drawHud(x, now);
+    }
+    drawLights(x, dt);
+    drawFx(x, dt);
+    x.restore();
+    if (T.tip && !T.curtain && T.cam.lb < 0.05 && !T.card) drawTip(x, rdt, now);
+    if (T.flash > 0) { x.fillStyle = 'rgba(255,200,150,' + T.flash * 0.35 + ')'; x.fillRect(0, 0, W, H); }
+    if (T.hurt > 0) drawHurt(x);
+    var lb = T.cam.lb; if (lb > 0.01) { x.fillStyle = '#000'; x.fillRect(0, 0, W, 86 * lb); x.fillRect(0, H - 86 * lb, W, 86 * lb); }
+    drawBanners(x, rdt);
+    if (T.card) drawCard(x, rdt);
+    if (T.swipe) drawSwipe(x, rdt);
+    if (T.end) drawEnd(x, rdt, now);
+    if (T.curtain) drawCurtain(x, now, rdt);
+  }
+  // red edges when the enemy lands a hit on you
+  var VIG = null;
+  function drawHurt(x) {
+    if (!VIG) { VIG = document.createElement('canvas'); VIG.width = 480; VIG.height = 270; var k = VIG.getContext('2d'), g = k.createRadialGradient(240, 135, 90, 240, 135, 290); g.addColorStop(0, 'rgba(255,30,40,0)'); g.addColorStop(1, 'rgba(255,30,40,.85)'); k.fillStyle = g; k.fillRect(0, 0, 480, 270); }
+    x.globalAlpha = T.hurt * 0.38; x.drawImage(VIG, 0, 0, W, H); x.globalAlpha = 1;
+  }
+  function drawLights(x, dt) {
+    if (!T.lights.length) return;
+    x.globalCompositeOperation = 'lighter';
+    for (var i = T.lights.length - 1; i >= 0; i--) {
+      var l = T.lights[i]; l.t += dt; var p = l.t / l.dur; if (p >= 1) { T.lights.splice(i, 1); continue; }
+      var a = p < 0.08 ? p / 0.08 : 1 - (p - 0.08) / 0.92; stamp(x, l.k, l.x, l.y, l.r * 2, l.r * 2, a * a * 0.9);
+    }
+    x.globalCompositeOperation = 'source-over';
+  }
+  // the sweep bar when the turn changes
+  function drawSwipe(x, dt) {
+    var w = T.swipe; w.t += dt; var p = w.t / w.dur; if (p >= 1) { T.swipe = null; return; }
+    var e = p < 0.22 ? 1 - Math.pow(1 - p / 0.22, 3) : p > 0.78 ? 1 - Math.pow((p - 0.78) / 0.22, 2) : 1;
+    var slide = p < 0.22 ? (1 - e) * -W : p > 0.78 ? (1 - e) * W : 0, cy = H / 2 + 20, hh = 150 * (0.4 + 0.6 * e);
+    x.save(); x.translate(slide, 0);
+    x.globalAlpha = 0.86; x.fillStyle = '#031418'; x.beginPath(); x.moveTo(0, cy - hh / 2 + 18); x.lineTo(W, cy - hh / 2 - 18); x.lineTo(W, cy + hh / 2 - 18); x.lineTo(0, cy + hh / 2 + 18); x.closePath(); x.fill();
+    x.globalAlpha = 1; x.strokeStyle = w.col; x.lineWidth = 4; x.beginPath(); x.moveTo(0, cy - hh / 2 + 18); x.lineTo(W, cy - hh / 2 - 18); x.moveTo(0, cy + hh / 2 + 18); x.lineTo(W, cy + hh / 2 - 18); x.stroke();
+    x.textAlign = 'center'; x.font = mfont(22, 800); x.fillStyle = w.col; x.fillText(w.sub.toUpperCase(), W / 2 - slide * 0.3, cy - 32);
+    x.font = font(68); x.fillStyle = '#fff'; x.fillText(w.txt, W / 2 + slide * 0.2, cy + 40);
+    x.restore();
+  }
+  // a big lower-third card when a ship goes down
+  function drawCard(x, dt) {
+    var c = T.card; c.t += dt; var p = c.t / c.dur; if (p >= 1) { T.card = null; return; }
+    var a = p < 0.12 ? p / 0.12 : p > 0.8 ? (1 - p) / 0.2 : 1, sc = p < 0.12 ? 1.35 - 0.35 * (p / 0.12) : 1;
+    x.save(); x.globalAlpha = a; x.translate(W / 2, H - 200); x.scale(sc, sc);
+    x.fillStyle = 'rgba(10,4,4,0.72)'; rr(x, -470, -78, 940, 148, 30); x.fill(); x.strokeStyle = c.col; x.lineWidth = 3; x.stroke();
+    x.textAlign = 'center'; x.font = font(76); x.fillStyle = c.col; x.fillText(c.txt.toUpperCase(), 0, 14);
+    x.font = mfont(23, 700); x.fillStyle = 'rgba(255,255,255,0.8)'; x.fillText(c.sub, 0, 52);
+    x.restore();
+  }
+  // coach tip bubble
+  function drawTip(x, dt, now) {
+    var tp = T.tip; tp.t += dt; if (tp.t > tp.dur) { T.tip = null; return; }
+    if (T.phase !== 'battle' || me().ai) return;
+    var g = gridOf(foe()), s = me(), px, py, below = false;
+    if (tp.at === 'aim') { var q = cellXY(g, s.cursor); px = q.x + C / 2; py = q.y - 58; if (py < g.y + 40) { py = q.y + C + 62; below = true; } }
+    else { var wi = tp.at === 'weapon1' ? 1 : 2; px = g.x - 20 + wi * 196 + 90; py = g.y + GS + 18; }
+    var a = Math.min(1, tp.t / 200, (tp.dur - tp.t) / 300), bob = Math.sin(now / 260) * 4;
+    x.save(); x.globalAlpha = a; x.font = mfont(22, 800);
+    var tw = x.measureText(tp.txt).width + 44, bx = Math.max(16, Math.min(W - 16 - tw, px - tw / 2)), by = py - 26 + bob;
+    x.fillStyle = '#fff6c8'; rr(x, bx, by - 20, tw, 50, 25); x.fill();
+    x.beginPath(); if (below) { x.moveTo(px - 12, by - 19); x.lineTo(px, by - 34); x.lineTo(px + 12, by - 19); } else { x.moveTo(px - 12, by + 29); x.lineTo(px, by + 44); x.lineTo(px + 12, by + 29); } x.fill();
+    x.fillStyle = '#2a1c00'; x.textAlign = 'center'; x.fillText(tp.txt, bx + tw / 2, by + 13);
+    x.restore();
+  }
+  // the ending: the screen settles, the hidden fleet is revealed, and a title card lands (fireworks for a win)
+  function drawEnd(x, dt, now) {
+    var e = T.end; e.t += dt; var t = e.t;
+    if (t < 700) return;
+    var p = Math.min(1, (t - 700) / 500), ease = 1 - Math.pow(1 - p, 3);
+    x.fillStyle = 'rgba(1,8,12,' + (0.55 * ease) + ')'; x.fillRect(0, 0, W, H);
+    if (A.modalOpen()) return;
+    if (e.good) fireworks(x, dt, t);
+    var cy = H / 2 - 40, sc = e.good ? 1 + 0.5 * (1 - ease) * (1 - ease) : 1, dy = e.good ? 0 : (1 - ease) * -60;
+    x.save(); x.globalAlpha = ease; x.translate(W / 2, cy + dy); x.scale(sc, sc); x.textAlign = 'center';
+    x.font = mfont(26, 800); x.fillStyle = 'rgba(255,255,255,0.75)'; x.fillText(e.good ? (T.opts.mode ? 'THE SEA BELONGS TO' : 'ENEMY FLEET DESTROYED') : 'YOUR LAST SHIP IS GONE', 0, -110);
+    var big = e.good ? (T.opts.mode ? A.esc(e.win.name) : 'VICTORY') : 'DEFEAT';
+    x.font = font(170, 800); x.lineWidth = 12; x.strokeStyle = 'rgba(0,0,0,0.55)'; x.strokeText(big, 0, 40);
+    var gr = x.createLinearGradient(0, -90, 0, 50); if (e.good) { gr.addColorStop(0, '#fff8d6'); gr.addColorStop(0.55, '#ffd36b'); gr.addColorStop(1, '#ff9a3c'); } else { gr.addColorStop(0, '#ffd0d4'); gr.addColorStop(1, '#ff4d5e'); }
+    x.fillStyle = gr; x.fillText(big, 0, 40);
+    var acc = e.win.fired ? Math.round(100 * e.win.hitsMade / e.win.fired) : 0;
+    x.font = mfont(28, 700); x.fillStyle = '#e6fffa'; x.fillText(e.good ? e.win.fired + ' shots  ·  ' + acc + '% on target' : A.esc(e.win.name) + ' sank your fleet in ' + e.win.fired + ' shots', 0, 110);
+    x.restore();
+  }
+  function fireworks(x, dt, t) {
+    var lim = hi() ? 10 : 3;
+    if (T.fw.length < lim && Math.random() < (hi() ? 0.12 : 0.05)) {
+      var cols = ['255,211,107', '94,242,208', '255,122,217', '160,200,255'], fx = 200 + Math.random() * (W - 400), fy = 140 + Math.random() * 360, col = cols[Math.floor(Math.random() * cols.length)];
+      var n = hi() ? 56 : 22;
+      for (var i = 0; i < n; i++) { var a = (i / n) * 6.283, v = 0.25 + Math.random() * 0.12; T.fw.push({ x: fx, y: fy, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 0, max: 900 + Math.random() * 400, col: col }); }
+      if (A.play && Math.random() < 0.5) A.play('tw_boom', { vol: 0.18, rate: 1.6 + Math.random() * 0.4 });
+    }
+    x.globalCompositeOperation = 'lighter'; x.lineCap = 'round';
+    for (var k = T.fw.length - 1; k >= 0; k--) {
+      var f = T.fw[k]; f.life += dt; if (f.life >= f.max) { T.fw.splice(k, 1); continue; }
+      var al = 1 - f.life / f.max; f.vy += 0.0004 * dt; f.vx *= Math.pow(0.996, dt); f.vy *= Math.pow(0.996, dt); f.x += f.vx * dt; f.y += f.vy * dt;
+      x.strokeStyle = 'rgba(' + f.col + ',' + al + ')'; x.lineWidth = 4 * al + 1; x.beginPath(); x.moveTo(f.x, f.y); x.lineTo(f.x - f.vx * 40, f.y - f.vy * 40); x.stroke();
+    }
+    x.globalCompositeOperation = 'source-over';
+  }
+  // "Show its thinking": the computer's guesses, drawn over your fleet while it aims. Brighter = where it thinks a ship could be.
+  function drawThinking(x, g, now) {
+    var h = T.aiHeat, mx = 0, i; for (i = 0; i < h.length; i++) if (h[i] > mx) mx = h[i]; if (!mx) return;
+    var pu = 0.75 + 0.25 * Math.sin(now / 220);
+    x.save(); x.globalCompositeOperation = 'lighter';
+    for (i = 0; i < h.length; i++) {
+      if (!h[i] || foe().shots[i]) continue;
+      var q = h[i] / mx, p = cellXY(g, i);
+      x.fillStyle = 'rgba(' + Math.round(255 * q) + ',' + Math.round(90 + 60 * (1 - q)) + ',' + Math.round(140 * (1 - q)) + ',' + (0.07 + 0.28 * q * pu) + ')';
+      rr(x, p.x + 4, p.y + 4, C - 8, C - 8, 8); x.fill();
+    }
+    x.restore();
+    x.textAlign = 'left'; x.font = mfont(19); x.fillStyle = 'rgba(255,190,170,0.75)';
+    x.fillText(A.esc(me().name) + '’s guesswork: it only knows its own hits and misses', g.x, g.y + GS + 128);
+  }
+  function drawPlace(x, now, dt) {
+    var s = T.sides[T.placeFor], P = T.place, rows = placeRows(), g = T.placeGrid = { x: 230, y: 300 }, i;
+    for (i = 0; i < s.ships.length; i++) glide(s.ships[i], dt);
+    P.bad = P.mode === 'move' && badShip(s, P.ship);
+    P.shake = Math.max(0, P.shake - dt / 350);
+    var shx = P.shake ? Math.sin(now / 22) * 12 * P.shake : 0;
+    x.save(); x.translate(shx, 0);
+    drawGrid(x, g, s, false, true, now, A.esc(s.name) + ', place your fleet', 'Pick a ship, glide it into place, turn it, set it down. Keep it secret.');
+    // the ship being moved is drawn last, on top of the others
+    if (P.mode === 'move') drawShip(x, g, s.ships[P.ship], s, false, now);
+    x.restore();
+    var ox = 960, pw = 740, rem = remoteSrc(P.src), kb2 = P.src === 'kb2';
+    x.textAlign = 'left'; x.font = mfont(16, 800); x.fillStyle = 'rgba(200,245,240,0.5)'; x.fillText('YOUR FLEET', ox + 4, 254);
+    for (i = 0; i < 5; i++) {
+      var sh = s.ships[i], ry = 270 + i * 70, sel = P.row === i, mv = P.mode === 'move' && P.ship === i, bad = mv && P.bad;
+      rr(x, ox, ry, pw, 62, 20); x.fillStyle = bad ? 'rgba(255,60,70,0.25)' : mv ? 'rgba(94,242,208,0.22)' : sel ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.05)'; x.fill();
+      if (sel || mv) { x.lineWidth = 2; x.strokeStyle = bad ? '#ff6b7a' : mv ? '#5ef2d0' : 'rgba(255,255,255,0.5)'; x.stroke(); }
+      shipIcon(x, sh, ox + 95, ry + 31, sh.l * 30, 1);
+      x.textAlign = 'left'; x.font = font(27); x.fillStyle = '#fff'; x.fillText(sh.n, ox + 200, ry + 41);
+      x.font = mfont(17, 700); x.fillStyle = 'rgba(200,245,240,0.55)'; x.fillText(sh.l + ' squares', ox + 400, ry + 39);
+      x.textAlign = 'right'; x.font = mfont(18, 800);
+      x.fillStyle = bad ? '#ff8a95' : mv ? '#5ef2d0' : 'rgba(200,245,240,0.6)';
+      x.fillText(bad ? 'OVERLAPPING' : mv ? 'MOVING' : sel ? (rem ? 'OK' : kb2 ? 'F' : 'A') + ' TO MOVE' : 'IN PLACE ✓', ox + pw - 24, ry + 39);
+    }
+    var y2 = 270 + 5 * 70 + 10;
+    for (i = 5; i < rows.length - 2; i++) {
+      var k = rows[i], sel2 = P.row === i, lab = k === 'lvl' ? 'Computer' : 'Say which ship was hit', val = k === 'lvl' ? LVL[T.sides[1].ai] : OPT.which ? 'On' : 'Off';
+      rr(x, ox, y2, pw, 54, 18); x.fillStyle = sel2 ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.05)'; x.fill();
+      if (sel2) { x.lineWidth = 2; x.strokeStyle = 'rgba(255,255,255,0.5)'; x.stroke(); }
+      x.textAlign = 'left'; x.font = mfont(22, 700); x.fillStyle = '#fff'; x.fillText(lab, ox + 26, y2 + 35);
+      x.textAlign = 'right'; x.font = font(24); x.fillStyle = sel2 ? '#5ef2d0' : 'rgba(200,245,240,0.8)'; x.fillText((sel2 ? '‹  ' : '') + val + (sel2 ? '  ›' : ''), ox + pw - 24, y2 + 36);
+      y2 += 62;
+    }
+    var by = y2 + 8, bl = ['Shuffle', 'Ready · ' + (T.opts.mode && T.placeFor === 0 ? 'next player' : 'set sail')];
+    for (i = 0; i < 2; i++) {
+      var sel3 = rows[P.row] === (i ? 'ready' : 'shuf'), bx = ox + i * 380; rr(x, bx, by, 360, 72, 36);
+      x.fillStyle = sel3 ? (i ? '#5ef2d0' : 'rgba(255,255,255,0.2)') : i ? 'rgba(94,242,208,0.14)' : 'rgba(255,255,255,0.05)'; x.fill();
+      if (sel3) { x.lineWidth = 2; x.strokeStyle = 'rgba(255,255,255,0.6)'; x.stroke(); }
+      x.textAlign = 'center'; x.font = font(28); x.fillStyle = sel3 && i ? '#03201c' : '#fff'; x.fillText(bl[i], bx + 180, by + 46);
+    }
+    // controls for whatever was pressed last
+    var h1, h2;
+    if (P.mode === 'move') {
+      h1 = rem ? 'Arrows glide it  ·  OK or ⏩ turns it' : kb2 ? 'W A S D glide it  ·  F or R turns it' : 'Stick glides it  ·  A or Y turns it';
+      h2 = rem ? '▶❚❚, ⏪ or Space sets it down and picks up the next' : kb2 ? 'E sets it down and picks up the next  ·  Q sets it down' : 'X sets it down and picks up the next  ·  B sets it down';
+    } else {
+      h1 = rem ? '▲ ▼ choose  ·  OK picks up a ship' : kb2 ? 'W S choose  ·  F picks up a ship' : '▲ ▼ choose  ·  A picks up a ship';
+      h2 = (rem ? '▶❚❚' : kb2 ? 'R' : 'Y') + ' shuffles the whole fleet  ·  ships can touch, not overlap';
+    }
+    x.textAlign = 'left'; x.font = mfont(21, 700); x.fillStyle = 'rgba(200,245,240,0.75)'; x.fillText(h1, ox + 4, by + 124); x.fillStyle = 'rgba(200,245,240,0.5)'; x.fillText(h2, ox + 4, by + 156);
+    x.font = mfont(18); x.fillStyle = 'rgba(200,245,240,0.4)'; x.fillText((T.opts.again === false ? 'One shot per turn' : 'A hit earns another shot') + '  ·  sonar once a game  ·  sink a ship for a Barrage', ox + 4, by + 190);
+  }
+  function drawCurtain(x, now, dt) {
+    var c = T.curtain; c.t += dt; var a = c.place ? 1 : Math.min(1, c.t / 300);
+    x.globalAlpha = a; x.fillStyle = '#021014'; x.fillRect(0, 0, W, H);
+    var cx = W / 2, cy = H / 2 - 40;
+    for (var r = 0; r < 4; r++) { var pr = ((now / 2200) + r / 4) % 1; x.strokeStyle = 'rgba(94,242,208,' + (0.4 * (1 - pr)) + ')'; x.lineWidth = 2; x.beginPath(); x.arc(cx, cy, 60 + pr * 520, 0, 6.29); x.stroke(); }
+    x.textAlign = 'center'; x.font = mfont(22, 700); x.fillStyle = 'rgba(200,245,240,0.6)'; x.fillText('EYES OFF THE SCREEN', cx, cy - 70);
+    x.font = font(84); x.fillStyle = c.to.color; x.fillText('Pass to ' + c.to.name, cx, cy + 20);
+    x.font = mfont(26); x.fillStyle = 'rgba(255,255,255,0.7)'; x.fillText(c.place ? 'Press OK to set up your fleet' : 'Press OK when only you are looking', cx, cy + 80);
+    x.globalAlpha = 1;
+  }
+  function stop() { T = null; A.musicStop(); }
+
+  // home card: a sonar sweep finding blips
+  function card(slot) {
+    var blips = [];
+    slot.draw = function (x, t, sel, w) {
+      var h = 560, cx = w / 2, cy = 150, R = Math.min(130, w / 2 - 30), ang = t / 1600 * Math.PI * 2;
+      x.clearRect(0, 0, w, h);
+      var g = x.createRadialGradient(cx, cy, 0, cx, cy, R + 60); g.addColorStop(0, 'rgba(10,70,70,0.55)'); g.addColorStop(1, 'rgba(0,20,30,0)'); x.fillStyle = g; x.fillRect(0, 0, w, h);
+      x.strokeStyle = 'rgba(94,242,208,0.18)'; x.lineWidth = 1.5; for (var r = 1; r <= 4; r++) { x.beginPath(); x.arc(cx, cy, R * r / 4, 0, 6.29); x.stroke(); }
+      x.beginPath(); x.moveTo(cx - R, cy); x.lineTo(cx + R, cy); x.moveTo(cx, cy - R); x.lineTo(cx, cy + R); x.stroke();
+      for (var k = 0; k < 30; k++) { x.beginPath(); x.moveTo(cx, cy); x.arc(cx, cy, R, ang - (k + 1) * 0.035, ang - k * 0.035); x.closePath(); x.fillStyle = 'rgba(94,242,208,' + (0.28 * (1 - k / 30)) + ')'; x.fill(); }
+      if (Math.random() < 0.02 && blips.length < 6) { var ba = Math.random() * 6.28, br = 40 + Math.random() * (R - 50); blips.push({ x: cx + Math.cos(ba) * br, y: cy + Math.sin(ba) * br, a: ba, life: 0 }); }
+      for (var i = blips.length - 1; i >= 0; i--) {
+        var b = blips[i], diff = ((ang - b.a) % 6.283 + 6.283) % 6.283; if (diff < 0.1) b.life = 1;
+        b.life *= 0.985; if (b.life < 0.02 && b.seen) { blips.splice(i, 1); continue; } if (b.life > 0.5) b.seen = true;
+        x.fillStyle = 'rgba(160,255,230,' + b.life + ')'; x.beginPath(); x.arc(b.x, b.y, 7, 0, 6.29); x.fill();
+        x.strokeStyle = 'rgba(160,255,230,' + b.life * 0.5 + ')'; x.beginPath(); x.arc(b.x, b.y, 7 + (1 - b.life) * 26, 0, 6.29); x.stroke();
+      }
+    };
+  }
+
+  // phone buttons change with the phase: placing ships, then firing
+  function phone() {
+    if (T && T.phase === 'place') return { A: 'OK / ROTATE', B: 'SET DOWN', X: 'PLACE', Y: 'ROTATE', LB: 'PLACE', RB: 'ROTATE' };
+    return { A: 'FIRE', B: 'WEAPON', X: 'FIRE', Y: 'WEAPON', LB: '◀ WEAPON', RB: 'WEAPON ▶' };
+  }
+  A.register('tidewar', { phone: phone, debug: function () { return T; }, sim: sim, start: start, frame: frame, input: input, stop: stop, card: card });
+})();

@@ -1,0 +1,5 @@
+# Rain alert to your phone
+
+Checks the 15-minute rain forecast for Pimpama every 10 minutes and pushes "Rain in about 20 minutes" to the free **ntfy** app on your phone. The Telly dashboard sends the same alert while the TV is on; this covers the times it's off. Neither sends twice within 90 minutes.
+
+Set up: the `NTFY_TOPIC` repository secret holds the topic (same as `rainPush.topic` in the TV's settings.js). On the phone, install ntfy and subscribe to that topic.

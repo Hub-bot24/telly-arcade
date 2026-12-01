@@ -1,0 +1,43 @@
+// Rain checker for when the TV is off. GitHub runs this every 10 minutes (see .github/workflows/rain.yml).
+// If rain is due at home within the hour, it sends a push to the ntfy app on your phone.
+// It stays quiet if the TV (or this script) already sent one in the last 90 minutes.
+const TOPIC = process.env.NTFY_TOPIC;
+const LAT = process.env.LAT || '-27.8167', LON = process.env.LON || '153.2833', PLACE = process.env.PLACE || 'Pimpama';
+const QUIET_FROM = 22, QUIET_TO = 6;   // no plain-rain pushes overnight (storms still come through)
+if (!TOPIC) { console.log('NTFY_TOPIC secret not set'); process.exit(0); }
+
+const url = `https://api.open-meteo.com/v1/forecast?latitude=${LAT}&longitude=${LON}` +
+  '&current=precipitation,weather_code&minutely_15=precipitation,weather_code&forecast_minutely_15=8&timezone=Australia%2FBrisbane';
+const wx = await (await fetch(url)).json();
+const m = wx.minutely_15, now = Date.now(), off = (wx.utc_offset_seconds || 36000) * 1000;
+const local = s => Date.parse(s + ':00Z') - off;                 // "2026-11-25T14:15" in Brisbane time -> ms
+const hhmm = ms => { const d = new Date(ms + off), h = d.getUTCHours(), mi = d.getUTCMinutes();
+  return (h % 12 || 12) + (mi ? ':' + String(mi).padStart(2, '0') : '') + (h < 12 ? 'am' : 'pm'); };
+
+let hit = null;
+for (let i = 0; i < m.time.length; i++) {
+  const t = local(m.time[i]);
+  if (t < now - 15 * 60e3 || t > now + 60 * 60e3) continue;
+  if (m.precipitation[i] >= 0.2 || m.weather_code[i] >= 95) {
+    let mm = 0, storm = false;
+    for (let k = i; k < Math.min(i + 4, m.time.length); k++) { mm += m.precipitation[k] || 0; if (m.weather_code[k] >= 95) storm = true; }
+    hit = { t, mins: Math.max(0, Math.round((t - now) / 300e3) * 5), mm, storm };
+    break;
+  }
+}
+const wetNow = (wx.current?.precipitation || 0) >= 0.1;
+if (!hit || wetNow) { console.log(wetNow ? 'already raining' : 'dry for the next hour'); process.exit(0); }
+
+const hour = new Date(now + off).getUTCHours();
+if (!hit.storm && (hour >= QUIET_FROM || hour < QUIET_TO)) { console.log('rain due but quiet hours'); process.exit(0); }
+
+const recent = await (await fetch(`https://ntfy.sh/${encodeURIComponent(TOPIC)}/json?poll=1&since=90m`)).text();
+if (/"event":"message"/.test(recent)) { console.log('already told you'); process.exit(0); }
+
+const what = hit.storm ? 'Storm' : 'Rain';
+const title = hit.mins <= 5 ? `${what} any minute now` : `${what} in about ${hit.mins} minutes`;
+const body = [hit.mm >= 0.5 ? `Around ${hit.mm < 2 ? Math.round(hit.mm * 2) / 2 : Math.round(hit.mm)} mm in ${PLACE}` : `Heading for ${PLACE}`,
+  hit.storm ? 'get the car under cover' : 'bring the washing in'].join(' · ') + ` (from ${hhmm(hit.t)})`;
+await fetch(`https://ntfy.sh/${encodeURIComponent(TOPIC)}`, { method: 'POST', body,
+  headers: { Title: title, Tags: hit.storm ? 'cloud_with_lightning_and_rain' : 'umbrella', Priority: 'high', Click: 'https://www.rainviewer.com/map.html?loc=' + LAT + ',' + LON + ',9' } });
+console.log('sent:', title, body);

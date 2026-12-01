@@ -1,0 +1,658 @@
+/*
+ * Everyday-life scenes for the scene director:
+ *   brief    Morning brief when the TV comes on: today's calendar, what to wear, which bins, reminders
+ *   commute  Leave-now alert: live travel time with traffic (TomTom, free key) + M1 incidents (QLDTraffic)
+ *   fuel     Cheapest fuel near home (Queensland Fuel Price Reporting, free subscriber token)
+ *   family   Family board: shopping list and notes, added from any phone through ntfy.sh
+ *   door     Front door camera pop-up (needs Home Assistant with the Eufy integration)
+ *   power    Power use from smart plugs (needs Home Assistant, any plug brand it supports)
+ * Each scene: { id, el, enter(), exit(), ready(), takeover?(), demo?(), needs() }.
+ * ES5 only. Everything here registers into window.SCENES before the app mounts the scenes.
+ */
+(function () {
+  'use strict';
+  var S = window.DASH_SETTINGS || {};
+  var DEMO = !!window.DASH_DEMO;
+  var MIN = 60000, HOUR = 3600000, DAY = 86400000;
+  var HOME = S.home || { lat: -27.8167, lon: 153.2833, name: 'Home' };
+  var SC = window.SCENES = window.SCENES || {};
+  function U() { return window.DASHU; }
+  function $(id) { return document.getElementById(id); }
+  function el(tag, cls, html) { var e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function pad(n) { return n < 10 ? '0' + n : '' + n; }
+  function fmtTime(d) { return U() ? U().fmtTime(d) : d.getHours() + ':' + pad(d.getMinutes()); }
+  function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } }
+  function km(lat1, lon1, lat2, lon2) {
+    var R = 6371, r = Math.PI / 180, dl = (lat2 - lat1) * r, dn = (lon2 - lon1) * r;
+    var a = Math.sin(dl / 2) * Math.sin(dl / 2) + Math.cos(lat1 * r) * Math.cos(lat2 * r) * Math.sin(dn / 2) * Math.sin(dn / 2);
+    return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+  function hhmm(s) { var m = String(s || '').match(/(\d{1,2}):(\d{2})/); return m ? [+m[1], +m[2]] : null; }
+  function dayWord(d) {
+    var t = new Date(), a = new Date(t.getFullYear(), t.getMonth(), t.getDate()), b = new Date(d.getFullYear(), d.getMonth(), d.getDate()), n = Math.round((b - a) / DAY);
+    return n === 0 ? 'today' : n === 1 ? 'tomorrow' : n === -1 ? 'yesterday' : ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][d.getDay()];
+  }
+  // XHR with headers and a method, for the APIs that need them (the app's request() is GET only)
+  function xhr(method, url, headers, body, cb) {
+    var x = new XMLHttpRequest(), done = false;
+    function fin(e, d) { if (!done) { done = true; cb(e, d); } }
+    try { x.open(method, url, true); x.timeout = 20000; for (var h in headers) if (headers.hasOwnProperty(h)) x.setRequestHeader(h, headers[h]); } catch (e) { return fin(e); }
+    x.onreadystatechange = function () {
+      if (x.readyState !== 4) return;
+      if (x.status >= 200 && x.status < 300) { var t = x.responseText; try { fin(null, JSON.parse(t)); } catch (e) { fin(null, t); } }
+      else fin(new Error('HTTP ' + x.status));
+    };
+    x.ontimeout = function () { fin(new Error('timeout')); };
+    x.onerror = function () { fin(new Error('network')); };
+    x.send(body || null);
+  }
+  function get(url, cb) { xhr('GET', url, {}, null, cb); }
+
+  // ---------- Home Assistant (front door, power) ----------
+  var HA = S.homeAssistant || {};
+  function haReady() { return !!(HA.url && HA.token); }
+  function haGet(path, cb) { xhr('GET', HA.url.replace(/\/$/, '') + path, { Authorization: 'Bearer ' + HA.token }, null, cb); }
+
+  var LIFE = window.LIFE = { heads: [] };
+
+  // =====================================================================
+  //  MORNING BRIEF
+  // =====================================================================
+  (function () {
+    var root = el('div', 'scene sc-brief'); root.id = 'sc-brief';
+    root.innerHTML = '<div class="bf-top"><div class="sc-eyebrow" id="bf-date"></div><div class="bf-hello" id="bf-hello"></div><div class="bf-wx" id="bf-wx"></div></div>' +
+      '<div class="bf-cols"><div class="bf-col"><div class="bf-h">Today</div><div id="bf-cal"></div></div>' +
+      '<div class="bf-col"><div class="bf-h">What to wear</div><div id="bf-wear"></div></div>' +
+      '<div class="bf-col"><div class="bf-h">Bins</div><div id="bf-bins"></div></div>' +
+      '<div class="bf-col"><div class="bf-h">Reminders</div><div id="bf-rem"></div></div></div>';
+    var until = 0, lastShown = +(store('dash.brief.at') || 0);
+    var bins = null, binsAt = 0;
+
+    // --- what to wear, from today's forecast ---
+    function wear() {
+      var D = U() && U().DATA, d = D && D.wx && D.wx.daily, out = [];
+      if (!d) return ['Forecast still loading'];
+      var mx = d.temperature_2m_max[0], mn = d.temperature_2m_min[0], rain = d.precipitation_probability_max ? d.precipitation_probability_max[0] : 0, uv = d.uv_index_max ? d.uv_index_max[0] : 0;
+      if (mx >= 32) out.push('Shorts and the lightest shirt you own');
+      else if (mx >= 27) out.push('Shorts and a T-shirt');
+      else if (mx >= 22) out.push('T-shirt, maybe light pants');
+      else if (mx >= 17) out.push('Long sleeves or a light jumper');
+      else out.push('Jumper and a jacket');
+      if (mn <= 15 && mx >= 24) out.push('Cool start: a layer you can take off by ' + (mn <= 12 ? '10am' : '9am'));
+      if (rain >= 60) out.push('Take an umbrella, rain ' + Math.round(rain) + '% likely');
+      else if (rain >= 35) out.push('Maybe a brolly, ' + Math.round(rain) + '% chance of rain');
+      if (uv >= 8) out.push('Hat and sunscreen, UV ' + Math.round(uv));
+      var w = D.wx.current && D.wx.current.wind_speed_10m;
+      if (w >= 35) out.push('Windy, ' + Math.round(w) + ' km/h');
+      return out;
+    }
+
+    // --- bins: Gold Coast City Council "Find my bin day", by address (no key) ---
+    function loadBins(cb) {
+      var B = S.bins || {};
+      if (DEMO) { bins = demoBins(); return cb(); }
+      if (bins && Date.now() - binsAt < 6 * HOUR) return cb();
+      if (B.address) {
+        var base = 'https://www.goldcoast.qld.gov.au';
+        var withId = function (id) {
+          get(base + '/ocapi/Public/myarea/wasteservices?geolocationid=' + encodeURIComponent(id) + '&ocsvclang=en-AU', function (e, j) {
+            if (!e && j && j.responseContent) { bins = parseBins(j.responseContent); binsAt = Date.now(); }
+            else manualBins();
+            cb();
+          });
+        };
+        var cached = store('dash.bins.id');
+        if (cached && store('dash.bins.addr') === B.address) return withId(cached);
+        get(base + '/api/v1/myarea/searchfuzzy?keywords=' + encodeURIComponent(B.address) + '&maxresults=1', function (e, j) {
+          if (e || !j || !j.Items || !j.Items.length) { manualBins(); return cb(); }
+          store('dash.bins.id', j.Items[0].Id); store('dash.bins.addr', B.address);
+          withId(j.Items[0].Id);
+        });
+      } else { manualBins(); cb(); }
+    }
+    function parseBins(html) {
+      // read the council's page in a separate, inert document: its pictures and scripts never load or run here
+      var out = [], box;
+      try { box = document.implementation.createHTMLDocument('bins').body; } catch (e) { return null; }
+      box.innerHTML = String(html).slice(0, 300000);
+      var blocks = box.querySelectorAll('article, div.waste-services-result');
+      for (var i = 0; i < blocks.length; i++) {
+        var h = blocks[i].querySelector('h3'), n = blocks[i].querySelector('.next-service');
+        if (!h || !n) continue;
+        var m = n.textContent.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+        if (!m) continue;
+        out.push({ type: h.textContent.replace(/^\s+|\s+$/g, ''), date: new Date(+m[3], m[2] - 1, +m[1]) });
+      }
+      return out.length ? out : null;
+    }
+    // Fallback without an address: the weekly day, recycling and green organics alternating fortnights
+    function manualBins() {
+      var B = S.bins || {}, days = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+      var dow = days.indexOf(String(B.day || '').toLowerCase());
+      if (dow < 0) { bins = null; return; }
+      var t = new Date(), d = new Date(t.getFullYear(), t.getMonth(), t.getDate());
+      if (t.getHours() >= 10 && d.getDay() === dow) d = new Date(d.getTime() + DAY);
+      while (d.getDay() !== dow) d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);
+      var out = [{ type: 'General waste', date: d }];
+      var ref = U() ? U().parseLocal(B.recyclingWeekOf || '') : new Date(NaN);
+      if (!isNaN(ref)) {
+        var weeks = Math.round((d - ref) / (7 * DAY)), recycle = ((weeks % 2) + 2) % 2 === 0;
+        out.push({ type: recycle ? 'Recycling' : 'Green organics', date: d });
+        out.push({ type: recycle ? 'Green organics' : 'Recycling', date: new Date(d.getFullYear(), d.getMonth(), d.getDate() + 7) });
+      }
+      bins = out;
+    }
+    function demoBins() {
+      var t = new Date(), tm = new Date(t.getFullYear(), t.getMonth(), t.getDate() + 1);
+      return [{ type: 'General waste', date: tm }, { type: 'Recycling', date: tm }, { type: 'Green organics', date: new Date(tm.getTime() + 7 * DAY) }];
+    }
+    function binColour(type) { return /recycl/i.test(type) ? 'yellow' : /green|organic|garden/i.test(type) ? 'green' : 'red'; }
+    function binsSoon() {
+      // the bins that go out next (same collection day), and whether that's tonight
+      if (!bins || !bins.length) return null;
+      var now = new Date(), first = null, i;
+      for (i = 0; i < bins.length; i++) if (bins[i].date >= new Date(now.getFullYear(), now.getMonth(), now.getDate()) && (!first || bins[i].date < first)) first = bins[i].date;
+      if (!first) return null;
+      var list = [];
+      for (i = 0; i < bins.length; i++) if (bins[i].date.getTime() === first.getTime()) list.push(bins[i]);
+      return { date: first, list: list, tonight: Math.round((first - new Date(now.getFullYear(), now.getMonth(), now.getDate())) / DAY) === 1 };
+    }
+    LIFE.binsSoon = binsSoon;
+    function renderBins() {
+      var b = binsSoon(), h = '';
+      if (!b) { $('bf-bins').innerHTML = '<div class="bf-l faint">Add your address in settings to see bin days</div>'; return; }
+      var when = b.tonight ? 'Out <b>tonight</b>' : 'Collected <b>' + dayWord(b.date) + '</b>';
+      h += '<div class="bf-l">' + when + '</div><div class="bins">';
+      for (var i = 0; i < b.list.length; i++) h += '<div class="bin bin-' + binColour(b.list[i].type) + '"><i></i>' + esc(b.list[i].type) + '</div>';
+      $('bf-bins').innerHTML = h + '</div>';
+    }
+    function render() {
+      var n = new Date(), D = U() && U().DATA, h = n.getHours();
+      $('bf-date').textContent = n.toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long' });
+      $('bf-hello').textContent = (h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening') + (S.name ? ', ' + S.name : '');
+      var w = D && D.wx, c = w && w.current, d = w && w.daily;
+      $('bf-wx').innerHTML = c && d ? Math.round(c.temperature_2m) + '° now · top of <b>' + Math.round(d.temperature_2m_max[0]) + '°</b> in ' + esc(HOME.name) : '';
+      // calendar: everything left today
+      var cal = (D && D.cal) || [], out = '', cnt = 0, end = new Date(n.getFullYear(), n.getMonth(), n.getDate() + 1);
+      for (var i = 0; i < cal.length && cnt < 6; i++) {
+        var e = cal[i];
+        if (e.start >= end || (!e.allDay && e.start < n - HOUR)) continue;
+        out += '<div class="bf-l"><span class="bf-t">' + (e.allDay ? 'All day' : fmtTime(e.start)) + '</span>' + esc(e.title) + '</div>'; cnt++;
+      }
+      $('bf-cal').innerHTML = out || '<div class="bf-l faint">Nothing in the calendar. A free day.</div>';
+      var wr = wear(), wh = '';
+      for (i = 0; i < wr.length; i++) wh += '<div class="bf-l">' + esc(wr[i]) + '</div>';
+      $('bf-wear').innerHTML = wh;
+      renderBins();
+      var rem = LIFE.reminders ? LIFE.reminders() : [], rh = '';
+      for (i = 0; i < rem.length && i < 6; i++) rh += '<div class="bf-l">' + rem[i] + '</div>';
+      $('bf-rem').innerHTML = rh || '<div class="bf-l faint">No reminders</div>';
+    }
+    SC.brief = {
+      id: 'brief', el: root,
+      ready: function () { return false; },               // not part of the rotation
+      takeover: function () { return Date.now() < until; },
+      // called when the app starts and whenever the TV comes back on
+      trigger: function (force) {
+        var n = new Date(), h = n.getHours(), s = S.brief || {};
+        var from = hhmm(s.from || '05:00'), to = hhmm(s.to || '11:00');
+        var mins = h * 60 + n.getMinutes();
+        if (!force && (mins < from[0] * 60 + from[1] || mins > to[0] * 60 + to[1] || Date.now() - lastShown < 3 * HOUR)) return;
+        lastShown = Date.now(); store('dash.brief.at', String(lastShown));
+        until = Date.now() + (s.seconds || 45) * 1000;
+        loadBins(function () { if (root.className.indexOf(' on') >= 0) renderBins(); });
+      },
+      enter: function () { render(); loadBins(renderBins); },
+      exit: function () { until = 0; },
+      demo: function () { lastShown = 0; this.trigger(true); },
+      needs: function () { return ''; },
+      loadBins: loadBins
+    };
+  })();
+
+  // =====================================================================
+  //  LEAVE NOW: live travel time and M1 incidents
+  // =====================================================================
+  (function () {
+    var C = S.commute || {};
+    var root = el('div', 'scene sc-commute'); root.id = 'sc-commute';
+    root.innerHTML = '<div class="cm-left"><div class="sc-eyebrow" id="cm-eye"></div><div class="cm-big" id="cm-big"></div><div class="cm-sub" id="cm-sub"></div>' +
+      '<div class="cm-stats" id="cm-stats"></div><div class="cm-inc" id="cm-inc"></div></div>' +
+      '<div class="cm-map"><svg viewBox="0 0 700 700" width="700" height="700" id="cm-svg"></svg></div>';
+    var trip = null, incidents = [], shownAt = 0, timer = null, demoUntil = 0;
+    function configured() { return !!(C.to && C.to.lat && (C.tomtomKey || DEMO)); }
+    function window_(now) {
+      // returns {arrive: Date} when today is a commute day, else null
+      var days = C.days || [1, 2, 3, 4, 5];
+      if (demoUntil > Date.now()) return { arrive: new Date(now.getTime() + 52 * MIN) };
+      if (days.indexOf(now.getDay()) < 0) return null;
+      var a = hhmm(C.arriveBy || '08:30'); if (!a) return null;
+      return { arrive: new Date(now.getFullYear(), now.getMonth(), now.getDate(), a[0], a[1]) };
+    }
+    function leaveAt() {
+      if (!trip) return null;
+      return new Date(trip.arrive.getTime() - trip.secs * 1000 - (C.bufferMinutes || 5) * MIN);
+    }
+    function load() {
+      var now = new Date(), w = window_(now);
+      if (DEMO && demoUntil > Date.now()) { demoTrip(w.arrive); return; }
+      if (!configured() || !w || w.arrive - now > 150 * MIN || now - w.arrive > 10 * MIN) return;
+      var url = 'https://api.tomtom.com/routing/1/calculateRoute/' + HOME.lat + ',' + HOME.lon + ':' + C.to.lat + ',' + C.to.lon +
+        '/json?key=' + encodeURIComponent(C.tomtomKey) + '&traffic=true&travelMode=car&routeType=fastest';
+      get(url, function (e, j) {
+        if (e || !j || !j.routes || !j.routes[0]) return;
+        var r = j.routes[0], s = r.summary, pts = [];
+        try { var p = r.legs[0].points; for (var i = 0; i < p.length; i += 4) pts.push([p[i].longitude, p[i].latitude]); } catch (er) { }
+        trip = { arrive: w.arrive, secs: s.travelTimeInSeconds, delay: s.trafficDelayInSeconds || 0, kmTotal: s.lengthInMeters / 1000, pts: pts, at: Date.now() };
+        loadIncidents();
+        if (root.className.indexOf(' on') >= 0) render();
+      });
+    }
+    function loadIncidents() {
+      var key = (S.commute && S.commute.qldTrafficKey) || '';
+      if (!key) { incidents = []; return; }
+      get('https://api.qldtraffic.qld.gov.au/v2/events?apikey=' + encodeURIComponent(key), function (e, j) {
+        if (e || !j || !j.features) return;
+        var roads = C.watchRoads || ['Pacific Motorway', 'M1'], out = [], box = bbox(0.06);
+        for (var i = 0; i < j.features.length; i++) {
+          var f = j.features[i], p = f.properties || {}, road = '';
+          try { road = (p.road_summary && (p.road_summary.road_name + ' ' + (p.road_summary.locality || ''))) || ''; } catch (er) { }
+          var hit = false;
+          for (var k = 0; k < roads.length; k++) if (road.toLowerCase().indexOf(roads[k].toLowerCase()) >= 0) hit = true;
+          var c = centroid(f.geometry);
+          if (!hit || !c || c[0] < box[0] || c[0] > box[2] || c[1] < box[1] || c[1] > box[3]) continue;
+          if (/roadwork/i.test(p.event_type || '') && !/now|current/i.test(p.status || 'now')) continue;
+          out.push({ type: p.event_subtype || p.event_type || 'Incident', where: road, impact: (p.impact && p.impact.impact_subtype) || p.description || '', at: c });
+        }
+        incidents = out.slice(0, 3);
+        if (root.className.indexOf(' on') >= 0) render();
+      });
+    }
+    function centroid(g) {
+      if (!g) return null;
+      var c = g.coordinates;
+      if (g.type === 'Point') return c;
+      if (g.type === 'LineString' || g.type === 'MultiPoint') return c[Math.floor(c.length / 2)];
+      if (g.type === 'MultiLineString' || g.type === 'Polygon') return c[0][Math.floor(c[0].length / 2)];
+      if (g.type === 'GeometryCollection' && g.geometries && g.geometries[0]) return centroid(g.geometries[0]);
+      return null;
+    }
+    function bbox(padDeg) {
+      var lo = [Math.min(HOME.lon, C.to.lon), Math.min(HOME.lat, C.to.lat)], hi = [Math.max(HOME.lon, C.to.lon), Math.max(HOME.lat, C.to.lat)];
+      return [lo[0] - padDeg, lo[1] - padDeg, hi[0] + padDeg, hi[1] + padDeg];
+    }
+    function demoTrip(arrive) {
+      C = { to: { name: 'Work', lat: -27.4698, lon: 153.0251 }, arriveBy: '', bufferMinutes: 5 };
+      var pts = [[153.2833, -27.8167], [153.27, -27.79], [153.245, -27.76], [153.21, -27.72], [153.18, -27.68], [153.14, -27.645], [153.10, -27.61], [153.07, -27.57], [153.05, -27.52], [153.035, -27.49], [153.0251, -27.4698]];
+      trip = { arrive: arrive, secs: 41 * 60, delay: 11 * 60, kmTotal: 52, pts: pts, at: Date.now() };
+      incidents = [{ type: 'Crash', where: 'Pacific Motorway, Loganholme (northbound)', impact: '2 lanes blocked', at: [153.18, -27.68] },
+        { type: 'Roadworks', where: 'Pacific Motorway, Eight Mile Plains', impact: 'Right lane closed', at: [153.09, -27.585] }];
+    }
+    function render() {
+      if (!trip) return;
+      var now = new Date(), la = leaveAt(), mins = Math.round((la - now) / MIN);
+      var late = mins <= 0;
+      root.className = root.className.replace(/\s*cm-late/, '') + (late ? ' cm-late' : '');
+      $('cm-eye').textContent = late ? 'Time to go' : 'Leave in';
+      $('cm-big').innerHTML = late ? 'Leave now' : mins + '<span>min</span>';
+      $('cm-sub').innerHTML = 'Leave by <b>' + fmtTime(la) + '</b> to reach ' + esc(C.to.name || 'work') + ' by ' + fmtTime(trip.arrive);
+      var d = Math.round(trip.delay / 60);
+      $('cm-stats').innerHTML = '<span><b>' + Math.round(trip.secs / 60) + '</b> min drive</span>' +
+        '<span class="' + (d >= 10 ? 'cm-bad' : d >= 4 ? 'cm-meh' : 'cm-ok') + '"><b>' + (d > 0 ? '+' + d : '0') + '</b> min traffic</span>' +
+        '<span><b>' + Math.round(trip.kmTotal) + '</b> km</span>';
+      var ih = '';
+      for (var i = 0; i < incidents.length; i++) ih += '<div class="cm-i"><i></i><b>' + esc(incidents[i].type) + '</b> · ' + esc(incidents[i].where) + (incidents[i].impact ? '<span>' + esc(incidents[i].impact) + '</span>' : '') + '</div>';
+      $('cm-inc').innerHTML = ih || '<div class="cm-i cm-clear"><i></i>No crashes or closures on the M1 right now</div>';
+      drawMap();
+    }
+    function drawMap() {
+      var box = bbox(0.05), w = box[2] - box[0], h = box[3] - box[1], k = 600 / Math.max(w, h * 1.1);
+      function P(lon, lat) { return [50 + (lon - box[0]) * k + (600 - w * k) / 2, 50 + (box[3] - lat) * k * 1.1 + (600 - h * k * 1.1) / 2]; }
+      function line(pts, attrs) { var s = ''; for (var i = 0; i < pts.length; i++) { var p = P(pts[i][0], pts[i][1]); s += (i ? 'L' : 'M') + p[0].toFixed(1) + ',' + p[1].toFixed(1); } return '<path d="' + s + '" ' + attrs + '/>'; }
+      var s = '';
+      if (window.GEO) for (var i = 0; i < GEO.seq.length; i++) s += line(GEO.seq[i], 'fill="none" stroke="rgba(150,175,195,0.35)" stroke-width="1.5"');
+      if (trip.pts.length > 1) {
+        s += line(trip.pts, 'fill="none" stroke="rgba(18,226,208,0.18)" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"');
+        s += line(trip.pts, 'fill="none" stroke="#35f0de" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"');
+      }
+      for (i = 0; i < incidents.length; i++) { var q = P(incidents[i].at[0], incidents[i].at[1]); s += '<circle class="cm-dot" cx="' + q[0].toFixed(1) + '" cy="' + q[1].toFixed(1) + '" r="11" fill="#ff4426"/>'; }
+      var a = P(HOME.lon, HOME.lat), b = P(C.to.lon, C.to.lat);
+      s += '<circle cx="' + a[0] + '" cy="' + a[1] + '" r="10" fill="#ffc233"/><text x="' + (a[0] + 18) + '" y="' + (a[1] + 7) + '" class="cm-lbl">' + esc(HOME.name) + '</text>';
+      s += '<circle cx="' + b[0] + '" cy="' + b[1] + '" r="10" fill="#f2f6f9"/><text x="' + (b[0] + 18) + '" y="' + (b[1] + 7) + '" class="cm-lbl">' + esc(C.to.name || 'Work') + '</text>';
+      $('cm-svg').innerHTML = s;
+    }
+    SC.commute = {
+      id: 'commute', el: root,
+      ready: function () { return false; },
+      // takes over for 45 seconds every 6 minutes in the 40 minutes before it's time to leave
+      takeover: function () {
+        var la = leaveAt(), n = Date.now();
+        if (!la || la - n > 40 * MIN || n - la > 8 * MIN) return false;
+        return n - shownAt < 45000 || n - shownAt > 6 * MIN;
+      },
+      enter: function () { var n = Date.now(); if (n - shownAt > 45000) shownAt = n; render(); },
+      exit: function () { },
+      start: function () { if (!timer) { timer = setInterval(load, (DEMO ? 1 : 5) * MIN); load(); } },
+      demo: function () { demoUntil = Date.now() + 10 * MIN; shownAt = 0; load(); },
+      stopDemo: function () { if (demoUntil) { demoUntil = 0; trip = null; } },
+      needs: function () { return configured() ? '' : 'needs your destination + TomTom key'; },
+      headline: function () {
+        var la = leaveAt(), n = Date.now();
+        if (!la || la - n > 90 * MIN || n - la > 10 * MIN) return null;
+        var d = Math.round(trip.delay / 60);
+        return la - n > 0 ? 'Leave by ' + fmtTime(la) + ' for ' + (C.to.name || 'work') + (d >= 4 ? ', ' + d + ' min of traffic on the M1' : '') : 'Time to leave for ' + (C.to.name || 'work');
+      }
+    };
+  })();
+
+  // =====================================================================
+  //  CHEAPEST FUEL NEARBY
+  // =====================================================================
+  (function () {
+    var Fu = S.fuel || {};
+    var root = el('div', 'scene sc-fuel'); root.id = 'sc-fuel';
+    root.innerHTML = '<div class="fu-wrap"><div class="sc-eyebrow" id="fu-eye"></div><div class="fu-hero"><span class="fu-price" id="fu-price"></span><span class="fu-unit">c/L</span></div>' +
+      '<div class="fu-where" id="fu-where"></div><div class="fu-save" id="fu-save"></div></div><div class="fu-list" id="fu-list"></div>';
+    var sites = null, list = null, avg = 0, at = 0;
+    var BASE = 'https://fppdirectapi-prod.fuelpricesqld.com.au';
+    function hdr() { return { Authorization: 'FPDAPI SubscriberToken=' + Fu.token, 'Content-Type': 'application/json' }; }
+    function load(cb) {
+      cb = cb || function () { };
+      if (DEMO) { demo(); return cb(); }
+      if (!Fu.token) return cb();
+      if (list && Date.now() - at < HOUR) return cb();   // prices change a few times a day
+      var go = function () {
+        xhr('GET', BASE + '/Price/GetSitesPrices?countryId=21&geoRegionLevel=3&geoRegionId=1', hdr(), null, function (e, j) {
+          if (e || !j || !j.SitePrices) return cb();
+          var want = Fu.fuelId || 2, near = [], sum = 0, n = 0;
+          for (var i = 0; i < j.SitePrices.length; i++) {
+            var p = j.SitePrices[i], s = sites[p.SiteId];
+            if (p.FuelId !== want || !s || p.Price >= 9999 || p.Price <= 0) continue;
+            var d = km(HOME.lat, HOME.lon, s.lat, s.lon);
+            if (d > (Fu.radiusKm || 10)) continue;
+            var c = p.Price / 10; // tenths of a cent per litre -> cents per litre
+            near.push({ name: s.name, addr: s.addr, km: d, cents: c });
+            sum += c; n++;
+          }
+          near.sort(function (a, b) { return a.cents - b.cents || a.km - b.km; });
+          list = near; avg = n ? sum / n : 0; at = Date.now();
+          cb();
+        });
+      };
+      if (sites) return go();
+      // the full list of servos is big (every site in the region) and hardly changes: keep just the nearby ones for a week
+      try { var keep = JSON.parse(store('dash.fuel.sites') || 'null'); if (keep && keep.r === (Fu.radiusKm || 10) && Date.now() - keep.at < 7 * DAY) { sites = keep.s; return go(); } } catch (e0) { }
+      xhr('GET', BASE + '/Subscriber/GetFullSiteDetails?countryId=21&geoRegionLevel=3&geoRegionId=1', hdr(), null, function (e, j) {
+        if (e || !j || !j.S) { if (!j || !j.sites) return cb(); }
+        var arr = j.S || j.sites || [];
+        sites = {};
+        for (var i = 0; i < arr.length; i++) {
+          var s = arr[i], la = +(s.Lat || s.lat), lo = +(s.Lng || s.Lon || s.lng);
+          if (!(km(HOME.lat, HOME.lon, la, lo) <= (Fu.radiusKm || 10) + 1)) continue;
+          sites[s.S] = { name: String(s.N || '').slice(0, 60), addr: String(s.A || '').slice(0, 80), lat: la, lon: lo };
+        }
+        store('dash.fuel.sites', JSON.stringify({ at: Date.now(), r: Fu.radiusKm || 10, s: sites }));
+        go();
+      });
+    }
+    function demo() {
+      list = [{ name: 'Liberty Pimpama', addr: 'Pimpama Jacobs Well Rd', km: 1.8, cents: 171.9 }, { name: 'Ampol Foodary Coomera', addr: 'Days Rd, Upper Coomera', km: 5.6, cents: 174.5 },
+        { name: '7-Eleven Ormeau', addr: 'Peachey Rd, Ormeau', km: 6.1, cents: 176.9 }, { name: 'Shell Coles Express Pimpama', addr: 'Pimpama Plaza', km: 2.4, cents: 183.9 },
+        { name: 'BP Coomera', addr: 'Foxwell Rd, Coomera', km: 4.9, cents: 189.9 }];
+      avg = 186.4; at = Date.now();
+    }
+    function render() {
+      if (!list || !list.length) return;
+      var b = list[0];
+      $('fu-eye').textContent = 'Cheapest ' + (Fu.fuelName || 'Unleaded 91') + ' near ' + HOME.name;
+      $('fu-price').textContent = b.cents.toFixed(1);
+      $('fu-where').innerHTML = '<b>' + esc(b.name) + '</b> · ' + esc(b.addr) + ' · ' + b.km.toFixed(1) + ' km';
+      var save = avg - b.cents;
+      $('fu-save').innerHTML = save >= 1 ? '<b>' + save.toFixed(1) + 'c</b> under the local average · about <b>$' + (save * (Fu.tankLitres || 50) / 100).toFixed(2) + '</b> on a ' + (Fu.tankLitres || 50) + ' L fill' : '';
+      var h = '';
+      for (var i = 1; i < list.length && i < 5; i++) h += '<div class="fu-row"><span class="fu-p">' + list[i].cents.toFixed(1) + '</span><span class="fu-n">' + esc(list[i].name) + '</span><span class="fu-k">' + list[i].km.toFixed(1) + ' km</span></div>';
+      $('fu-list').innerHTML = h;
+    }
+    SC.fuel = {
+      id: 'fuel', el: root,
+      ready: function () { if (!list) load(); return !!(list && list.length); },
+      enter: function () { load(render); render(); },
+      exit: function () { },
+      needs: function () { return Fu.token || DEMO ? '' : 'needs a free fuel token'; },
+      headline: function () { return list && list.length ? 'Cheapest ' + (Fu.fuelShort || 'unleaded') + ': ' + list[0].cents.toFixed(1) + 'c at ' + list[0].name : null; },
+      prefetch: function () { load(); }
+    };
+  })();
+
+  // =====================================================================
+  //  FAMILY BOARD: shopping list and notes, from any phone via ntfy.sh
+  //  Send "milk" to add, "-milk" or "got milk" to tick off, "note: ..." for a note,
+  //  "-note ..." to remove a note, "clear list" to empty the list.
+  // =====================================================================
+  (function () {
+    var Fm = S.family || {};
+    var root = el('div', 'scene sc-family'); root.id = 'sc-family';
+    root.innerHTML = '<div class="fm-col"><div class="sc-eyebrow">Shopping list</div><div class="fm-list" id="fm-shop"></div></div>' +
+      '<div class="fm-col fm-notes"><div class="sc-eyebrow">Notes</div><div class="fm-list" id="fm-notes"></div></div>' +
+      '<div class="fm-how" id="fm-how"></div>';
+    var st = { items: [], notes: [], last: '' }, newest = null, newUntil = 0, timer = null, polledAt = 0;
+    try { var saved = JSON.parse(store('dash.family') || 'null'); if (saved && saved.items) st = saved; } catch (e) { }
+    function save() { store('dash.family', JSON.stringify(st)); }
+    function norm(s) { return String(s).replace(/^\s+|\s+$/g, '').replace(/\s+/g, ' '); }
+    function idx(arr, t) { for (var i = 0; i < arr.length; i++) if (arr[i].t.toLowerCase() === t.toLowerCase()) return i; return -1; }
+    function apply(msg, at) {
+      var m = norm(msg), low = m.toLowerCase(), r;
+      if (!m || m.length > 300) return;   // the mailbox is public: ignore essays, keep the board tidy
+      if (/^clear( the)?( shopping)?( list)?$/.test(low)) { st.items = []; return; }
+      if ((r = m.match(/^(?:-|got |done |bought |tick )\s*note:?\s*(.+)$/i))) { var j = idx(st.notes, norm(r[1])); if (j >= 0) st.notes.splice(j, 1); return; }
+      if ((r = m.match(/^note:?\s+(.+)$/i))) { if (idx(st.notes, norm(r[1])) < 0) { st.notes.unshift({ t: norm(r[1]), at: at }); newest = { kind: 'note', t: norm(r[1]) }; } return; }
+      if ((r = m.match(/^(?:-|got |done |bought |tick )\s*(.+)$/i))) { var k = idx(st.items, norm(r[1])); if (k >= 0) st.items.splice(k, 1); return; }
+      var parts = m.replace(/^(?:add |\+)\s*/i, '').split(/\s*,\s*|\s+and\s+/i);
+      for (var i = 0; i < parts.length && i < 12; i++) { var t = norm(parts[i]).slice(0, 60); if (t && idx(st.items, t) < 0) { st.items.push({ t: t.charAt(0).toUpperCase() + t.slice(1), at: at }); newest = { kind: 'item', t: t }; } }
+      if (st.items.length > 60) st.items.splice(0, st.items.length - 60);
+      if (st.notes.length > 20) st.notes.length = 20;
+    }
+    function poll() {
+      if (!Fm.topic || DEMO) return;
+      // every 30 s while someone might be looking, every 2 minutes at night / in the background / during games
+      var n = Date.now(); if (U() && U().quiet && U().quiet() && n - polledAt < 2 * MIN - 2000) return;
+      polledAt = n;
+      get('https://ntfy.sh/' + encodeURIComponent(Fm.topic) + '/json?poll=1&since=' + (/^[A-Za-z0-9]{1,32}$/.test(st.last || '') ? st.last : '12h'), function (e, txt) {
+        if (e || typeof txt !== 'string') return;
+        var lines = txt.slice(0, 200000).split('\n'), got = false, took = 0;
+        newest = null;
+        for (var i = 0; i < lines.length && took < 40; i++) {   // at most 40 messages a check
+          var j; try { j = JSON.parse(lines[i]); } catch (er) { continue; }
+          if (!j || j.event !== 'message' || typeof j.message !== 'string') continue;
+          took++;
+          apply(j.message, j.time * 1000); st.last = j.id; got = true;
+        }
+        if (got) { save(); if (newest) newUntil = Date.now() + 14000; if (root.className.indexOf(' on') >= 0) render(); }
+      });
+    }
+    function render() {
+      var h = '', i;
+      for (i = 0; i < st.items.length && i < 12; i++) h += '<div class="fm-i' + (newest && newest.kind === 'item' && newest.t.toLowerCase() === st.items[i].t.toLowerCase() ? ' fm-new' : '') + '"><i></i>' + esc(st.items[i].t) + '</div>';
+      if (st.items.length > 12) h += '<div class="fm-more">and ' + (st.items.length - 12) + ' more</div>';
+      $('fm-shop').innerHTML = h || '<div class="fm-empty">Nothing on the list</div>';
+      h = '';
+      for (i = 0; i < st.notes.length && i < 6; i++) h += '<div class="fm-n' + (newest && newest.kind === 'note' && newest.t === st.notes[i].t ? ' fm-new' : '') + '">' + esc(st.notes[i].t) + '</div>';
+      $('fm-notes').innerHTML = h || '<div class="fm-empty">No notes</div>';
+      $('fm-how').innerHTML = 'Add from your phone: “Hey Siri, add to telly” or the ntfy app';
+    }
+    LIFE.reminders = function () {
+      var out = [], b = LIFE.binsSoon && LIFE.binsSoon();
+      if (b && b.tonight) out.push('Bins out tonight');
+      for (var i = 0; i < st.notes.length && i < 4; i++) out.push(esc(st.notes[i].t));
+      if (st.items.length) out.push(st.items.length + ' thing' + (st.items.length > 1 ? 's' : '') + ' on the shopping list');
+      return out;
+    };
+    SC.family = {
+      id: 'family', el: root,
+      ready: function () { return st.items.length > 0 || st.notes.length > 0; },
+      takeover: function () { return Date.now() < newUntil; },
+      enter: function () { render(); },
+      exit: function () { newUntil = 0; },
+      start: function () { if (!timer) { timer = setInterval(poll, 30000); setTimeout(poll, 2000); } },
+      add: function (msg) { newest = null; apply(msg, Date.now()); save(); if (newest) newUntil = Date.now() + 14000; render(); },
+      demo: function () {
+        if (!st.items.length) { var seed = ['Milk', 'Bread', 'Bananas', 'Coffee beans', 'Dishwasher tablets']; for (var i = 0; i < seed.length; i++) apply(seed[i], Date.now()); apply('note: Mum’s birthday Sunday, pick up the cake', Date.now()); apply('note: Gym fees due Friday', Date.now()); }
+        newest = null; apply('Sausages for the BBQ', Date.now()); save(); newUntil = Date.now() + 14000;
+      },
+      needs: function () { return ''; },
+      headline: function () { return st.items.length ? 'Shopping list: ' + st.items.slice(0, 3).map(function (x) { return x.t.toLowerCase(); }).join(', ') + (st.items.length > 3 ? ' and ' + (st.items.length - 3) + ' more' : '') : null; }
+    };
+  })();
+
+  // =====================================================================
+  //  FRONT DOOR: doorbell press or person detected -> camera on screen
+  // =====================================================================
+  (function () {
+    var Dr = S.door || {};
+    var root = el('div', 'scene sc-door'); root.id = 'sc-door';
+    root.innerHTML = '<img class="dr-cam" id="dr-cam" alt=""><div class="dr-shade"></div><div class="dr-cap"><div class="sc-eyebrow" id="dr-eye">Front door</div><div class="dr-big" id="dr-big"></div><div class="dr-sub" id="dr-sub"></div></div>';
+    var until = 0, prev = {}, timer = null, camTimer = null, picture = '', demoOn = false;
+    function poll() {
+      if (!haReady() || !Dr.camera) return;
+      var ents = [].concat(Dr.ring || [], Dr.person || []);
+      for (var i = 0; i < ents.length; i++) (function (id) {
+        haGet('/api/states/' + id, function (e, j) {
+          if (e || !j) return;
+          var on = j.state === 'on';
+          if (on && prev[id] === false) {
+            var ring = (Dr.ring || []).indexOf(id) >= 0;
+            until = Date.now() + (Dr.seconds || 45) * 1000;
+            $('dr-big').textContent = ring ? 'Someone’s at the door' : 'Person at the front door';
+            $('dr-sub').textContent = fmtTime(new Date());
+          }
+          prev[id] = on;
+        });
+      })(ents[i]);
+      haGet('/api/states/' + Dr.camera, function (e, j) { if (!e && j && j.attributes && j.attributes.entity_picture) picture = j.attributes.entity_picture; });
+    }
+    function refreshCam() {
+      if (demoOn) return;
+      if (picture) $('dr-cam').src = HA.url.replace(/\/$/, '') + picture + (picture.indexOf('?') >= 0 ? '&' : '?') + 't=' + Date.now();
+    }
+    function demoPicture() {
+      var c = document.createElement('canvas'); c.width = 1280; c.height = 720; var g = c.getContext('2d');
+      var bg = g.createLinearGradient(0, 0, 0, 720); bg.addColorStop(0, '#2b2a2f'); bg.addColorStop(1, '#141316'); g.fillStyle = bg; g.fillRect(0, 0, 1280, 720);
+      g.fillStyle = '#3b3530'; g.fillRect(0, 520, 1280, 200);                                   // porch floor
+      g.fillStyle = '#4a3a2c'; g.fillRect(860, 110, 260, 420); g.fillStyle = '#5a4632'; g.fillRect(875, 125, 230, 395); // door
+      g.fillStyle = '#c9a25a'; g.beginPath(); g.arc(1080, 330, 7, 0, 6.283); g.fill();
+      var lg = g.createRadialGradient(990, 60, 10, 990, 60, 380); lg.addColorStop(0, 'rgba(255,214,150,0.45)'); lg.addColorStop(1, 'rgba(255,214,150,0)'); g.fillStyle = lg; g.fillRect(600, 0, 680, 500);
+      g.fillStyle = '#0d0c10'; g.beginPath(); g.ellipse ? g.ellipse(520, 230, 62, 74, 0, 0, 6.283) : g.arc(520, 230, 68, 0, 6.283); g.fill(); // a visitor
+      g.beginPath(); g.moveTo(400, 720); g.quadraticCurveTo(410, 330, 520, 315); g.quadraticCurveTo(630, 330, 640, 720); g.fill();
+      g.fillStyle = '#6a5235'; g.fillRect(560, 470, 150, 110);                                 // parcel
+      g.fillStyle = 'rgba(255,255,255,0.75)'; g.font = '22px Arial'; g.fillText('FRONT DOOR  ' + new Date().toLocaleTimeString('en-AU'), 30, 690);
+      return c.toDataURL('image/jpeg', 0.85);
+    }
+    SC.door = {
+      id: 'door', el: root,
+      ready: function () { return false; },
+      takeover: function () { return Date.now() < until; },
+      enter: function () { refreshCam(); clearInterval(camTimer); camTimer = setInterval(refreshCam, 1000); },
+      exit: function () { clearInterval(camTimer); until = 0; demoOn = false; },
+      start: function (on) {
+        if (on && !timer && haReady()) timer = setInterval(poll, 2000);
+        if (!on && timer) { clearInterval(timer); timer = null; }
+      },
+      demo: function () {
+        demoOn = true; $('dr-cam').src = demoPicture();
+        $('dr-big').textContent = 'Someone’s at the door'; $('dr-sub').textContent = fmtTime(new Date()) + ' · doorbell';
+        until = Date.now() + 40000;
+      },
+      needs: function () { return haReady() && Dr.camera ? '' : 'needs Home Assistant'; }
+    };
+  })();
+
+  // =====================================================================
+  //  POWER: what the house is using right now, plug by plug
+  // =====================================================================
+  (function () {
+    var Pw = S.power || {};
+    var root = el('div', 'scene sc-power'); root.id = 'sc-power';
+    root.innerHTML = '<div class="pw-left"><div class="sc-eyebrow">Power right now</div><div class="pw-big" id="pw-big"></div><div class="pw-sub" id="pw-sub"></div><div class="pw-solar" id="pw-solar"></div></div>' +
+      '<div class="pw-bars" id="pw-bars"></div><svg class="pw-spark" viewBox="0 0 1700 160" preserveAspectRatio="none" id="pw-spark"></svg>';
+    var devices = [], solar = null, hist = [], timer = null;
+    function poll() {
+      if (DEMO) { demo(); return; }
+      if (!haReady()) return;
+      haGet('/api/states', function (e, all) {
+        if (e || !all || !all.length) return;
+        var out = [], want = Pw.entities || null, sol = null;
+        for (var i = 0; i < all.length; i++) {
+          var s = all[i], a = s.attributes || {}, id = s.entity_id;
+          if (id.indexOf('sensor.') !== 0) continue;
+          var watts = a.unit_of_measurement === 'W' ? +s.state : a.unit_of_measurement === 'kW' ? +s.state * 1000 : NaN;
+          if (isNaN(watts)) continue;
+          if (want && want.indexOf(id) < 0 && !(Pw.solarEntity === id)) continue;
+          var name = a.friendly_name || id;
+          if (Pw.solarEntity === id || /solar|pv|inverter/i.test(name)) { sol = { name: name, w: watts }; continue; }
+          if (!want && a.device_class !== 'power') continue;
+          out.push({ name: name.replace(/\s*(current\s*)?(power|consumption)$/i, ''), w: Math.max(0, watts) });
+        }
+        out.sort(function (a, b) { return b.w - a.w; });
+        devices = out; solar = sol; push();
+        if (root.className.indexOf(' on') >= 0) render();
+      });
+    }
+    function total() { var t = 0; for (var i = 0; i < devices.length; i++) t += devices[i].w; return t; }
+    function push() { hist.push({ t: Date.now(), w: total() }); while (hist.length && Date.now() - hist[0].t > HOUR) hist.shift(); }
+    function demo() {
+      var t = Date.now() / 1000;
+      devices = [{ name: 'Air con', w: 1450 + 120 * Math.sin(t / 30) }, { name: 'Fridge', w: 140 + (Math.sin(t / 50) > 0.3 ? 90 : 0) }, { name: 'TV and soundbar', w: 182 },
+        { name: 'Pool pump', w: 0 }, { name: 'Office desk', w: 96 }, { name: 'Washing machine', w: Math.sin(t / 20) > 0 ? 410 : 12 }];
+      devices.sort(function (a, b) { return b.w - a.w; });
+      solar = { name: 'Solar', w: 3200 + 300 * Math.sin(t / 40) };
+      if (!hist.length) for (var i = 60; i > 0; i--) hist.push({ t: Date.now() - i * MIN, w: 1500 + 700 * Math.sin(i / 7) + 300 * Math.sin(i / 2.3) });
+      push();
+    }
+    function fmtW(w) { return w >= 1000 ? (w / 1000).toFixed(2) + '<span>kW</span>' : Math.round(w) + '<span>W</span>'; }
+    function render() {
+      var tw = total(), rate = Pw.centsPerKwh || 33;
+      $('pw-big').innerHTML = fmtW(tw);
+      $('pw-sub').innerHTML = 'About <b>' + Math.round(tw / 1000 * rate) + 'c</b> an hour at ' + rate + 'c a unit · ' + devices.length + ' plugs';
+      $('pw-solar').innerHTML = solar ? 'Solar making <b>' + (solar.w / 1000).toFixed(1) + ' kW</b>' + (solar.w > tw ? ' · <span class="pw-good">more than the house is using</span>' : '') : '';
+      var mx = devices.length ? Math.max(devices[0].w, 1) : 1, h = '';
+      for (var i = 0; i < devices.length && i < 7; i++) {
+        var d = devices[i], pct = Math.max(1.5, d.w / mx * 100);
+        h += '<div class="pw-row"><div class="pw-n">' + esc(d.name) + '</div><div class="pw-track"><div class="pw-bar' + (d.w < 5 ? ' pw-off' : '') + '" style="width:' + pct.toFixed(1) + '%"></div></div><div class="pw-w">' + (d.w < 5 ? 'off' : Math.round(d.w) + ' W') + '</div></div>';
+      }
+      $('pw-bars').innerHTML = h;
+      if (hist.length > 1) {
+        var m = 1; for (i = 0; i < hist.length; i++) m = Math.max(m, hist[i].w);
+        var t0 = Date.now() - HOUR, pts = '', area = '';
+        for (i = 0; i < hist.length; i++) { var x = (hist[i].t - t0) / HOUR * 1700, y = 150 - hist[i].w / m * 130; pts += (i ? 'L' : 'M') + x.toFixed(1) + ',' + y.toFixed(1); }
+        area = pts + 'L1700,160L' + ((hist[0].t - t0) / HOUR * 1700).toFixed(1) + ',160Z';
+        $('pw-spark').innerHTML = '<defs><linearGradient id="pwg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#12e2d0" stop-opacity="0.35"/><stop offset="1" stop-color="#12e2d0" stop-opacity="0"/></linearGradient></defs>' +
+          '<path d="' + area + '" fill="url(#pwg)"/><path d="' + pts + '" fill="none" stroke="#35f0de" stroke-width="3"/><text x="0" y="14" class="pw-ax">last hour</text>';
+      }
+    }
+    SC.power = {
+      id: 'power', el: root,
+      ready: function () { return devices.length > 0; },
+      enter: function () { render(); },
+      exit: function () { },
+      start: function (on) {
+        if (on && !timer && (haReady() || DEMO)) { timer = setInterval(function () { poll(); if (root.className.indexOf(' on') >= 0) render(); }, DEMO ? 3000 : 30000); poll(); }
+        if (!on && timer) { clearInterval(timer); timer = null; }
+      },
+      demo: function () { demo(); },
+      needs: function () { return haReady() || DEMO ? '' : 'needs Home Assistant'; },
+      headline: function () { var t = total(); return devices.length && t > 0 ? 'House is using ' + (t >= 1000 ? (t / 1000).toFixed(1) + ' kW' : Math.round(t) + ' W') + ' right now' : null; }
+    };
+  })();
+
+  LIFE.headlines = function (F) {
+    var out = [], keys = ['commute', 'fuel', 'family', 'power'];
+    for (var i = 0; i < keys.length; i++) if (F[keys[i]] && SC[keys[i]] && SC[keys[i]].headline) { var h = SC[keys[i]].headline(); if (h) out.push(h); }
+    var b = LIFE.binsSoon && LIFE.binsSoon(), n = new Date();
+    if (F.brief && b && b.tonight && n.getHours() >= 15) {
+      var names = []; for (var j = 0; j < b.list.length; j++) names.push(b.list[j].type.toLowerCase());
+      out.unshift('Bins out tonight: ' + names.join(' and '));
+    }
+    return out;
+  };
+})();

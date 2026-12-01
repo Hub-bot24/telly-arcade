@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spotify setup</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #0b0f13; color: #c3cbd2; font: 17px/1.55 system-ui, -apple-system, Segoe UI, Arial, sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 40px 16px 60px; }
+  h1 { font-weight: 400; color: #eef1f3; margin: 0 0 6px; }
+  p.sub { color: #7d8a94; margin-top: 0; }
+  ol { padding-left: 22px; } li { margin: 8px 0; }
+  code, .box { background: #141b21; border: 1px solid #26303a; border-radius: 8px; padding: 2px 6px; color: #e4e8eb; word-break: break-all; }
+  .box { display: block; padding: 12px 14px; margin: 8px 0 16px; font: 15px/1.4 ui-monospace, Menlo, Consolas, monospace; }
+  input { width: 100%; box-sizing: border-box; font: inherit; padding: 10px 12px; border-radius: 8px; border: 1px solid #33404b; background: #0f151a; color: #eef1f3; }
+  button { font: inherit; margin-top: 14px; padding: 10px 20px; border-radius: 999px; border: 0; background: #1db954; color: #04120a; font-weight: 600; cursor: pointer; }
+  .ok { color: #8fd19e; } .err { color: #e59a8a; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Connect Spotify to the telly</h1>
+  <p class="sub">A one-off step on your computer. It gives you two codes to paste into settings.js.</p>
+
+  <div id="step1">
+    <ol>
+      <li>Go to <b>developer.spotify.com/dashboard</b>, log in, and click <b>Create app</b>.</li>
+      <li>Any name and description. For <b>Redirect URI</b> enter exactly:<br><code id="redir"></code></li>
+      <li>Tick <b>Web API</b>, agree, and save. Copy the <b>Client ID</b> from the app's settings page.</li>
+    </ol>
+    <label for="cid">Client ID</label>
+    <input id="cid" autocomplete="off" spellcheck="false" placeholder="32 letters and numbers">
+    <button id="go" type="button">Connect Spotify</button>
+  </div>
+
+  <div id="step2" hidden>
+    <p class="ok"><b>Done.</b> Paste these two lines into <code>js/settings.js</code>, replacing the <code>spotify:</code> line, then reinstall the app on the TV:</p>
+    <span class="box" id="out"></span>
+    <p class="sub">Keep this private: it lets the app see what you're playing, and lets the games arcade start your playlist, skip and pause. You can remove access any time at spotify.com/account/apps.</p>
+  </div>
+  <p id="msg"></p>
+</main>
+<script>
+(function () {
+  var REDIRECT = location.origin + location.pathname;
+  document.getElementById('redir').textContent = REDIRECT;
+  var msg = document.getElementById('msg');
+  function b64url(buf) { return btoa(String.fromCharCode.apply(null, new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+  function randStr(n) { var a = new Uint8Array(n); crypto.getRandomValues(a); return b64url(a).slice(0, n); }
+
+  if (location.protocol === 'file:') msg.innerHTML = '<span class="err">Open this page through the little web server (see SETUP.md), not by double-clicking it.</span>';
+
+  document.getElementById('go').onclick = function () {
+    var cid = document.getElementById('cid').value.trim();
+    if (!/^[0-9a-f]{32}$/i.test(cid)) { msg.innerHTML = '<span class="err">That doesn\'t look like a Client ID (32 letters and numbers).</span>'; return; }
+    var verifier = randStr(64);
+    sessionStorage.setItem('sp_v', verifier); sessionStorage.setItem('sp_c', cid);
+    crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)).then(function (h) {
+      location.href = 'https://accounts.spotify.com/authorize?' + new URLSearchParams({
+        client_id: cid, response_type: 'code', redirect_uri: REDIRECT,
+        scope: 'user-read-currently-playing user-read-playback-state user-modify-playback-state playlist-read-private playlist-read-collaborative',
+        code_challenge_method: 'S256', code_challenge: b64url(h)
+      });
+    });
+  };
+
+  var q = new URLSearchParams(location.search);
+  if (q.get('error')) msg.innerHTML = '<span class="err">Spotify said: ' + q.get('error') + '</span>';
+  if (q.get('code')) {
+    var cid = sessionStorage.getItem('sp_c'), v = sessionStorage.getItem('sp_v');
+    msg.textContent = 'Finishing up…';
+    fetch('https://accounts.spotify.com/api/token', {
+      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'authorization_code', code: q.get('code'), redirect_uri: REDIRECT, client_id: cid, code_verifier: v })
+    }).then(function (r) { return r.json(); }).then(function (j) {
+      if (!j.refresh_token) throw new Error(j.error_description || j.error || 'no token');
+      document.getElementById('step1').hidden = true; document.getElementById('step2').hidden = false;
+      document.getElementById('out').textContent = "spotify: { clientId: '" + cid + "', refreshToken: '" + j.refresh_token + "' },";
+      msg.textContent = '';
+      history.replaceState(null, '', REDIRECT);
+    }).catch(function (e) { msg.innerHTML = '<span class="err">Couldn\'t finish: ' + e.message + '. Try Connect again.</span>'; });
+  }
+})();
+</script>
+</body>
+</html>

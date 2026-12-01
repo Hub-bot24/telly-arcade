@@ -1,0 +1,25 @@
+/*
+ * Choices made on the TV itself (settings screen > Home suburb / NRL team).
+ * They override settings.js, so nobody has to edit a file for the basics.
+ */
+(function () {
+  var S = window.DASH_SETTINGS = window.DASH_SETTINGS || {};
+  function get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } }
+  window.DASH_PLACES = [
+    ['Pimpama', -27.8167, 153.2833], ['Coomera', -27.8506, 153.3369], ['Ormeau', -27.7650, 153.2433], ['Southport', -27.9670, 153.4000],
+    ['Surfers Paradise', -28.0023, 153.4145], ['Burleigh Heads', -28.0886, 153.4545], ['Robina', -28.0770, 153.3850], ['Coolangatta', -28.1670, 153.5360],
+    ['Beenleigh', -27.7110, 153.2030], ['Logan', -27.6390, 153.1090], ['Brisbane', -27.4698, 153.0251], ['Cleveland', -27.5270, 153.2650],
+    ['Springfield', -27.6600, 152.9100], ['Ipswich', -27.6140, 152.7580], ['North Lakes', -27.2340, 153.0200], ['Redcliffe', -27.2300, 153.1000],
+    ['Caboolture', -27.0840, 152.9510], ['Maroochydore', -26.6500, 153.0900], ['Noosa', -26.3900, 153.0900], ['Toowoomba', -27.5600, 151.9500],
+    ['Tweed Heads', -28.1760, 153.5410], ['Byron Bay', -28.6440, 153.6150]
+  ];
+  window.DASH_TEAMS = ['Broncos', 'Dolphins', 'Cowboys', 'Titans', 'Storm', 'Roosters', 'Rabbitohs', 'Sea Eagles', 'Eels', 'Panthers',
+    'Sharks', 'Bulldogs', 'Dragons', 'Knights', 'Raiders', 'Wests Tigers', 'Warriors'];
+  var p = get('dash.place');
+  if (p) for (var i = 0; i < DASH_PLACES.length; i++) if (DASH_PLACES[i][0] === p) {
+    var o = { name: p, lat: DASH_PLACES[i][1], lon: DASH_PLACES[i][2] };
+    S.weather = o; S.home = { name: p, lat: o.lat, lon: o.lon };
+  }
+  var t = get('dash.team');
+  if (t && S.footy) for (var j = 0; j < S.footy.length; j++) if (S.footy[j].source === 'thesportsdb' && S.footy[j].leagueId === 4416) S.footy[j].favourite = t;
+})();
