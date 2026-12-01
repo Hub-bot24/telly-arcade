@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Telly Pad">
+<meta name="theme-color" content="#05060c">
+<title>Telly Pad</title>
+<style>
+:root { --bg: #05060c; --fg: #eef2f7; --dim: rgba(238,242,247,.55); --line: rgba(255,255,255,.12); --pc: #7af7ff;
+  --cA: #57f0a0; --cB: #ff5c8a; --cX: #5ec8ff; --cY: #ffc94a; }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 16px/1.3 -apple-system, system-ui, "Segoe UI", Roboto, sans-serif; overflow: hidden; touch-action: none; overscroll-behavior: none; position: fixed; width: 100%; }
+body { background: radial-gradient(90% 70% at 50% 0%, #17123a 0%, #05060c 65%); }
+
+/* ---------- join screen ---------- */
+#join { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 18px; gap: 12px; text-align: center; touch-action: manipulation; }
+#join h1 { margin: 0; font-size: 30px; letter-spacing: -.02em; }
+#join p { margin: 0; color: var(--dim); max-width: 340px; font-size: 14px; }
+#join .row { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+#join input { width: 200px; max-width: 100%; font: 600 20px/1 inherit; text-align: center; padding: 13px; border-radius: 14px; border: 1px solid var(--line); background: rgba(255,255,255,.06); color: var(--fg); text-transform: uppercase; letter-spacing: .2em; -webkit-user-select: text; user-select: text; }
+#join input#name { text-transform: none; letter-spacing: 0; }
+#join button { font: 700 18px/1 inherit; padding: 16px 40px; border-radius: 999px; border: 0; background: var(--pc); color: #04121a; }
+#join .tip { font-size: 12px; opacity: .8; }
+
+/* ---------- the pad ---------- */
+#pad { position: fixed; inset: 0; display: none; overflow: hidden; }
+/* controller body: two grips and a bridge, drawn in CSS so nothing is downloaded */
+#shell { position: absolute; inset: 0; pointer-events: none; }
+#shell .grip { position: absolute; bottom: -18vh; width: 58vw; height: 120vh; border-radius: 48% 48% 40% 40%; background: radial-gradient(70% 60% at 50% 35%, rgba(255,255,255,.07), rgba(255,255,255,.015) 70%); border: 1px solid rgba(255,255,255,.06); }
+#shell .gl { left: -14vw; transform: rotate(-8deg); } #shell .gr { right: -14vw; transform: rotate(8deg); }
+#light { position: absolute; left: 50%; top: max(8px, env(safe-area-inset-top)); width: 26vw; height: 6px; margin-left: -13vw; border-radius: 6px; background: #f5b84a; box-shadow: 0 0 18px #f5b84a; opacity: .9; transition: background .4s, box-shadow .4s; }
+#light.ok { background: var(--pc); box-shadow: 0 0 22px var(--pc), 0 0 60px rgba(122,247,255,.35); }
+
+/* shoulders */
+.sh { position: absolute; top: max(6px, env(safe-area-inset-top)); width: 30vw; height: 17vh; min-height: 52px; border-radius: 14px 14px 22px 22px; background: linear-gradient(180deg, rgba(255,255,255,.14), rgba(255,255,255,.05)); border: 1px solid rgba(255,255,255,.16); display: flex; align-items: center; justify-content: center; gap: 8px; font: 800 20px/1 inherit; color: var(--fg); }
+.sh small { font: 700 11px/1 inherit; letter-spacing: .1em; opacity: .65; }
+#sL { left: max(10px, env(safe-area-inset-left)); } #sR { right: max(10px, env(safe-area-inset-right)); }
+.sh.on { background: var(--pc); color: #04121a; transform: translateY(2px) scale(.98); }
+
+/* centre: status, name, system buttons */
+#mid { position: absolute; left: 50%; top: 22vh; transform: translateX(-50%); width: 34vw; display: flex; flex-direction: column; align-items: center; gap: 2.4vh; text-align: center; }
+#st { font-size: 12px; color: var(--dim); line-height: 1.35; min-height: 32px; }
+#me { font: 800 20px/1.1 inherit; color: var(--pc); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+#sys { display: flex; gap: 10px; }
+.sm { font: 800 12px/1 inherit; letter-spacing: .1em; color: var(--fg); background: rgba(255,255,255,.08); border: 1px solid var(--line); border-radius: 999px; padding: 12px 15px; min-width: 64px; text-align: center; }
+.sm.on { background: var(--pc); color: #04121a; transform: scale(.94); }
+#gear { position: absolute; left: 50%; bottom: max(10px, env(safe-area-inset-bottom)); transform: translateX(-50%); font: 600 12px/1 inherit; letter-spacing: .08em; color: var(--dim); padding: 10px 16px; border-radius: 999px; border: 1px solid var(--line); background: rgba(0,0,0,.25); }
+
+/* left: stick or d-pad */
+#lz { position: absolute; left: 0; top: 20vh; bottom: 0; width: 40vw; }
+#stick { position: absolute; width: 44vmin; height: 44vmin; margin: -22vmin 0 0 -22vmin; border-radius: 50%; background: radial-gradient(circle, rgba(255,255,255,.03) 40%, rgba(255,255,255,.08) 72%, rgba(255,255,255,.02) 73%); border: 2px solid rgba(255,255,255,.14); transition: opacity .2s; }
+#stick .ring { position: absolute; inset: 22%; border-radius: 50%; border: 1px dashed rgba(255,255,255,.12); }
+#stick .tick { position: absolute; left: 50%; top: 50%; width: 10px; height: 10px; margin: -5px; border-radius: 50%; background: rgba(255,255,255,.18); }
+#stick .tick.on { background: var(--pc); box-shadow: 0 0 12px var(--pc); }
+#knob { position: absolute; left: 50%; top: 50%; width: 20vmin; height: 20vmin; margin: -10vmin 0 0 -10vmin; border-radius: 50%; background: radial-gradient(circle at 40% 35%, #4a4f63, #1d2030 70%); border: 2px solid rgba(255,255,255,.22); box-shadow: 0 6px 18px rgba(0,0,0,.55), inset 0 -4px 0 rgba(0,0,0,.35); }
+#knob::after { content: ''; position: absolute; inset: 22%; border-radius: 50%; border: 2px solid rgba(255,255,255,.08); }
+#stick #tU { top: 9%; } #stick #tD { top: 91%; } #stick #tL { left: 9%; } #stick #tR { left: 91%; }
+#stick.on { border-color: rgba(122,247,255,.55); }
+#stick.on #knob { border-color: var(--pc); }
+#dpad { position: absolute; width: 46vmin; height: 46vmin; margin: -23vmin 0 0 -23vmin; display: none; }
+#dpad .d { position: absolute; width: 35%; height: 35%; background: linear-gradient(180deg, rgba(255,255,255,.14), rgba(255,255,255,.06)); border: 1px solid rgba(255,255,255,.16); display: flex; align-items: center; justify-content: center; font-size: 20px; color: var(--dim); }
+#dpad .hub { position: absolute; left: 32.5%; top: 32.5%; width: 35%; height: 35%; background: rgba(255,255,255,.09); }
+#dU { left: 32.5%; top: 0; border-radius: 12px 12px 4px 4px; } #dD { left: 32.5%; bottom: 0; border-radius: 4px 4px 12px 12px; }
+#dL { left: 0; top: 32.5%; border-radius: 12px 4px 4px 12px; } #dR { right: 0; top: 32.5%; border-radius: 4px 12px 12px 4px; }
+#dpad .d.on { background: var(--pc); color: #04121a; }
+#lz.dp #stick { display: none; } #lz.dp #dpad { display: block; }
+
+/* right: four face buttons */
+#rz { position: absolute; right: 0; top: 20vh; bottom: 0; width: 40vw; }
+#face { position: absolute; width: 60vmin; height: 60vmin; margin: -30vmin 0 0 -30vmin; }
+.b { position: absolute; width: 36%; height: 36%; border-radius: 50%; display: flex; flex-direction: column; align-items: center; justify-content: center; font: 900 26px/1 inherit; color: var(--c); background: radial-gradient(circle at 40% 30%, rgba(255,255,255,.12), rgba(255,255,255,.03) 70%); border: 2px solid var(--c); box-shadow: 0 5px 0 rgba(0,0,0,.45), 0 0 14px rgba(0,0,0,.4); transition: transform .05s; }
+.b small { font: 700 9.5px/1.1 inherit; letter-spacing: .06em; opacity: .85; margin-top: 3px; max-width: 92%; overflow: hidden; white-space: nowrap; }
+#bA { left: 32%; bottom: 0; --c: var(--cA); } #bB { right: 0; top: 32%; --c: var(--cB); }
+#bX { left: 0; top: 32%; --c: var(--cX); } #bY { left: 32%; top: 0; --c: var(--cY); }
+.b.on { background: var(--c); color: #06121a; transform: translateY(4px) scale(.95); box-shadow: 0 1px 0 rgba(0,0,0,.45), 0 0 30px var(--c); }
+.b.big { width: 44%; height: 44%; font-size: 18px; }
+#bX.big { left: -6%; top: 28%; }
+.sh.off, .b.off { opacity: .3; }
+#nc { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(420px, 80vw); display: none; flex-direction: column; align-items: center; gap: 10px; padding: 18px 22px; border-radius: 20px; background: rgba(10,12,24,.94); border: 1px solid var(--line); text-align: center; z-index: 3; pointer-events: none; box-shadow: 0 20px 60px rgba(0,0,0,.6); }
+#nc b { font-size: 18px; } #nc span { color: var(--dim); font-size: 13px; }
+#nc i { width: 28px; height: 28px; border-radius: 50%; border: 3px solid rgba(255,255,255,.15); border-top-color: var(--pc); animation: spin .9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+#pad.nc:not(.quiz) #nc { display: flex; }
+#pad.nc #lz, #pad.nc #rz, #pad.nc .sh { opacity: .25; } #pad.nc:not(.quiz) #mid { visibility: hidden; }
+#opts .alt { display: block; width: 100%; margin-top: 8px; font: 700 13px/1 inherit; padding: 12px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--fg); }
+.b small.s { font-size: 8px; letter-spacing: 0; }
+#pad.quiz #gear { display: none; }
+
+/* quiz show: four big answer buttons, same colours as on the TV */
+#qz4 { display: none; position: absolute; left: max(14px, env(safe-area-inset-left)); right: max(14px, env(safe-area-inset-right)); top: 58px; bottom: max(14px, env(safe-area-inset-bottom)); }
+#pad.quiz #lz, #pad.quiz #rz, #pad.quiz .sh, #pad.quiz #mid { display: none; }
+#pad.quiz #qz4 { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 14px; }
+#qz4 .q { border-radius: 26px; display: flex; align-items: center; justify-content: center; font-size: 76px; font-weight: 900; line-height: 1; color: #06121a; box-shadow: inset 0 -10px 0 rgba(0,0,0,.22); }
+#qz4 .q.on { transform: scale(.95); box-shadow: inset 0 0 0 6px #fff, 0 0 40px currentColor; filter: brightness(1.2); }
+#qA { background: #25d98f; } #qB { background: #ff3d6e; } #qC { background: #3d8bff; } #qD { background: #ffb52e; }
+#qbar { display: none; position: absolute; left: 16px; right: 16px; top: max(22px, env(safe-area-inset-top)); font-size: 13px; color: var(--dim); text-align: center; }
+#pad.quiz #qbar { display: block; }
+
+/* turn sideways */
+#turn { position: fixed; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 22px; background: var(--bg); text-align: center; padding: 30px; z-index: 5; }
+#turn .ph { width: 64px; height: 110px; border: 4px solid var(--pc); border-radius: 14px; animation: rot 2.2s ease-in-out infinite; box-shadow: 0 0 30px rgba(122,247,255,.3); }
+#turn b { font-size: 22px; } #turn span { color: var(--dim); font-size: 14px; max-width: 280px; }
+@keyframes rot { 0%, 25% { transform: rotate(0); } 55%, 100% { transform: rotate(-90deg); } }
+@media (orientation: portrait) { #pad.live:not(.quiz) ~ #turn { display: flex; } #pad.quiz #qz4 { grid-template-columns: 1fr; grid-template-rows: repeat(4, 1fr); } }
+
+/* settings sheet */
+#opts { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(3,4,10,.82); z-index: 6; touch-action: manipulation; }
+#opts.show { display: flex; }
+#opts .card { width: min(560px, 92vw); max-height: 92vh; overflow: auto; background: #10121f; border: 1px solid var(--line); border-radius: 22px; padding: 16px 18px; }
+#opts h2 { margin: 0 0 8px; font-size: 18px; }
+.opt { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 0; border-top: 1px solid rgba(255,255,255,.06); font-size: 15px; }
+.opt span small { display: block; color: var(--dim); font-size: 11.5px; }
+.seg { display: flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; flex: none; }
+.seg i { font-style: normal; font: 700 12px/1 inherit; padding: 10px 12px; color: var(--dim); }
+.seg i.sel { background: var(--pc); color: #04121a; }
+#opts .done { display: block; width: 100%; margin-top: 10px; font: 800 15px/1 inherit; padding: 14px; border-radius: 999px; border: 0; background: var(--pc); color: #04121a; }
+#hap { position: absolute; left: -9999px; top: 0; opacity: 0; }
+</style>
+</head>
+<body>
+<div id="join">
+  <h1>Telly Pad</h1>
+  <p>Turns this phone into a game controller for the TV arcade. Hold it sideways like a controller. The room code is on the arcade screen.</p>
+  <div class="row">
+    <input id="room" maxlength="4" placeholder="ROOM" autocomplete="off" autocapitalize="characters">
+    <input id="name" maxlength="12" placeholder="Your name" autocomplete="off">
+  </div>
+  <button id="go">Connect</button>
+  <p class="tip" id="tip"></p>
+</div>
+<div id="pad">
+  <div id="shell"><div class="grip gl"></div><div class="grip gr"></div></div>
+  <div id="light"></div>
+  <div class="sh" id="sL" data-a="LB">L<small id="lbL">HOLD</small></div>
+  <div class="sh" id="sR" data-a="RB">R<small id="lbR"></small></div>
+  <div id="mid">
+    <div id="me"></div>
+    <div id="st">Connecting…</div>
+    <div id="sys"><span class="sm" data-a="BACK">BACK</span><span class="sm" data-a="START">PAUSE</span></div>
+  </div>
+  <div id="gear" data-ui="opts">⚙ PAD</div>
+  <div id="lz">
+    <div id="stick"><div class="ring"></div><div class="tick" id="tU"></div><div class="tick" id="tD"></div><div class="tick" id="tL"></div><div class="tick" id="tR"></div><div id="knob"></div></div>
+    <div id="dpad"><div class="hub"></div><div class="d" id="dU">▲</div><div class="d" id="dL">◀</div><div class="d" id="dR">▶</div><div class="d" id="dD">▼</div></div>
+  </div>
+  <div id="rz">
+    <div id="face"><div class="b" id="bY" data-a="Y">Y</div><div class="b" id="bX" data-a="X">X</div><div class="b" id="bB" data-a="B">B</div><div class="b" id="bA" data-a="A">A</div></div>
+  </div>
+  <div id="qbar"></div>
+  <div id="nc"><i></i><b id="ncT">Connecting…</b><span id="ncS"></span></div>
+  <div id="qz4"><div class="q" id="qA" data-a="A">A</div><div class="q" id="qB" data-a="B">B</div><div class="q" id="qC" data-a="X">C</div><div class="q" id="qD" data-a="Y">D</div></div>
+</div>
+<div id="turn"><div class="ph"></div><b>Turn your phone sideways</b><span>Hold it like a controller: left thumb moves, right thumb presses the buttons.</span></div>
+<div id="opts"><div class="card">
+  <h2>Pad settings</h2>
+  <div class="opt"><span>Left thumb<small>Auto picks the stick for action games and the d-pad for puzzle games and menus</small></span><div class="seg" data-o="left"><i data-v="auto">Auto</i><i data-v="stick">Stick</i><i data-v="dpad">D-pad</i></div></div>
+  <div class="opt"><span>Hold to repeat<small>How fast the d-pad repeats while you hold it. One tap is always exactly one step</small></span><div class="seg" data-o="rep"><i data-v="slow">Slow</i><i data-v="normal">Normal</i><i data-v="fast">Fast</i></div></div>
+  <div class="opt"><span>Stick<small>Floating follows your thumb wherever it lands</small></span><div class="seg" data-o="float"><i data-v="1">Floating</i><i data-v="0">Fixed</i></div></div>
+  <div class="opt"><span>Buzz on press</span><div class="seg" data-o="buzz"><i data-v="1">On</i><i data-v="0">Off</i></div></div>
+  <div class="opt"><span>Click sound<small>Off is best when music is playing on the TV</small></span><div class="seg" data-o="click"><i data-v="1">On</i><i data-v="0">Off</i></div></div>
+  <div class="opt"><span>Keep screen awake<small>Stops the phone dimming mid-game</small></span><div class="seg" data-o="awake"><i data-v="1">On</i><i data-v="0">Off</i></div></div>
+  <div class="opt"><span>Left-handed<small>Swaps the stick and the buttons</small></span><div class="seg" data-o="swap"><i data-v="1">On</i><i data-v="0">Off</i></div></div>
+  <button class="done" data-ui="close">Done</button>
+  <button class="alt" data-ui="rename">Change name or room</button>
+</div></div>
+<label id="hap"><input type="checkbox" switch></label>
+<script>
+(function () {
+  var bq = /[?&]b=([^&]+)/.exec(location.search), BROKER = bq ? decodeURIComponent(bq[1]) : 'wss://broker.hivemq.com:8884/mqtt';
+  var $ = function (id) { return document.getElementById(id); };
+  function get(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
+  function put(k, v) { try { localStorage.setItem(k, v); } catch (e) { } }
+  var id = get('tc.id') || ('p' + Math.random().toString(36).slice(2, 10)); put('tc.id', id);
+  var q = /[?&]r=([A-Za-z0-9]{4})/.exec(location.search), room = (q ? q[1] : get('tc.room')).toUpperCase(), name = get('tc.name');
+  // The TV's secret key comes in the QR link after the # (browsers never send that part anywhere). Every press is
+  // signed with it, so nobody else on the public broker can pretend to be this phone. Typed a code instead? It still
+  // works, the TV just asks each time.
+  var kq = /[#&]k=([A-Za-z0-9]{12,40})/.exec(location.hash || '');
+  if (kq && room) { put('tc.k.' + room, kq[1]); try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { } }
+  var lastQ = 0;
+  $('room').value = room; $('name').value = name;
+
+  // ---------- pad options (every one switchable, kept on this phone only) ----------
+  var OPT = { left: 'auto', rep: 'normal', float: '1', buzz: '1', click: '0', awake: '1', swap: '0' };
+  try { var so = JSON.parse(get('tc.opt') || '{}'); for (var ok in so) if (OPT.hasOwnProperty(ok) && typeof so[ok] === 'string') OPT[ok] = so[ok]; } catch (e) { }
+  function saveOpt() { put('tc.opt', JSON.stringify(OPT)); }
+
+  var ws = null, live = false, heard = 0, retry = 0, tvV = 0;   // tvV 2 = the TV understands taps
+  // tiny MQTT 3.1.1 client, QoS 0
+  function utf8(s) { return Array.prototype.slice.call(new TextEncoder().encode(s)); }
+  function str(s) { var b = utf8(s); return [b.length >> 8, b.length & 255].concat(b); }
+  function len(n) { var o = []; do { var d = n % 128; n = Math.floor(n / 128); if (n > 0) d |= 128; o.push(d); } while (n > 0); return o; }
+  function pkt(t, body) { return new Uint8Array([t].concat(len(body.length)).concat(body)); }
+  function send(u) { if (ws && ws.readyState === 1) ws.send(u); }
+  function pub(obj) {
+    obj.id = id; if (obj.a === 'HI') { obj.n = name; obj.v = 2; }   // the name only goes with the hello, not with every press
+    var key = get('tc.k.' + room);
+    if (key) { obj.q = lastQ = Math.max(lastQ + 1, Date.now()); obj.h = hmacHex(key, [obj.id, obj.q, obj.a, obj.d ? 1 : 0, obj.n || ''].join('|') + (obj.t === 1 ? '|t' : '')); }
+    send(pkt(0x30, str('tellyarc/' + room + '/c').concat(utf8(JSON.stringify(obj)))));
+  }
+  // SHA-256 / HMAC, the same few lines the TV uses to check
+  var SHK = [], SHH = [];
+  (function () { var n = 2, c = 0; while (c < 64) { var pr = true; for (var d = 2; d * d <= n; d++) if (n % d === 0) { pr = false; break; } if (pr) { if (c < 8) SHH.push((Math.pow(n, 1 / 2) % 1) * 4294967296 | 0); SHK.push((Math.pow(n, 1 / 3) % 1) * 4294967296 | 0); c++; } n++; } })();
+  function sha256(m) {
+    var H = SHH.slice(), l = m.length * 8, w = [], i, o;
+    m = m.slice(); m.push(0x80); while (m.length % 64 !== 56) m.push(0);
+    m.push(0, 0, 0, 0, (l >>> 24) & 255, (l >>> 16) & 255, (l >>> 8) & 255, l & 255);
+    for (o = 0; o < m.length; o += 64) {
+      for (i = 0; i < 16; i++) w[i] = (m[o + 4 * i] << 24) | (m[o + 4 * i + 1] << 16) | (m[o + 4 * i + 2] << 8) | m[o + 4 * i + 3];
+      for (i = 16; i < 64; i++) { var x = w[i - 15], y = w[i - 2]; w[i] = (w[i - 16] + (((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3)) + w[i - 7] + (((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10))) | 0; }
+      var a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
+      for (i = 0; i < 64; i++) {
+        var t1 = (h + (((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7))) + ((e & f) ^ (~e & g)) + SHK[i] + w[i]) | 0;
+        var t2 = ((((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10))) + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+        h = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+      }
+      H[0] = (H[0] + a) | 0; H[1] = (H[1] + b) | 0; H[2] = (H[2] + c) | 0; H[3] = (H[3] + d) | 0; H[4] = (H[4] + e) | 0; H[5] = (H[5] + f) | 0; H[6] = (H[6] + g) | 0; H[7] = (H[7] + h) | 0;
+    }
+    var out = []; for (i = 0; i < 8; i++) out.push((H[i] >>> 24) & 255, (H[i] >>> 16) & 255, (H[i] >>> 8) & 255, H[i] & 255);
+    return out;
+  }
+  function hmacHex(k, msg) {
+    var kb = utf8(k), ip = [], op = [], i; if (kb.length > 64) kb = sha256(kb);
+    for (i = 0; i < 64; i++) { ip.push((kb[i] || 0) ^ 0x36); op.push((kb[i] || 0) ^ 0x5c); }
+    var r = sha256(op.concat(sha256(ip.concat(utf8(msg))))), hx = '';
+    for (i = 0; i < 8; i++) hx += (r[i] < 16 ? '0' : '') + r[i].toString(16);
+    return hx;
+  }
+  var buf = [];
+  function onData(ab) {
+    var b = new Uint8Array(ab); for (var i = 0; i < b.length; i++) buf.push(b[i]);
+    while (buf.length >= 2) {
+      var mul = 1, n = 0, k = 1, by; do { if (k >= buf.length) return; by = buf[k++]; n += (by & 127) * mul; mul *= 128; } while (by & 128);
+      if (n > 4096) { buf = []; return; }   // nothing the TV sends is this big
+      if (buf.length < k + n) return;
+      var first = buf[0], body = buf.slice(k, k + n); buf = buf.slice(k + n);
+      if ((first & 0xF0) === 0x20) { live = true; retry = 0; send(pkt(0x82, [0, 1].concat(str('tellyarc/' + room + '/t')).concat([0]))); pub({ a: 'HI' }); status(); }
+      else if ((first & 0xF0) === 0x30) {
+        var tl = (body[0] << 8) | body[1], off = 2 + tl + (((first >> 1) & 3) ? 2 : 0);
+        try { var m = JSON.parse(new TextDecoder().decode(new Uint8Array(body.slice(off)))); if (m.to === id) { if (m.v === 2) tvV = 2; if (m.wait) waitTV = Date.now(); else heard = Date.now(); if (m.lay) labels(m.lay); status(); } } catch (e) { }
+      }
+    }
+  }
+  function connect() {
+    try { ws = new WebSocket(BROKER, ['mqtt']); } catch (e) { return later(); }
+    ws.binaryType = 'arraybuffer'; buf = [];
+    ws.onopen = function () { send(pkt(0x10, str('MQTT').concat([4, 2, 0, 60]).concat(str('ph-' + id + '-' + Math.floor(Math.random() * 1e5))))); };
+    ws.onmessage = function (e) { onData(e.data); };
+    ws.onclose = function () { ws = null; live = false; status(); later(); };
+  }
+  function later() { retry = Math.min(retry + 1, 5); setTimeout(connect, 600 * retry); }
+  setInterval(function () { if (live) { send(new Uint8Array([0xC0, 0])); pub({ a: 'HI' }); } status(); }, 5000);
+  // while a button is held, remind the TV every quarter second; if those stop (phone locked, signal lost) the TV lets go
+  setInterval(function () { if (!live) return; for (var a in held) if (held[a]) pub({ a: a, d: 1 }); }, 250);
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible' && $('pad').classList.contains('live')) { if (!ws) { retry = 0; connect(); } else if (live) pub({ a: 'HI' }); } });
+
+  // ---------- labels from the game on the TV ----------
+  var waitTV = 0, lastLay = '', lay = {};
+  function clean(t) { return typeof t === 'string' ? t.replace(/[<>&"]/g, '').slice(0, 10) : ''; }
+  function labels(l) {
+    var key = JSON.stringify(l); if (key === lastLay) return; lastLay = key; lay = l || {};
+    var quiz = l.mode === 'quiz';
+    if (quiz !== $('pad').classList.contains('quiz')) releaseAll();
+    $('pad').classList.toggle('quiz', quiz);
+    var named = ['A', 'B', 'X', 'Y', 'LB', 'RB'].some(function (k) { return clean(l[k]) && l[k] !== 'OK'; });
+    ['A', 'B', 'X', 'Y'].forEach(function (k) {
+      var el = $('b' + k), t = clean(l[k]);
+      el.classList.toggle('off', named && !t);
+      el.innerHTML = t === 'DROP' ? 'DROP' : k + (t ? '<small' + (t.length > 6 ? ' class="s"' : '') + '>' + t + '</small>' : '');
+      el.classList.toggle('big', t === 'DROP');
+    });
+    $('lbL').textContent = clean(l.LB); $('lbR').textContent = clean(l.RB);
+    $('sL').classList.toggle('off', named && !clean(l.LB)); $('sR').classList.toggle('off', named && !clean(l.RB));
+    layoutLeft();
+  }
+  // which left control: games may ask with lay.left; otherwise action games (no DROP, has its own labels) get the stick
+  function leftMode() {
+    if (OPT.left !== 'auto') return OPT.left;
+    if (lay.left === 'stick' || lay.left === 'dpad') return lay.left;
+    var hasDrop = false, named = false; ['A', 'B', 'X', 'Y'].forEach(function (k) { if (lay[k] === 'DROP') hasDrop = true; if (lay[k] && lay[k] !== 'OK') named = true; });
+    return named && !hasDrop ? 'stick' : 'dpad';
+  }
+  function layoutLeft() { var dp = leftMode() === 'dpad'; if (dp !== $('lz').classList.contains('dp')) { setDirs({}); } $('lz').classList.toggle('dp', dp); place(); }
+
+  function status() {
+    var tv = live && Date.now() - heard < 12000, wt = live && !tv && Date.now() - waitTV < 12000;
+    $('light').className = tv ? 'ok' : '';
+    var s = tv ? 'Connected · room ' + room : wt ? 'Ask someone at the TV to press OK to let you in' : live ? 'Waiting for the TV (open the arcade) · ' + room : 'Connecting…';
+    $('pad').classList.toggle('nc', !tv);
+    $('ncT').textContent = tv ? '' : wt ? 'Almost in!' : live ? 'Open the games on the TV' : 'Connecting…';
+    $('ncS').textContent = wt ? 'Someone at the TV needs to press OK on “Let this phone play?”' : live ? 'Room ' + room + '. Press OK on the TV remote, then Play games.' : 'Finding the TV. Check the phone has internet.';
+    $('st').textContent = s; $('qbar').textContent = (name || 'Player') + ' · ' + s;
+    $('me').textContent = name || 'Player';
+  }
+
+  // ---------- feel: buzz + click ----------
+  var hapEl = $('hap');
+  function buzz(ms) {
+    if (OPT.buzz !== '1') return;
+    if (navigator.vibrate) { try { navigator.vibrate(ms); } catch (e) { } }
+    else { try { hapEl.click(); } catch (e) { } }   // iPhone (iOS 18+): toggling a hidden switch gives a light tap
+  }
+  var ac = null;
+  function click(hi) {
+    if (OPT.click !== '1') return;
+    try {
+      ac = ac || new (window.AudioContext || window.webkitAudioContext)();
+      var o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime;
+      o.frequency.value = hi ? 1400 : 900; g.gain.setValueAtTime(0.12, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.04);
+      o.connect(g); g.connect(ac.destination); o.start(t); o.stop(t + 0.05);
+    } catch (e) { }
+  }
+  var lock = null;
+  function wake() {
+    if (OPT.awake !== '1' || !navigator.wakeLock || lock || document.visibilityState !== 'visible') return;
+    navigator.wakeLock.request('screen').then(function (l) { lock = l; l.addEventListener('release', function () { lock = null; }); }).catch(function () { });
+  }
+  document.addEventListener('visibilitychange', wake);
+
+  // ---------- buttons ----------
+  var held = {}, owner = {};
+  function press(a, on) {
+    if (!!held[a] === on) return; held[a] = on;
+    var els = document.querySelectorAll('[data-a="' + a + '"]'); for (var i = 0; i < els.length; i++) els[i].classList.toggle('on', on);
+    if (on) { buzz(/^[UDLR]$/.test(a) ? 6 : 12); click(!/^[UDLR]$/.test(a)); }
+    pub({ a: a, d: on ? 1 : 0 });
+  }
+  function release(a) { for (var k in owner) if (owner[k] === a) return; press(a, false); }
+  function releaseAll() { owner = {}; stickT = null; setDirs({}); for (var a in held) if (held[a]) press(a, false); knobAt(0, 0); }
+
+  // ---------- geometry ----------
+  var W = 0, H = 0, base = { x: 0, y: 0 }, rest = { x: 0, y: 0 }, faceC = { x: 0, y: 0 }, R = 0, FR = 0;
+  function zoneRect(el) { return el.getBoundingClientRect(); }
+  function place() {
+    W = innerWidth; H = innerHeight;
+    var swap = OPT.swap === '1', lz = $('lz'), rz = $('rz');
+    lz.style.left = swap ? '' : '0'; lz.style.right = swap ? '0' : ''; rz.style.right = swap ? '' : '0'; rz.style.left = swap ? '0' : '';
+    var lr = zoneRect(lz), rr = zoneRect(rz);
+    rest = { x: lr.left + lr.width * (swap ? 0.42 : 0.58), y: lr.top + lr.height * 0.52 };
+    faceC = { x: rr.left + rr.width * (swap ? 0.56 : 0.44), y: rr.top + rr.height * 0.52 };
+    var vm = Math.min(W, H) / 100; R = 22 * vm; FR = 30 * vm;
+    var f = $('face'); f.style.left = (faceC.x - rr.left) + 'px'; f.style.top = (faceC.y - rr.top) + 'px';
+    var dp = $('dpad'); dp.style.left = (rest.x - lr.left) + 'px'; dp.style.top = (rest.y - lr.top) + 'px';
+    if (!stickT) moveBase(rest.x, rest.y);
+  }
+  function moveBase(x, y) { base = { x: x, y: y }; var lr = zoneRect($('lz')), s = $('stick'); s.style.left = (x - lr.left) + 'px'; s.style.top = (y - lr.top) + 'px'; }
+  function knobAt(dx, dy) { $('knob').style.transform = 'translate(' + dx + 'px,' + dy + 'px)'; $('stick').classList.toggle('on', !!(dx || dy)); }
+
+  // stick: 8 directions; a little sticky so a thumb resting on a diagonal edge doesn't flicker
+  var dirs = {};
+  // d-pad: the PHONE times taps and repeats, so a slow or jittery network can never turn a tap into a slide.
+  // every step goes to the TV as a press and release sent together; holding repeats on the phone's own clock.
+  var REP = { slow: [340, 170], normal: [260, 125], fast: [190, 100] }, tapDir = null, tapT1 = 0, tapT2 = 0;
+  function pulse(a) { buzz(7); click(false); if (tvV >= 2) pub({ a: a, d: 1, t: 1 }); else { pub({ a: a, d: 1 }); pub({ a: a, d: 0 }); } flash(a); }
+  function flash(a) { var el = $('d' + a); el.classList.remove('on'); void el.offsetWidth; el.classList.add('on'); }
+  function tapDirSet(k) {
+    if (k === tapDir) return;
+    clearTimeout(tapT1); clearInterval(tapT2); tapDir = k;
+    ['U', 'D', 'L', 'R'].forEach(function (j) { $('d' + j).classList.toggle('on', j === k); $('t' + j).classList.toggle('on', j === k); });
+    if (!k) return;
+    var r = REP[OPT.rep] || REP.normal;
+    pulse(k);
+    tapT1 = setTimeout(function () { if (tapDir === k) { pulse(k); tapT2 = setInterval(function () { if (tapDir === k) pulse(k); else clearInterval(tapT2); }, r[1]); } }, r[0]);
+  }
+  function dir4(dx, dy, dead) {
+    var ax = Math.abs(dx), ay = Math.abs(dy); if (Math.max(ax, ay) < dead) return null;
+    var hx = ax > ay; if (tapDir && (tapDir === 'L' || tapDir === 'R') !== hx && Math.max(ax, ay) < Math.min(ax, ay) * 1.25) hx = !hx;   // a little sticky on the diagonal
+    return hx ? (dx < 0 ? 'L' : 'R') : (dy < 0 ? 'U' : 'D');
+  }
+  function setDirs(nd) {
+    if (!nd.U && !nd.D && !nd.L && !nd.R) tapDirSet(null);
+    ['U', 'D', 'L', 'R'].forEach(function (k) {
+      var on = !!nd[k]; $('t' + k).classList.toggle('on', on); $('d' + k).classList.toggle('on', on);
+      if (on !== !!dirs[k]) press(k, on);
+    });
+    dirs = nd;
+  }
+  function dirsFrom(dx, dy, dead) {
+    var d = Math.sqrt(dx * dx + dy * dy); if (d < dead) return {};
+    var ang = Math.atan2(dy, dx) * 180 / Math.PI, nd = {};   // 0 = right, 90 = down
+    // each direction owns a 112° slice (so diagonals overlap by 22°), plus 6° of stickiness for ones already held
+    function inA(c, k) { var diff = Math.abs(((ang - c) % 360 + 540) % 360 - 180); return diff <= 56 + (dirs[k] ? 6 : 0); }
+    if (inA(0, 'R')) nd.R = 1; if (inA(180, 'L')) nd.L = 1; if (inA(90, 'D')) nd.D = 1; if (inA(-90, 'U')) nd.U = 1;
+    return nd;
+  }
+  var stickT = null;
+  function stickMove(x, y) {
+    var dx = x - base.x, dy = y - base.y, d = Math.sqrt(dx * dx + dy * dy), dp = leftMode() === 'dpad';
+    if (!dp && OPT.float === '1' && d > R * 1.15) { var k = (d - R * 1.15) / d; moveBase(base.x + dx * k, base.y + dy * k); dx = x - base.x; dy = y - base.y; d = Math.sqrt(dx * dx + dy * dy); }  // drag the stick along
+    var lim = R * 0.6, kx = dx, ky = dy; if (d > lim) { kx = dx / d * lim; ky = dy / d * lim; }
+    if (!dp) knobAt(kx, ky);
+    if (dp) { tapDirSet(dir4(dx, dy, R * 0.16)); return; }
+    var nd = dirsFrom(dx, dy, dp ? R * 0.12 : R * 0.22);
+    var ch = false; ['U', 'D', 'L', 'R'].forEach(function (k) { if (!!nd[k] !== !!dirs[k]) ch = true; });
+    if (ch) setDirs(nd);
+  }
+  // face buttons: the nearest one wins, so there are no dead gaps; slide your thumb to roll between them
+  function nearestFace(x, y) {
+    var best = null, bd = 1e9; ['A', 'B', 'X', 'Y'].forEach(function (k) {
+      var r = $('b' + k).getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2, d = Math.hypot(x - cx, y - cy);
+      if (d < bd) { bd = d; best = k; }
+    });
+    return bd < FR * 0.95 ? best : null;
+  }
+  function hitEl(x, y) { var el = document.elementFromPoint(x, y); while (el && el !== document.body && !(el.getAttribute && (el.getAttribute('data-a') || el.getAttribute('data-ui')))) el = el.parentNode; return el && el.getAttribute ? el : null; }
+  function inZone(el, x, y) { var r = el.getBoundingClientRect(); return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; }
+  function target(x, y) {
+    var el = hitEl(x, y);
+    if (el && el.getAttribute('data-ui')) return { ui: el.getAttribute('data-ui') };
+    if (el && el.getAttribute('data-a') && !/^[ABXY]$/.test(el.getAttribute('data-a')) || $('pad').classList.contains('quiz')) return el && el.getAttribute('data-a') ? { a: el.getAttribute('data-a') } : null;
+    if (inZone($('lz'), x, y)) return { stick: 1 };
+    if (inZone($('rz'), x, y)) { var f = nearestFace(x, y); return f ? { a: f, face: 1 } : null; }
+    return el && el.getAttribute('data-a') ? { a: el.getAttribute('data-a') } : null;
+  }
+
+  function onTouch(e) {
+    if ($('opts').classList.contains('show')) return;
+    e.preventDefault();
+    for (var i = 0; i < e.changedTouches.length; i++) {
+      var t = e.changedTouches[i], tid = t.identifier, x = t.clientX, y = t.clientY, ty = e.type;
+      if (ty === 'touchstart') {
+        var tg = target(x, y); if (!tg) continue;
+        if (tg.ui) { openOpts(); continue; }
+        if (tg.stick) {
+          if (stickT !== null) continue; stickT = tid;
+          if (leftMode() !== 'dpad' && OPT.float === '1') moveBase(x, y); else if (leftMode() === 'dpad') base = { x: rest.x, y: rest.y };
+          stickMove(x, y); continue;
+        }
+        owner[tid] = tg.a; press(tg.a, true);
+      } else if (ty === 'touchmove') {
+        if (tid === stickT) { stickMove(x, y); continue; }
+        var was = owner[tid]; if (!was) continue;
+        if (/^[ABXY]$/.test(was) && !$('pad').classList.contains('quiz')) {
+          var nf = inZone($('rz'), x, y) ? nearestFace(x, y) : null;
+          if (nf !== was) { delete owner[tid]; release(was); if (nf) { owner[tid] = nf; press(nf, true); } }
+        }
+      } else {
+        if (tid === stickT) { stickT = null; setDirs({}); knobAt(0, 0); if (leftMode() !== 'dpad') moveBase(rest.x, rest.y); continue; }
+        var w = owner[tid]; delete owner[tid]; if (w) release(w);
+      }
+    }
+  }
+  var pad = $('pad');
+  ['touchstart', 'touchmove', 'touchend', 'touchcancel'].forEach(function (n) { pad.addEventListener(n, onTouch, { passive: false }); });
+  // mouse fallback (desktop testing)
+  var mouseOn = false;
+  pad.addEventListener('mousedown', function (e) {
+    var tg = target(e.clientX, e.clientY); if (!tg) return; if (tg.ui) return openOpts();
+    var fake = function (ty, ev) { onTouch({ type: ty, preventDefault: function () { }, changedTouches: [{ identifier: 'm', clientX: ev.clientX, clientY: ev.clientY }] }); };
+    fake('touchstart', e); mouseOn = true;
+    var mv = function (ev) { fake('touchmove', ev); }, up = function (ev) { fake('touchend', ev); mouseOn = false; removeEventListener('mousemove', mv); removeEventListener('mouseup', up); };
+    addEventListener('mousemove', mv); addEventListener('mouseup', up);
+  });
+  document.addEventListener('gesturestart', function (e) { e.preventDefault(); });   // no pinch zoom on iPhone
+  document.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+  // lost focus (call, notification, app switch): let go of everything so nothing stays stuck down on the TV
+  window.addEventListener('blur', releaseAll);
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState !== 'visible') releaseAll(); });
+  window.addEventListener('resize', function () { releaseAll(); place(); });
+  window.addEventListener('orientationchange', function () { setTimeout(function () { releaseAll(); place(); }, 250); });
+
+  // ---------- settings sheet ----------
+  function paintOpts() {
+    var segs = document.querySelectorAll('#opts .seg');
+    for (var i = 0; i < segs.length; i++) { var o = segs[i].getAttribute('data-o'), its = segs[i].children; for (var j = 0; j < its.length; j++) its[j].classList.toggle('sel', its[j].getAttribute('data-v') === OPT[o]); }
+  }
+  function openOpts() { releaseAll(); paintOpts(); $('opts').classList.add('show'); }
+  $('opts').addEventListener('click', function (e) {
+    var t = e.target;
+    if (t.getAttribute('data-ui') === 'rename') { put('tc.auto', '0'); pub({ a: 'BYE' }); location.reload(); return; }
+    if (t.getAttribute('data-ui') === 'close' || t === $('opts')) { $('opts').classList.remove('show'); place(); layoutLeft(); wake(); if (OPT.awake !== '1' && lock) { lock.release(); lock = null; } return; }
+    if (t.getAttribute('data-v') && t.parentNode.getAttribute('data-o')) { OPT[t.parentNode.getAttribute('data-o')] = t.getAttribute('data-v'); saveOpt(); paintOpts(); buzz(10); }
+  });
+
+  // ---------- start ----------
+  function start() {
+    room = $('room').value.toUpperCase().replace(/[^A-Z0-9]/g, ''); name = $('name').value.trim().slice(0, 12);
+    if (room.length !== 4) { $('room').focus(); return; }
+    put('tc.room', room); put('tc.name', name); put('tc.auto', '1');
+    $('join').style.display = 'none'; pad.style.display = 'block'; pad.classList.add('live');
+    try {
+      var de = document.documentElement, fs = de.requestFullscreen || de.webkitRequestFullscreen;
+      if (fs) { var p = fs.call(de, { navigationUI: 'hide' }); if (p && p.then) p.then(function () { if (screen.orientation && screen.orientation.lock) screen.orientation.lock('landscape').catch(function () { }); }).catch(function () { }); }
+    } catch (e) { }
+    wake(); place(); layoutLeft(); status(); connect();
+  }
+  $('go').onclick = start;
+  if (room && name) { $('go').textContent = 'Connect as ' + name; }
+  // been here before? skip the form and go straight to the pad
+  if (room && room.length === 4 && name && get('tc.auto') !== '0') setTimeout(start, 0);
+  else if (room && !name) setTimeout(function () { try { $('name').focus(); } catch (e) { } }, 300);
+  // full screen needs a tap first on Android; try once on the first touch
+  var fsDone = false;
+  document.addEventListener('touchend', function () {
+    if (fsDone || !$('pad').classList.contains('live')) return; fsDone = true;
+    try { var de = document.documentElement, fs = de.requestFullscreen || de.webkitRequestFullscreen; if (fs && !document.fullscreenElement) { var p = fs.call(de, { navigationUI: 'hide' }); if (p && p.then) p.then(function () { if (screen.orientation && screen.orientation.lock) screen.orientation.lock('landscape').catch(function () { }); }).catch(function () { }); } } catch (e) { }
+  }, true);
+  var standalone = window.navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+  if (/iPhone|iPad/.test(navigator.userAgent) && !standalone) $('tip').textContent = 'Tip: tap Share then "Add to Home Screen" for a full-screen pad with no browser bars.';
+  window.addEventListener('pagehide', function () { pub({ a: 'BYE' }); });
+  window.__pad = { labels: labels, press: press, held: held, opt: OPT, start: start, place: place };   // for tests
+})();
+</script>
+</body>
+</html>
