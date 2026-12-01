@@ -46,7 +46,7 @@ try {
 
   # the TV must be on (Samsung developer port); otherwise try again next hour
   $tc = New-Object Net.Sockets.TcpClient
-  $ok = $tc.BeginConnect($TvIp, 26101, $null, $null).AsyncWaitHandle.WaitOne(2000); $tc.Close()
+  $ok = $false; try { $ar = $tc.BeginConnect($TvIp, 26101, $null, $null); $ok = $ar.AsyncWaitHandle.WaitOne(2000) -and $tc.Connected } catch { }; $tc.Close()
   if (-not $ok) { if (-not (Test-Path (Join-Path $root '.telly-waiting'))) { Log "version $($m.v) is ready; waiting for the TV to be on" ; Set-Content (Join-Path $root '.telly-waiting') $m.v }; exit 0 }
 
   $lb = GetBytes ($base + 'tv/' + $m.tvSha + '.json')

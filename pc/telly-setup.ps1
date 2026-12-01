@@ -47,7 +47,8 @@ $ub = GetBytes ($base + 'pc/telly-update.ps1')
 if ((ShaBytes $ub) -ne $m.ps1Sha) { throw 'telly-update.ps1 changed in transit' }
 [IO.File]::WriteAllBytes((Join-Path $root 'telly-update.ps1'), $ub)
 $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$root\telly-update.ps1`""
-$trg = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(2) -RepetitionInterval (New-TimeSpan -Hours 1) -RepetitionDuration (New-TimeSpan -Days 3650)
+$trg = New-ScheduledTaskTrigger -Daily -At 12am
+$trg.Repetition = (New-ScheduledTaskTrigger -Once -At 12am -RepetitionInterval (New-TimeSpan -Hours 1) -RepetitionDuration (New-TimeSpan -Hours 23 -Minutes 55)).Repetition
 $set = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 50)
 Register-ScheduledTask -TaskName 'Telly updates' -Action $act -Trigger $trg -Settings $set -Description 'Keeps Telly on the Samsung TV up to date (signed updates only).' -Force | Out-Null
 Say 'Samsung: "Telly updates" task set up (checks hourly, installs when the TV is on).'
