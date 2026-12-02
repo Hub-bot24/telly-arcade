@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Wi-Fi check</title>
+<style>
+  :root { --bg: #05090d; --card: rgba(20,30,38,0.85); --line: rgba(150,175,190,0.16); --tx: #e8eef2; --dim: #8796a2; --teal: #35f0de; --ok: #5ff2c4; --meh: #ffd166; --bad: #ff7a6b; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: radial-gradient(ellipse at 30% 0%, #0e3c46 0%, var(--bg) 60%) fixed, var(--bg); color: var(--tx);
+    font: 16px/1.45 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; min-height: 100%; }
+  main { max-width: 520px; margin: 0 auto; padding: max(20px, env(safe-area-inset-top)) 16px 40px; }
+  h1 { font-weight: 300; font-size: 34px; margin: 6px 0 2px; letter-spacing: -0.01em; }
+  .sub { color: var(--dim); margin: 0 0 18px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 22px; padding: 18px; margin-bottom: 14px; }
+  label { display: block; color: var(--dim); font-size: 14px; margin-bottom: 8px; }
+  .rooms { display: flex; flex-wrap: wrap; gap: 8px; }
+  .rooms button { flex: 0 0 auto; padding: 9px 14px; border-radius: 30px; border: 1px solid var(--line); background: #101a22; color: #c9d3db; font-size: 15px; }
+  .rooms button.on { background: rgba(53,240,222,0.16); border-color: var(--teal); color: #fff; }
+  #go { width: 100%; padding: 18px; border: 0; border-radius: 40px; font-size: 20px; font-weight: 600; color: #04161a; background: linear-gradient(90deg, #16d6c5, #35f0de); margin-top: 4px; }
+  #go:disabled { opacity: .55; }
+  .gauge { text-align: center; padding: 8px 0 2px; }
+  .num { font-weight: 200; font-size: 76px; line-height: 1; letter-spacing: -0.03em; }
+  .unit { color: var(--dim); }
+  .bars { margin-top: 14px; }
+  .bar { margin: 10px 0; }
+  .bar .t { display: flex; justify-content: space-between; font-size: 14px; color: var(--dim); }
+  .bar .t b { color: var(--tx); font-weight: 600; }
+  .bar .g { height: 12px; border-radius: 6px; background: #17222b; overflow: hidden; margin-top: 4px; }
+  .bar .g i { display: block; height: 100%; border-radius: 6px; background: var(--teal); width: 0; transition: width .6s ease; }
+  .bar.tv .g i { background: #5f6d78; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; }
+  .st { background: #0f1820; border-radius: 14px; padding: 10px; text-align: center; }
+  .st small { display: block; color: var(--dim); font-size: 12px; text-transform: uppercase; letter-spacing: .08em; }
+  .st b { font-size: 22px; font-weight: 500; }
+  .verdict { font-size: 22px; font-weight: 500; padding-left: 22px; position: relative; margin: 0 0 6px; }
+  .verdict:before { content: ''; position: absolute; left: 0; top: 10px; width: 12px; height: 12px; border-radius: 6px; background: var(--dim); }
+  .verdict.ok:before { background: var(--ok); box-shadow: 0 0 12px var(--ok); } .verdict.meh:before { background: var(--meh); } .verdict.bad:before { background: var(--bad); }
+  .why { color: #b6c3cc; margin: 0 0 8px; }
+  ol { margin: 6px 0 0; padding-left: 22px; } li { margin: 6px 0; }
+  .hist .row { display: flex; justify-content: space-between; padding: 8px 0; border-top: 1px solid var(--line); font-size: 15px; }
+  .hist .row:first-of-type { border-top: 0; }
+  .ok { color: var(--ok); } .meh { color: var(--meh); } .bad { color: var(--bad); }
+  .note { color: var(--dim); font-size: 13px; margin-top: 18px; }
+  #phase { color: var(--dim); text-align: center; min-height: 22px; margin-top: 6px; }
+  .hide { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Wi-Fi check</h1>
+  <p class="sub" id="sub">Stand where you use your phone, then tap Test.</p>
+
+  <div class="card">
+    <label>Which room are you in?</label>
+    <div class="rooms" id="rooms"></div>
+  </div>
+
+  <button id="go">Test the Wi-Fi here</button>
+  <div id="phase"></div>
+
+  <div class="card hide" id="live">
+    <div class="gauge"><div class="num" id="num">0</div><div class="unit" id="unit">Mbps download</div></div>
+    <div class="bars" id="bars"></div>
+    <div class="grid" id="grid"></div>
+  </div>
+
+  <div class="card hide" id="result"></div>
+
+  <div class="card hide hist" id="hist"></div>
+
+  <p class="note">Each test uses about 10 to 15 MB of your Wi-Fi (not mobile data, as long as Wi-Fi is on). It talks only to
+    Cloudflare's public speed test. Nothing is stored anywhere except on this phone.</p>
+</main>
+<script>
+(function () {
+  'use strict';
+  var CF = 'https://speed.cloudflare.com/', MB = 1e6;
+  var q = {}; location.hash.replace(/^#/, '').split('&').forEach(function (kv) { var p = kv.split('='); if (p[0]) q[p[0]] = decodeURIComponent(p[1] || ''); });
+  var TV = q.d ? { d: +q.d, u: +q.u || 0, p: +q.p || 0, n: +q.n || 0, wired: q.l !== 'w' } : null;
+  try { if (TV) localStorage.setItem('wifi.tv', JSON.stringify(TV)); else TV = JSON.parse(localStorage.getItem('wifi.tv') || 'null'); } catch (e) { }
+  var ROOMS = ['Lounge', 'Kitchen', 'Main bedroom', 'Kids room', 'Office', 'Games room', 'Backyard', 'Garage'];
+  var room = 'Lounge'; try { room = localStorage.getItem('wifi.room') || room; } catch (e) { }
+  var hist = []; try { hist = JSON.parse(localStorage.getItem('wifi.hist') || '[]'); } catch (e) { }
+  var $ = function (id) { return document.getElementById(id); };
+  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function r1(v) { return v == null ? '–' : v >= 100 ? Math.round(v) : (Math.round(v * 10) / 10); }
+  function rnd() { return Math.random().toString(36).slice(2, 10); }
+  function median(a) { if (!a.length) return null; var b = a.slice().sort(function (x, y) { return x - y; }), m = b.length >> 1; return b.length % 2 ? b[m] : (b[m - 1] + b[m]) / 2; }
+
+  if (TV) $('sub').textContent = 'Your internet line measured ' + r1(TV.d) + ' Mbps at the TV' + (TV.wired ? ' (wired)' : '') + '. Stand in a room, tap Test, and see how much of it the Wi-Fi delivers there.';
+
+  function drawRooms() {
+    $('rooms').innerHTML = ROOMS.map(function (r) { return '<button class="' + (r === room ? 'on' : '') + '">' + esc(r) + '</button>'; }).join('');
+    [].forEach.call($('rooms').children, function (b, i) { b.onclick = function () { room = ROOMS[i]; try { localStorage.setItem('wifi.room', room); } catch (e) { } drawRooms(); }; });
+  }
+  drawRooms();
+
+  // ---- measuring
+  function timing(url) { try { var e = performance.getEntriesByName(url); return e.length ? e[e.length - 1] : null; } catch (e) { return null; } }
+  function serverMs(h) { var m, s = 0, re = /cfSpeed\w*;dur=([\d.]+)/g; while ((m = re.exec(h || ''))) s = Math.max(s, +m[1]); return s; }
+  function ping() {
+    var url = CF + '__down?bytes=0&r=' + rnd(), t0 = performance.now(), ctl = new AbortController(), to = setTimeout(function () { ctl.abort(); }, 2500);
+    return fetch(url, { cache: 'no-store', signal: ctl.signal }).then(function (r) {
+      clearTimeout(to); var e = timing(url), t = performance.now() - t0;
+      if (e && e.responseStart > 0 && e.requestStart > 0) t = e.responseStart - e.requestStart;
+      return Math.max(1, t - Math.min(serverMs(r.headers.get('server-timing')), t * 0.6));
+    }).catch(function () { clearTimeout(to); return null; });
+  }
+  function download(bytes, live) {
+    return new Promise(function (res) {
+      var x = new XMLHttpRequest(), first = 0, fb = 0, url = CF + '__down?bytes=' + bytes + '&r=' + rnd();
+      x.open('GET', url); x.responseType = 'arraybuffer'; x.timeout = 25000;
+      x.onprogress = function (e) { var t = performance.now(); if (!first) { first = t; fb = e.loaded; return; } if (t - first > 200) live((e.loaded - fb) * 8 / ((t - first) / 1000) / MB); };
+      x.onload = function () { var e = timing(url), dt = e && e.responseEnd > e.responseStart && e.responseStart > 0 ? e.responseEnd - e.responseStart : performance.now() - first; var got = x.response && x.response.byteLength || bytes; res(got * 8 / (Math.max(dt, 1) / 1000) / MB); };
+      x.onerror = x.ontimeout = function () { res(null); };
+      x.send();
+    });
+  }
+  function upload(bytes, rtt, live) {
+    return new Promise(function (res) {
+      var x = new XMLHttpRequest(), t0 = performance.now(), url = CF + '__up?r=' + rnd();
+      x.open('POST', url); x.timeout = 25000;
+      x.upload.onprogress = function (e) { var dt = (performance.now() - t0) / 1000; if (dt > 0.25) live(e.loaded * 8 / dt / MB); };
+      x.onload = function () { var e = timing(url), dt = (e && e.responseStart > 0 && e.requestStart > 0 ? e.responseStart - e.requestStart : performance.now() - t0) - (rtt || 0); res(bytes * 8 / (Math.max(dt, 1) / 1000) / MB); };
+      x.onerror = x.ontimeout = function () { res(null); };
+      x.send(new Uint8Array(bytes));
+    });
+  }
+  var shown = 0, target = 0;
+  (function anim() { shown += (target - shown) * 0.15; $('num').textContent = r1(shown); requestAnimationFrame(anim); })();
+
+  function bars(r) {
+    var mx = Math.max(r.down || 0, TV ? TV.d : 0, 1);
+    var h = '<div class="bar"><div class="t"><span>' + esc(room) + ' Wi-Fi</span><b>' + r1(r.down) + ' Mbps</b></div><div class="g"><i style="width:' + Math.round((r.down || 0) / mx * 100) + '%"></i></div></div>';
+    if (TV) h += '<div class="bar tv"><div class="t"><span>Internet line at the TV</span><b>' + r1(TV.d) + ' Mbps</b></div><div class="g"><i style="width:' + Math.round(TV.d / mx * 100) + '%"></i></div></div>';
+    $('bars').innerHTML = h;
+  }
+  function grid(r) {
+    $('grid').innerHTML = '<div class="st"><small>Upload</small><b>' + r1(r.up) + '</b></div><div class="st"><small>Ping</small><b>' + (r.ping ? Math.round(r.ping) : '–') + '</b></div><div class="st"><small>Jitter</small><b>' + (r.jit != null ? Math.round(r.jit) : '–') + '</b></div>';
+  }
+
+  $('go').onclick = async function () {
+    var b = this; b.disabled = true; b.textContent = 'Testing…'; $('live').classList.remove('hide'); $('result').classList.add('hide');
+    try { performance.clearResourceTimings(); } catch (e) { }
+    var c = navigator.connection; if (c && c.type === 'cellular') { $('phase').textContent = 'You look to be on mobile data. Turn Wi-Fi on first.'; }
+    var r = { t: Date.now(), room: room };
+    $('phase').textContent = 'Measuring ping'; $('unit').textContent = 'ms ping'; target = 0;
+    var p = []; await ping();
+    for (var i = 0; i < 10; i++) { var t = await ping(); if (t != null) { p.push(t); target = t; } }
+    if (!p.length) { $('phase').textContent = 'No internet from this spot. The Wi-Fi may not reach here at all.'; r.down = 0; return done(r); }
+    r.ping = median(p); var js = 0; for (var k = 1; k < p.length; k++) js += Math.abs(p[k] - p[k - 1]); r.jit = p.length > 1 ? js / (p.length - 1) : 0; r.loss = (10 - p.length) * 10;
+    grid(r);
+    $('phase').textContent = 'Testing download'; $('unit').textContent = 'Mbps download'; shown = 0; target = 0;
+    var live = function (v) { target = v; };
+    var d1 = await download(2 * MB, live);
+    var d2 = d1 ? await download(Math.max(2 * MB, Math.min(12 * MB, Math.round(d1 * MB / 8 * 3))), live) : null;
+    r.down = d2 || d1 || 0; target = r.down; bars(r);
+    $('phase').textContent = 'Testing upload'; $('unit').textContent = 'Mbps upload'; shown = 0; target = 0;
+    var u1 = await upload(MB, r.ping, live);
+    r.up = u1 ? (await upload(Math.max(MB, Math.min(4 * MB, Math.round(u1 * MB / 8 * 2.5))), r.ping, live)) || u1 : null;
+    target = r.down; $('unit').textContent = 'Mbps download'; grid(r);
+    done(r);
+  };
+
+  function verdict(r) {
+    var fix = ['Move the router up high and out in the open: not in a cupboard, behind the TV or on the floor.',
+      'Keep it away from the microwave, fish tanks and thick walls (brick and tiled walls block Wi-Fi a lot).',
+      'If your router shows two Wi-Fi names (one ending in 5G), use 5G near the router and the other one far away.',
+      'For this room for good: add a mesh Wi-Fi point (one unit halfway between the router and here), or run a network cable / powerline adapter to the devices that matter.'];
+    if (!r.down) return { c: 'bad', t: 'No Wi-Fi internet here', w: 'Your phone couldn\'t reach the internet from this spot.', s: ['Check your phone is on your home Wi-Fi.', fix[0], fix[3]] };
+    var tvd = TV ? TV.d : 0, share = tvd ? r.down / tvd : null;
+    if (r.loss >= 20 || r.jit > 40) return { c: 'bad', t: 'The Wi-Fi is unstable here', w: 'Ping is jumping around' + (r.loss ? ' and ' + r.loss + '% of messages got lost' : '') + '. Video calls and games will stutter in this room.', s: fix };
+    if (share != null) {
+      if (share >= 0.7) return { c: 'ok', t: 'Great Wi-Fi in the ' + room.toLowerCase(), w: 'You get ' + Math.min(100, Math.round(share * 100)) + '% of your internet speed here. The Wi-Fi isn\'t holding anything back.', s: [] };
+      if (share >= 0.35) return { c: 'meh', t: 'OK Wi-Fi, but it\'s losing some speed', w: 'You get ' + Math.min(100, Math.round(share * 100)) + '% of your internet speed here. Fine for streaming' + (r.down >= 25 ? ' (even 4K)' : '') + ', but the Wi-Fi is the weak spot, not the internet.', s: fix.slice(0, 3) };
+      return { c: 'bad', t: 'The Wi-Fi is the problem in this room', w: 'Only ' + Math.min(100, Math.round(share * 100)) + '% of your internet speed makes it here (' + r1(r.down) + ' of ' + r1(tvd) + ' Mbps). Your internet is fine; the Wi-Fi can\'t carry it this far.', s: fix };
+    }
+    if (r.down >= 50) return { c: 'ok', t: 'Great Wi-Fi here', w: r1(r.down) + ' Mbps is plenty for 4K streaming and games.', s: [] };
+    if (r.down >= 20) return { c: 'meh', t: 'OK Wi-Fi here', w: 'Fine for HD streaming. Scan the code on the TV\'s Internet check to compare with your wired speed.', s: fix.slice(0, 3) };
+    return { c: 'bad', t: 'Slow Wi-Fi here', w: 'Only ' + r1(r.down) + ' Mbps. Scan the code on the TV\'s Internet check to see whether it\'s the Wi-Fi or the internet.', s: fix };
+  }
+  function done(r) {
+    var b = $('go'); b.disabled = false; b.textContent = 'Test again';
+    $('phase').textContent = '';
+    var v = verdict(r);
+    $('result').innerHTML = '<p class="verdict ' + v.c + '">' + esc(v.t) + '</p><p class="why">' + esc(v.w) + '</p>' + (v.s.length ? '<b>Fixes, easiest first</b><ol>' + v.s.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ol>' : '') +
+      (TV && TV.n && r.down && TV.d < TV.n * 0.5 ? '<p class="why" style="margin-top:12px">Also: the TV measured ' + r1(TV.d) + ' Mbps on your NBN ' + TV.n + ' plan, so the line itself is slow too. See the fixes on the TV.</p>' : '');
+    $('result').classList.remove('hide');
+    hist = hist.filter(function (h) { return h.room !== r.room; }); hist.push({ room: r.room, d: r.down, t: r.t }); try { localStorage.setItem('wifi.hist', JSON.stringify(hist)); } catch (e) { }
+    drawHist();
+  }
+  function drawHist() {
+    if (!hist.length) return;
+    var tvd = TV ? TV.d : 0;
+    $('hist').innerHTML = '<label>Your rooms</label>' + hist.slice().sort(function (a, b) { return b.d - a.d; }).map(function (h) {
+      var s = tvd ? h.d / tvd : h.d / 50, c = s >= 0.7 ? 'ok' : s >= 0.35 ? 'meh' : 'bad';
+      return '<div class="row"><span>' + esc(h.room) + '</span><span class="' + c + '">' + r1(h.d) + ' Mbps' + (tvd ? ' · ' + Math.min(100, Math.round(h.d / tvd * 100)) + '%' : '') + '</span></div>';
+    }).join('');
+    $('hist').classList.remove('hide');
+  }
+  drawHist();
+})();
+</script>
+</body>
+</html>
