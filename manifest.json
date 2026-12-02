@@ -1,10 +1,10 @@
 {
- "v": "2026.12.02-0241",
+ "v": "2026.12.02-0424",
  "code": 481557,
- "cubeSha": "2f6bade2f338523d8fa5bf754a55b75dc3cd0ef4a3c602a3d5917a855275fec9",
- "tvSha": "6dd8e0f03ae1eaa88c493b7b4250d19cc0e4d756261e5c7074410e78195167e3",
+ "cubeSha": "aed7d59d0e47b5a681ec08d541dbac44468229e0c003c61d3d357db4be3a1d4c",
+ "tvSha": "774c8a94eca4cef3aeb69e158a2e497b8e8dbe9d73ec8845b68bcd1bd2f28f9c",
  "apk": "apk/telly-2026.12.01-0957.apk",
  "apkSha": "e40e9bbbdbd7dbd5099d051e656e57feb6715595817eb96444eb32f6291803c5",
  "ps1Sha": "35838148b8b7b4dc93ae2fb0ff5331189611020feae097717143aea6438d07ed",
- "sig": "qMTtg3UpPhBTmKbcP3JFxdmAgbnN0o6LLn5rJt69IYmD1X3m1D0xZzjp/Sqo8Zm07jk/DPOylzCjbTa8JyyyoLDrCrB9wiWzBqUHwDRumI4fVPGlioc5gTnc8M4IYZuWsp5cFWhz2EkgmasKVsemz1Qxa5IQylk6JjUpQFGdxBkY+icXZmli5/sw9VgOOKA/lgjdDSp8PkY53Zammyg0lJ90oBiwiAWgMZ53wxBdM2YrrJN/zOUqLnOu9KMpwbsXWIVEGHalKTovmp9gfSDk0jh/U51l+WgQkFg1S59tqGNx+pD90/EL0Bq3mFtIw8jjbfL5q4JnVrPw+1zHLAXaBg=="
+ "sig": "SAdM7mJAk062LDTf8xfW7xvaFhf27XHIrL84ktbXs5XMXU38ioSY2AF+KuW7MF5iF35MCFZI3P+Vw8c/YR02pwIdnmknpw8m48JMFV5x/giO8OajC8WFQZlVvQhbjPu8WpTCK4oYl6qJlfOq79ttHzjoOY0ikxGSl3Bzhly4ga/niXrP7qZTSh5D+HRsERR5jzkfVBKPC5bPxgmt5QFcPRdIMb1qvoU8SgGNIodMQ1H1hAlRCmdngEyKm6w9icki+z8uuRoCivwDAR4lgHssFUrCzoSvsfFwGIkAZU6twiaTtL7biQ9uuSaeRW1+j+oLUE8iYigr6Clo4ttKBJprTA=="
 }

@@ -1,0 +1,596 @@
+/*
+ * Internet check: a speed test, a health check and a fixer, right on the TV.
+ *
+ * Settings (OK on the remote) > Internet check. It measures download, upload, ping, lag under load
+ * (bufferbloat), jitter, lost packets, website lookups (DNS) and the router, works out what's wrong in
+ * plain English, and walks you through the fix. Then "Test again" shows before and after.
+ *
+ * Low data, nothing tracked:
+ *  - a full test uses about 15 to 25 MB, and only runs when you open the screen (at most once every 30 min);
+ *  - the dropout watch sends one tiny request every 10 minutes (about 20 MB a month) and logs the times
+ *    the internet went down, so you have proof for your provider;
+ *  - twice-daily checks are OFF unless you switch them on (about 10 MB a day).
+ * Speed tests go to Cloudflare's public speed test (speed.cloudflare.com, the nearest server, usually Sydney
+ * or Brisbane). Results stay on this TV. Nothing is sent anywhere else.
+ */
+(function () {
+  'use strict';
+  var S = window.DASH_SETTINGS || {}, NS = S.net || {};
+  var DEMO = !!window.DASH_DEMO;
+  var CF = 'https://speed.cloudflare.com/';
+  var MB = 1000 * 1000, MIN = 60 * 1000, HOUR = 60 * MIN;
+  var PLANS = [0, 25, 50, 100, 250, 500, 1000];
+  var PLAN_UP = { 25: 5, 50: 20, 100: 20, 250: 25, 500: 50, 1000: 50 };
+
+  function $(id) { return document.getElementById(id); }
+  function now() { return window.performance && performance.now ? performance.now() : Date.now(); }
+  function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } }
+  function load(k, d) { try { var v = JSON.parse(store(k) || 'null'); return v == null ? d : v; } catch (e) { return d; } }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function rnd() { return Math.random().toString(36).slice(2, 10); }
+  function median(a) { if (!a.length) return null; var b = a.slice().sort(function (x, y) { return x - y; }); var m = b.length >> 1; return b.length % 2 ? b[m] : (b[m - 1] + b[m]) / 2; }
+  function avg(a) { if (!a.length) return null; var s = 0; for (var i = 0; i < a.length; i++) s += a[i]; return s / a.length; }
+  function jitterOf(a) { if (a.length < 2) return 0; var s = 0; for (var i = 1; i < a.length; i++) s += Math.abs(a[i] - a[i - 1]); return s / (a.length - 1); }
+  function r1(v) { return v == null ? null : (v >= 100 ? Math.round(v) : Math.round(v * 10) / 10); }
+  function fmtT(t) { var d = new Date(t), h = d.getHours(), m = d.getMinutes(); return (h % 12 || 12) + ':' + (m < 10 ? '0' : '') + m + (h < 12 ? 'am' : 'pm'); }
+  function dayT(t) {
+    var d = new Date(t), n = new Date(), y = new Date(n.getTime() - 24 * HOUR);
+    if (d.toDateString() === n.toDateString()) return 'today ' + fmtT(t);
+    if (d.toDateString() === y.toDateString()) return 'yesterday ' + fmtT(t);
+    return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()] + ' ' + fmtT(t);
+  }
+  function mins(ms) { var m = Math.round(ms / MIN); return m < 1 ? 'under a minute' : m === 1 ? '1 minute' : m < 90 ? m + ' minutes' : Math.round(m / 6) / 10 + ' hours'; }
+  function features() { try { return JSON.parse(store('dash.features') || '{}') || {}; } catch (e) { return {}; } }
+  function on(k, def) { var f = features(); if (f.hasOwnProperty(k)) return !!f[k]; var d = S.features || {}; return d.hasOwnProperty(k) ? !!d[k] : def; }
+
+  // ---------------------------------------------------------------- what device are we on, how is it connected
+  function deviceInfo() {
+    var out = { name: 'This TV', link: '', wifi: false, signal: null, gateway: '', ssid: '' };
+    try {
+      var nw = window.webapis && webapis.network;
+      if (nw) {
+        out.name = 'Samsung TV';
+        var t = nw.getActiveConnectionType();
+        if (t === 1) { out.wifi = true; out.link = 'Wi-Fi'; try { out.signal = nw.getWiFiSignalStrengthLevel(); } catch (e1) { } try { out.ssid = nw.getWiFiSsid(); } catch (e2) { } }
+        else if (t === 3) out.link = 'wired';
+        else if (t === 0) out.link = 'not connected';
+        try { out.gateway = nw.getGateway(); } catch (e3) { }
+      }
+    } catch (e) { }
+    if (window.TELLY_DEVICE || window.TellyNative) out.name = 'Fire TV Cube';
+    if (!out.link) {
+      var c = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+      if (c && c.type) { if (c.type === 'ethernet') out.link = 'wired'; else if (c.type === 'wifi') { out.link = 'Wi-Fi'; out.wifi = true; } }
+      if (!out.link && out.name === 'Fire TV Cube') out.link = 'wired';   // Joel's Cube is on Ethernet
+    }
+    if (!out.gateway) out.gateway = NS.router || '192.168.0.1';
+    if (DEMO) { out.name = 'Fire TV Cube'; out.link = 'wired'; }
+    return out;
+  }
+
+  // ---------------------------------------------------------------- tiny network helpers (plain XHR, ES5)
+  function xget(url, opt, cb) {
+    var x = new XMLHttpRequest(), done = false, t0 = now();
+    try { x.open(opt.method || 'GET', url, true); } catch (e) { setTimeout(function () { cb(e, x, 0); }, 0); return x; }
+    if (opt.type) try { x.responseType = opt.type; } catch (e) { }
+    x.timeout = opt.timeout || 8000;
+    function fin(err) { if (done) return; done = true; cb(err, x, now() - t0); }
+    x.onload = function () { fin(x.status >= 200 && x.status < 400 ? null : new Error('http ' + x.status)); };
+    x.onerror = function () { fin(new Error('error')); };
+    x.ontimeout = function () { fin(new Error('timeout')); };
+    x.onabort = function () { fin(new Error('abort')); };
+    if (opt.progress) x.onprogress = opt.progress;
+    if (opt.uprogress && x.upload) x.upload.onprogress = opt.uprogress;
+    try { x.send(opt.body || null); } catch (e) { fin(e); }
+    return x;
+  }
+  function timing(url) {
+    try { var e = performance.getEntriesByName(url); return e && e.length ? e[e.length - 1] : null; } catch (er) { return null; }
+  }
+  function clearTimings() { try { performance.clearResourceTimings(); } catch (e) { } }
+  // Cloudflare says how long its own end took (server-timing); take that off so ping is just the trip
+  function serverMs(x) {
+    var h = ''; try { h = x.getResponseHeader('server-timing') || ''; } catch (e) { }
+    var m, s = 0, re = /cfSpeed\w*;dur=([\d.]+)/g;
+    while ((m = re.exec(h))) s = Math.max(s, parseFloat(m[1]));
+    return s;
+  }
+  function tcpStats(x) {
+    var h = ''; try { h = x.getResponseHeader('server-timing') || ''; } catch (e) { }
+    var g = function (k) { var m = new RegExp('[?&]' + k + '=(\\d+)').exec(h); return m ? +m[1] : null; };
+    return { sent: g('sent'), retrans: g('retrans'), lost: g('lost') };
+  }
+
+  var used = 0, liveCb = null;
+  function ping(timeout, cb) {
+    var url = CF + '__down?bytes=0&r=' + rnd();
+    xget(url, { timeout: timeout || 3000 }, function (err, x, wall) {
+      used += 900;
+      if (err) return cb(null);
+      var e = timing(url), t = wall;
+      if (e && e.responseStart > 0 && e.requestStart > 0) t = e.responseStart - e.requestStart;
+      t = Math.max(1, t - Math.min(serverMs(x), t * 0.6));
+      cb(t, x);
+    });
+  }
+  function download(bytes, cb) {
+    var url = CF + '__down?bytes=' + bytes + '&r=' + rnd(), first = 0, fb = 0;
+    xget(url, {
+      type: 'arraybuffer', timeout: 25000,
+      progress: function (ev) {
+        var t = now(); if (!first) { first = t; fb = ev.loaded; return; }
+        if (t - first > 200 && liveCb) liveCb((ev.loaded - fb) * 8 / ((t - first) / 1000) / MB);
+      }
+    }, function (err, x, wall) {
+      used += bytes;
+      if (err) return cb(null);
+      var e = timing(url), dt = 0, b = (x.response && x.response.byteLength) || bytes;
+      if (e && e.responseStart > 0 && e.responseEnd > e.responseStart) dt = e.responseEnd - e.responseStart;
+      else if (first) { dt = now() - first; b = b - fb; }
+      else dt = wall;
+      cb(b * 8 / (Math.max(dt, 1) / 1000) / MB, x);
+    });
+  }
+  function upload(bytes, rtt, cb) {
+    var url = CF + '__up?r=' + rnd(), body = new Uint8Array(bytes), t0 = now();
+    xget(url, { method: 'POST', body: body, timeout: 25000, uprogress: function (ev) {
+      var dt = (now() - t0) / 1000; if (dt > 0.25 && liveCb) liveCb(ev.loaded * 8 / dt / MB);
+    } }, function (err, x, wall) {
+      used += bytes;
+      if (err) return cb(null);
+      var e = timing(url), dt = wall - (rtt || 0);
+      if (e && e.responseStart > 0 && e.requestStart > 0) dt = (e.responseStart - e.requestStart) - (rtt || 0);
+      dt -= Math.min(serverMs(x), dt * 0.3);
+      cb(bytes * 8 / (Math.max(dt, 1) / 1000) / MB);
+    });
+  }
+  // How long your router (or provider) takes to look up a website's address. A made-up name can't be
+  // remembered from last time, so this times a real lookup. Nothing is downloaded.
+  function dnsProbe(cb) {
+    var t0 = now();
+    xget('https://ck-' + rnd() + rnd() + '.example.com/', { timeout: 4000, method: 'HEAD' }, function (err, x, wall) {
+      cb(wall >= 3900 ? 4000 : wall < 2 ? null : wall);
+    });
+  }
+  function routerProbe(gw, cb) {
+    var t0 = now();
+    xget('http://' + gw + '/?ck=' + rnd(), { timeout: 2500, method: 'HEAD' }, function (err, x, wall) { cb(wall >= 2450 ? null : wall); });
+  }
+
+  // ---------------------------------------------------------------- the test itself
+  var R = null, phase = '', running = false, hist = load('net.hist', []), outs = load('net.out', []), prevR = load('net.last', null);
+  function plan() { var p = parseInt(store('net.plan') || NS.plan || 0, 10); return PLANS.indexOf(p) >= 0 ? p : 0; }
+
+  function runTest(quick, done) {
+    if (running) return;
+    running = true; used = 0; clearTimings();
+    var dev = deviceInfo();
+    var r = { t: Date.now(), dev: dev.name, link: dev.link, wifi: dev.wifi, signal: dev.signal, idle: [], loaded: [], lost: 0, sent: 0 };
+    if (!quick) { if (R && !R.offline && R.down) prevR = R; R = r; }
+    function step(p) { phase = p; if (!quick) render(); }
+    function finish() {
+      running = false; liveCb = null; phase = '';
+      r.ping = median(r.idle); r.jitter = jitterOf(r.idle); r.loadedPing = median(r.loaded);
+      r.bloat = r.loadedPing != null && r.ping != null ? Math.max(0, r.loadedPing - r.ping) : null;
+      r.loss = r.sent ? r.lost / r.sent * 100 : 0;
+      r.used = Math.round(used / MB);
+      r.offline = r.ping == null;
+      hist.push({ t: r.t, d: r1(r.down), u: r1(r.up), p: r1(r.ping), b: r1(r.bloat), q: quick ? 1 : 0, dev: r.dev });
+      while (hist.length > 60) hist.shift();
+      store('net.hist', JSON.stringify(hist));
+      if (!quick) { store('net.last', JSON.stringify(r)); selIssue = 0; render(); }
+      chip();
+      if (done) done(r);
+    }
+    if (DEMO) return demoRun(r, quick, step, finish);
+    // 1. the router
+    step('router');
+    routerProbe(dev.gateway, function (rt) {
+      r.router = rt; r.gateway = dev.gateway;
+      // 2. idle ping x12 (first one also opens the connection, so it's thrown away)
+      step('ping');
+      var n = quick ? 6 : 12, i = 0;
+      ping(4000, function () {
+        (function nextPing() {
+          if (i >= n) return afterPing();
+          i++; r.sent++;
+          ping(2000, function (t) { if (t == null) r.lost++; else r.idle.push(t); if (!quick) { R.ping = median(r.idle); render(); } setTimeout(nextPing, 120); });
+        })();
+      });
+    });
+    function afterPing() {
+      if (!r.idle.length) { r.offline = true; return finish(); }
+      // 3. website lookups
+      if (quick) return dl();
+      step('dns');
+      var d = [];
+      (function nx() { if (d.length >= 3) { var v = []; for (var k = 0; k < d.length; k++) if (d[k] != null) v.push(d[k]); r.dns = median(v); return dl(); } dnsProbe(function (t) { d.push(t); nx(); }); })();
+    }
+    // 4. download: a small warm-up, then sized to take about 3 seconds (capped so it never eats much data)
+    function dl() {
+      step('down');
+      var active = true;
+      (function loadedPing() {
+        if (!active) return;
+        r.sent++;
+        ping(3000, function (t) { if (!active) { r.sent--; return; } if (t == null) r.lost++; else r.loaded.push(t); setTimeout(loadedPing, 220); });
+      })();
+      liveCb = function (v) { if (v != null) { r.live = v; if (!quick) render(true); } };
+      download(2 * MB, function (v1) {
+        if (v1 == null) { active = false; r.down = null; return ul(); }
+        r.down = v1;
+        var size = Math.max(2 * MB, Math.min((quick ? 4 : 16) * MB, Math.round(v1 * MB / 8 * 3)));
+        download(size, function (v2, x) {
+          active = false;
+          r.down = v2 != null ? v2 : v1;
+          if (x) { var s = tcpStats(x); if (s.sent > 400) r.retrans = (s.retrans || 0) / s.sent * 100; }
+          ul();
+        });
+      })();
+    }
+    // 5. upload: same idea, smaller
+    function ul() {
+      step('up'); r.live = 0;
+      var rtt = r.ping || 0;
+      upload(MB, rtt, function (u1) {
+        if (u1 == null) { r.up = null; return finish(); }
+        var size = Math.max(MB, Math.min((quick ? 1 : 6) * MB, Math.round(u1 * MB / 8 * 2.5)));
+        upload(size, rtt, function (u2) { r.up = u2 != null ? u2 : u1; finish(); });
+      });
+    }
+  }
+  function demoRun(r, quick, step, finish) {
+    var seq = [['router', 600], ['ping', 1800], ['dns', 900], ['down', 4200], ['up', 3000]], k = 0;
+    r.router = 2.1; r.gateway = '192.168.0.1';
+    (function nx() {
+      if (k >= seq.length) {
+        r.idle = [14, 13, 15, 14, 16, 13, 14, 15, 13, 14]; r.loaded = [92, 110, 134, 121, 98, 140, 117];
+        r.dns = 96; r.down = 87.4; r.up = 18.6; used = 21 * MB; return finish();
+      }
+      var p = seq[k++]; step(p[0]);
+      var t0 = Date.now(), iv = setInterval(function () {
+        var f = Math.min(1, (Date.now() - t0) / p[1]);
+        if (p[0] === 'ping') { R.ping = 14 + Math.random() * 2; render(); }
+        if (p[0] === 'down') { r.live = 87.4 * Math.min(1, f * 1.6) * (0.92 + Math.random() * 0.1); render(true); }
+        if (p[0] === 'up') { r.live = 18.6 * Math.min(1, f * 1.6) * (0.92 + Math.random() * 0.1); r.down = 87.4; render(true); }
+        if (f >= 1) { clearInterval(iv); nx(); }
+      }, 120);
+    })();
+  }
+
+  // ---------------------------------------------------------------- dropout watch (one tiny request every 10 minutes)
+  var watch = { down: false, since: 0, fails: 0, timer: null };
+  function watchTick() {
+    clearTimeout(watch.timer);
+    if (!on('netWatch', true) || DEMO) { watch.timer = setTimeout(watchTick, 10 * MIN); return; }
+    if (running) { watch.timer = setTimeout(watchTick, MIN); return; }
+    ping(6000, function (t) {
+      var n = Date.now();
+      if (t == null) {
+        watch.fails++;
+        if (watch.fails === 1) watch.firstFail = n;
+        if (watch.fails >= 2 && !watch.down) { watch.down = true; watch.since = watch.firstFail; }
+      } else {
+        if (watch.down) {
+          outs.push({ s: watch.since, e: n });
+          while (outs.length > 80) outs.shift();
+          store('net.out', JSON.stringify(outs));
+        }
+        watch.down = false; watch.fails = 0;
+      }
+      chip();
+      watch.timer = setTimeout(watchTick, watch.fails ? 30 * 1000 : 10 * MIN);
+    });
+  }
+  function recentOuts(ms) { var c = Date.now() - ms, o = []; for (var i = 0; i < outs.length; i++) if (outs[i].e > c) o.push(outs[i]); return o; }
+
+  // twice a day (if switched on): a quick check at about 7:45pm (busy time) and 3:15am (quiet time),
+  // so evenings can be compared with the middle of the night
+  function lastResult() { for (var i = hist.length - 1; i >= 0; i--) if (hist[i].d) return hist[i]; return null; }
+  function autoTick() {
+    chip();
+    var lr = lastResult(), hr = new Date().getHours();
+    // the dashboard speed line: one small check a day (about 5 MB), in the daytime, when nobody's playing
+    if (on('netTile', true) && !DEMO && !running && !open && hr >= 7 && hr < 22 && (!lr || Date.now() - lr.t > 20 * HOUR) &&
+        !(window.ARCADE && ARCADE.isOpen && ARCADE.isOpen()) && !watch.down && Date.now() - (+store('net.tileTry') || 0) > 2 * HOUR) {
+      store('net.tileTry', String(Date.now()));
+      runTest(true, function () { chip(); });
+      return;
+    }
+    var n = new Date(), h = n.getHours(), m = n.getMinutes(), key = n.toDateString() + (h < 12 ? 'am' : 'pm');
+    if (!on('netAuto', false) || DEMO || running || open) return;
+    if (!((h === 19 && m >= 45) || (h === 3 && m >= 15 && m < 50))) return;
+    if (store('net.auto') === key) return;
+    if (window.ARCADE && ARCADE.isOpen && ARCADE.isOpen()) return;
+    store('net.auto', key);
+    runTest(true);
+  }
+
+  // ---------------------------------------------------------------- working out what's wrong, and how to fix it
+  function grade(b) { return b == null ? '–' : b < 30 ? 'A' : b < 60 ? 'B' : b < 100 ? 'C' : b < 200 ? 'D' : 'F'; }
+  function diagnose(r) {
+    var I = [], p = plan(), pu = PLAN_UP[p] || 0, wifi = r.wifi;
+    var RESTART = 'Turn the modem/router off at the wall, count to 30, turn it back on and give it 3 minutes.';
+    var o24 = recentOuts(24 * HOUR), o7 = recentOuts(7 * 24 * HOUR);
+    if (r.offline) {
+      if (r.router != null) I.push({ sev: 2, title: 'The internet is down, but your home network is fine', why: 'The TV can reach your router, but nothing gets past it. That points to the NBN connection or your provider, not your house.', steps: ['Look at the NBN box on the wall: a red or off light means the line itself is down.', RESTART, 'On your phone (on mobile data, Wi-Fi off) check your provider\'s outage page.', 'Still down after 15 minutes? Call your provider and say "the NBN box shows no connection".'] });
+      else I.push({ sev: 2, title: 'The TV can\'t reach your router', why: 'Nothing answers on your home network from here.', steps: [wifi ? 'Check the TV is still on your Wi-Fi (Settings > General > Network).' : 'Check the network cable is clicked in at both ends (TV box and router).', RESTART, 'Then come back and press Test again.'] });
+      return I;
+    }
+    var d = r.down || 0, u = r.up || 0;
+    // wifi signal (Samsung tells us; 5 = full bars)
+    if (wifi && r.signal != null && r.signal <= 2) I.push({ sev: r.signal <= 1 ? 2 : 1, title: 'The TV\'s Wi-Fi signal is weak (' + r.signal + ' of 5 bars)', why: 'A weak signal is the most common reason for buffering on a TV, even with fast internet.', steps: ['Best fix: plug the TV into the router with a network cable, or use a "powerline" adapter pair (about $80) that sends internet through the power points.', 'Or move the router up high and into the open (not in a cupboard, not on the floor, away from the microwave).', 'If your router has two names (one ending in 5G), join the 5G one when you\'re close, the other one when you\'re far.', 'Big house? A mesh Wi-Fi point near the TV fixes this for good.'] });
+    // speed against the plan
+    if (p && d < p * 0.5) I.push({ sev: 2, title: 'Download is ' + Math.round(d) + ' Mbps, under half your NBN ' + p + ' plan', why: wifi ? 'This TV is on Wi-Fi, so the Wi-Fi may be the bottleneck rather than the internet.' : 'This box is plugged in with a cable, so this is the real speed of your internet line right now.', steps: ['Pause big downloads in the house (game updates on the PlayStation, cloud photo backups, someone streaming 4K) and test again.', RESTART, 'Test again at a quiet time (early morning). Fast then but slow at night means your provider is congested in the evenings.', 'If it\'s slow at quiet times too, call your provider: say you pay for NBN ' + p + ' but a wired test shows ' + Math.round(d) + ' Mbps, and ask for a line test.'] });
+    else if (p && d < p * 0.8) I.push({ sev: 1, title: 'Download is a bit under your plan (' + Math.round(d) + ' of ' + p + ' Mbps)', why: 'Most NBN ' + p + ' connections get 85 to 95% of the plan. A little under is normal at busy times.', steps: ['Nothing urgent. If it stays low, try a modem restart: ' + RESTART, 'Check the PlayStation or a computer isn\'t downloading an update in the background.'] });
+    else if (!p && d < 25) I.push({ sev: d < 10 ? 2 : 1, title: 'Download is only ' + Math.round(d) + ' Mbps', why: '4K streaming needs about 25 Mbps. Below that, Netflix and YouTube drop to a blurrier picture.', steps: ['Pause big downloads in the house and test again.', RESTART, 'Set your plan on this screen (Left and Right on "Your plan") so the TV can tell you if you\'re getting what you pay for.'] });
+    if (pu && u < pu * 0.5) I.push({ sev: 1, title: 'Upload is ' + Math.round(u) + ' Mbps, under half your plan', why: 'Upload matters for video calls, sending photos and cloud backups.', steps: ['A camera or phone backing up to the cloud can fill the upload. Pause backups and test again.', RESTART] });
+    // lag under load (bufferbloat)
+    var g = grade(r.bloat);
+    if (g === 'C' || g === 'D' || g === 'F') I.push({ sev: g === 'C' ? 1 : 2, title: 'Lag spikes when the internet is busy (grade ' + g + ')', why: 'Your ping goes from ' + Math.round(r.ping) + ' ms to ' + Math.round(r.loadedPing) + ' ms while something downloads. That\'s "bufferbloat": games lag, video calls freeze, pages hang, whenever someone else is streaming or downloading.', steps: ['In your router\'s settings, look for "QoS", "Smart Queue" or "SQM" and switch it on.', 'If it asks for speeds, enter about 90% of what this test measured: ' + Math.round(d * 0.9) + ' down and ' + Math.round(u * 0.9) + ' up.', 'If your router has no QoS, this is the best reason to upgrade the router: look for one that lists "SQM" or "Smart Queue Management".', 'Meanwhile: keep the PlayStation and this TV on cables, and schedule big game downloads overnight.'] });
+    // lost packets
+    if (r.loss >= 2 || (r.retrans != null && r.retrans > 3)) I.push({ sev: 2, title: 'Some data is getting lost on the way', why: (r.loss >= 2 ? Math.round(r.loss) + '% of the test pings never came back. ' : '') + 'Lost data causes stutters and freezes even when the speed looks fine.', steps: [wifi ? 'On Wi-Fi this is often interference: move the router away from other electronics and the microwave.' : 'Check the cable from the NBN box to the router is clicked in firmly (try a new one if it\'s old).', RESTART, 'If it keeps happening, ask your provider to run a line test: tell them about the lost data.'] });
+    if (r.jitter > 20 && r.loss < 2) I.push({ sev: 1, title: 'The connection is jumpy (jitter ' + Math.round(r.jitter) + ' ms)', why: 'Ping is swinging up and down. Fine for Netflix, but it makes online games and calls feel choppy.', steps: [wifi ? 'Usually Wi-Fi interference. A cable, or moving the router, fixes it.' : 'Check nobody is downloading something big right now, then test again.', RESTART] });
+    // slow lookups
+    if (r.dns != null && r.dns > 150) I.push({ sev: r.dns > 400 ? 2 : 1, title: 'Websites are slow to start loading (lookups take ' + (r.dns >= 4000 ? 'over 4 seconds' : Math.round(r.dns) + ' ms') + ')', why: 'Before anything loads, your router asks your provider "where is this website?". Yours is answering slowly, so every new page and app waits.', steps: ['Log in to your router (usually 192.168.0.1 in a web browser; the password is often on a sticker on the router).', 'Find "DNS" (often under Internet, WAN or Advanced settings).', 'Change it from automatic to: 1.1.1.1 and 1.0.0.1 (Cloudflare\'s free, private and fast lookups). Save.', 'Come back and press Test again: lookups should drop under 50 ms.'] });
+    if (r.ping != null && r.ping > 60) I.push({ sev: 1, title: 'Ping is high (' + Math.round(r.ping) + ' ms)', why: 'Ping is how long a message takes to reach the internet and back. Streaming doesn\'t care, but online games feel laggy above about 50 ms.', steps: ['Plug the gaming console in with a cable.', RESTART, 'If ping is always high, ask your provider whether your connection is routed through Sydney or Brisbane.'] });
+    // dropouts the watch caught
+    if (o24.length >= 2 || o7.length >= 4) {
+      var list = [], src = o24.length >= 2 ? o24 : o7, longest = 0;
+      for (var i = Math.max(0, src.length - 6); i < src.length; i++) { list.push(dayT(src[i].s) + ' for ' + mins(src[i].e - src[i].s)); longest = Math.max(longest, src[i].e - src[i].s); }
+      I.push({ sev: 2, title: 'Your internet dropped out ' + src.length + ' times ' + (src === o24 ? 'in the last day' : 'this week'), why: 'The TV keeps an eye on the connection. Dropouts: ' + list.join('; ') + '.', steps: ['Check the NBN box and router cables are firmly in, and the NBN box isn\'t hot or in a closed cupboard.', RESTART, 'If it keeps dropping, call your provider and read them these times. Ask for a line test and a technician if needed. You are entitled to a working service.'] });
+    }
+    // evenings vs nights (only with the twice-daily checks or enough tests at different times)
+    var ev = [], nt = [];
+    for (var j = 0; j < hist.length; j++) { var hh = new Date(hist[j].t).getHours(); if (hist[j].d && hist[j].dev === r.dev) { if (hh >= 18 && hh < 23) ev.push(hist[j].d); else if (hh >= 1 && hh < 7) nt.push(hist[j].d); } }
+    if (ev.length >= 3 && nt.length >= 3 && avg(ev) < avg(nt) * 0.6) I.push({ sev: 1, title: 'Evenings are much slower (' + Math.round(avg(ev)) + ' vs ' + Math.round(avg(nt)) + ' Mbps overnight)', why: 'The line itself is fine at quiet times, so your provider doesn\'t have enough capacity for everyone at night.', steps: ['Nothing in your house will fix this.', 'Tell your provider: "evening speeds average ' + Math.round(avg(ev)) + ' Mbps, overnight ' + Math.round(avg(nt)) + '". Ask for a fix or a discount, or switch providers (the ACCC publishes which providers hold up best in the evening).'] });
+    I.sort(function (a, b) { return b.sev - a.sev; });
+    return I;
+  }
+  function goodFor(r) {
+    if (r.offline || !r.down) return [];
+    var g = grade(r.bloat), s = Math.floor(r.down / 25);
+    return [
+      ['4K streams at once', s >= 1 ? String(Math.min(s, 20)) : 'none', s >= 2 ? 'ok' : s >= 1 ? 'meh' : 'bad'],
+      ['Online games', (r.ping < 35 && 'AB'.indexOf(g) >= 0) ? 'Great' : (r.ping < 60 && g !== 'F') ? 'OK' : 'Laggy', (r.ping < 35 && 'AB'.indexOf(g) >= 0) ? 'ok' : (r.ping < 60 && g !== 'F') ? 'meh' : 'bad'],
+      ['Video calls', (r.up >= 3 && 'ABC'.indexOf(g) >= 0) ? 'Great' : r.up >= 1.5 ? 'OK' : 'Choppy', (r.up >= 3 && 'ABC'.indexOf(g) >= 0) ? 'ok' : r.up >= 1.5 ? 'meh' : 'bad']
+    ];
+  }
+
+  // ---------------------------------------------------------------- the screen
+  var open = false, focus = 0, selIssue = 0, el = null, shown = 0, rafOn = false, BTN = [];
+  function buttons() {
+    var p = plan();
+    BTN = [['test', running ? 'Testing…' : 'Test again'], ['plan', 'Your plan: ' + (p ? 'NBN ' + p : 'not set')], ['close', 'Close']];
+    return BTN;
+  }
+  var PH = { router: 'Checking your router', ping: 'Measuring ping', dns: 'Timing website lookups', down: 'Testing download', up: 'Testing upload' };
+  function gaugeFrac(v) { return Math.max(0, Math.min(1, Math.log(1 + Math.max(0, v)) / Math.log(1001))); }
+  function arcPath(f) {
+    var a0 = Math.PI * 0.75, a1 = a0 + Math.PI * 1.5 * f, cx = 260, cy = 260, rr = 220;
+    var x0 = cx + rr * Math.cos(a0), y0 = cy + rr * Math.sin(a0), x1 = cx + rr * Math.cos(a1), y1 = cy + rr * Math.sin(a1);
+    return 'M' + x0.toFixed(1) + ' ' + y0.toFixed(1) + ' A' + rr + ' ' + rr + ' 0 ' + (f > 2 / 3 ? 1 : 0) + ' 1 ' + x1.toFixed(1) + ' ' + y1.toFixed(1);
+  }
+  function ticks() {
+    var out = '', L = [0, 10, 25, 50, 100, 250, 500, 1000];
+    for (var i = 0; i < L.length; i++) {
+      var f = gaugeFrac(L[i]), a = Math.PI * 0.75 + Math.PI * 1.5 * f, x = 260 + 178 * Math.cos(a), y = 260 + 178 * Math.sin(a) + 7;
+      out += '<text class="nc-tk" x="' + x.toFixed(0) + '" y="' + y.toFixed(0) + '" text-anchor="middle">' + L[i] + '</text>';
+    }
+    return out;
+  }
+  function stat(label, val, unit, cls, sub) {
+    return '<div class="nc-st ' + (cls || '') + '"><div class="nc-sl">' + label + '</div><div class="nc-sv">' + (val == null ? '–' : val) + (unit && val != null ? '<small>' + unit + '</small>' : '') + '</div>' + (sub ? '<div class="nc-ss">' + sub + '</div>' : '') + '</div>';
+  }
+  function tone(v, good, bad, lowGood) { if (v == null) return ''; return lowGood ? (v <= good ? 'ok' : v >= bad ? 'bad' : 'meh') : (v >= good ? 'ok' : v <= bad ? 'bad' : 'meh'); }
+  function sparkline() {
+    var pts = [], i;
+    for (i = 0; i < hist.length; i++) if (hist[i].d) pts.push(hist[i]);
+    pts = pts.slice(-24);
+    if (pts.length < 2) return '<div class="nc-hist-empty">Your test history builds up here.</div>';
+    var mx = 0; for (i = 0; i < pts.length; i++) mx = Math.max(mx, pts[i].d); mx = Math.max(mx, plan() || 0) * 1.1;
+    var w = 420, h = 80, bw = w / pts.length, s = '<svg class="nc-spark" width="' + w + '" height="' + (h + 4) + '">';
+    if (plan()) { var py = h - plan() / mx * h; s += '<line x1="0" x2="' + w + '" y1="' + py.toFixed(1) + '" y2="' + py.toFixed(1) + '" class="nc-planl"/>'; }
+    for (i = 0; i < pts.length; i++) { var bh = Math.max(3, pts[i].d / mx * h); s += '<rect x="' + (i * bw + 3).toFixed(1) + '" y="' + (h - bh).toFixed(1) + '" width="' + Math.max(2, bw - 6).toFixed(1) + '" height="' + bh.toFixed(1) + '" rx="3" class="' + (pts[i].q ? 'q' : '') + '"/>'; }
+    return s + '</svg>';
+  }
+  function qr(text) {
+    if (!window.qrcode) return '';
+    try {
+      var q = window.qrcode(0, 'M'); q.addData(text); q.make();
+      var n = q.getModuleCount(), cell = Math.floor(170 / n), sz = cell * n, s = '<svg width="' + (sz + 24) + '" height="' + (sz + 24) + '" class="nc-qr"><rect width="100%" height="100%" rx="14" fill="#fff"/>';
+      for (var y = 0; y < n; y++) for (var x = 0; x < n; x++) if (q.isDark(y, x)) s += '<rect x="' + (12 + x * cell) + '" y="' + (12 + y * cell) + '" width="' + cell + '" height="' + cell + '" fill="#0b1117"/>';
+      return s + '</svg>';
+    } catch (e) { return ''; }
+  }
+  function phoneLink(r) {
+    var base = (S.games && S.games.phoneUrl) || '';
+    if (!base || !r || r.offline) return '';
+    if (base.charAt(base.length - 1) !== '/') base += '/';
+    return base + 'wifi.html#d=' + r1(r.down) + '&u=' + r1(r.up) + '&p=' + r1(r.ping) + '&n=' + plan() + '&l=' + (r.wifi ? 'w' : 'c');
+  }
+
+  function render(fast) {
+    if (!open || !el) return;
+    var r = R, dev = deviceInfo();
+    if (fast && running) { paintGauge(); return; }
+    buttons();
+    var isRun = running && r === R;
+    var I = r && !running ? diagnose(r) : []; var hint = '';
+    if (selIssue >= I.length) selIssue = Math.max(0, I.length - 1);
+    var verdict, vcls;
+    if (!r) { verdict = 'Let\'s see how your internet is doing'; vcls = ''; }
+    else if (isRun) { verdict = PH[phase] || 'Testing…'; vcls = 'run'; }
+    else if (r.offline) { verdict = 'No internet right now'; vcls = 'bad'; }
+    else if (!I.length) { verdict = 'Your internet is in great shape'; vcls = 'ok'; }
+    else if (I[0].sev >= 2) { verdict = I.length === 1 ? 'Found a problem, and how to fix it' : 'Found ' + I.length + ' things to fix'; vcls = 'bad'; }
+    else { verdict = 'Mostly fine, ' + (I.length === 1 ? 'one thing' : I.length + ' things') + ' worth a look'; vcls = 'meh'; }
+
+    var linkTxt = dev.name + (dev.link ? ' · ' + dev.link : '') + (dev.wifi && dev.signal != null ? ' · signal ' + dev.signal + '/5' : '');
+    var h = '<div class="nc-head"><div class="nc-title">Internet check</div><div class="nc-sub">' + esc(linkTxt) + '</div></div>';
+    // left: gauge + stats
+    h += '<div class="nc-left"><div class="nc-gauge"><svg width="520" height="470" viewBox="0 0 520 470">' +
+      '<defs><linearGradient id="ncg" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#16d6c5"/><stop offset="0.6" stop-color="#35f0de"/><stop offset="1" stop-color="#ffd166"/></linearGradient></defs>' +
+      '<path d="' + arcPath(1) + '" class="nc-track"/><path id="nc-arc" d="' + arcPath(0.0001) + '" class="nc-arc"/>' + ticks() + '</svg>' +
+      '<div class="nc-big"><div id="nc-num" class="nc-num">–</div><div id="nc-unit" class="nc-unit">Mbps download</div></div></div>';
+    var p = r || {};
+    h += '<div class="nc-stats">' +
+      stat('Download', r && !isRun || (isRun && phase === 'up') ? r1(p.down) : null, 'Mbps', tone(p.down, 50, 15)) +
+      stat('Upload', !isRun ? r1(p.up) : null, 'Mbps', tone(p.up, 15, 4)) +
+      stat('Ping', p.ping != null ? Math.round(p.ping) : null, 'ms', tone(p.ping, 30, 60, true)) +
+      stat('Under load', !isRun && p.bloat != null ? grade(p.bloat) : null, '', tone(p.bloat, 30, 100, true), !isRun && p.loadedPing != null ? Math.round(p.loadedPing) + ' ms busy' : '') +
+      stat('Jitter', !isRun && p.ping != null ? Math.round(p.jitter) : null, 'ms', tone(p.jitter, 8, 20, true)) +
+      stat('Lookups', !isRun && p.dns != null ? (p.dns >= 4000 ? '4s+' : Math.round(p.dns)) : null, p.dns >= 4000 ? '' : 'ms', tone(p.dns, 60, 150, true), 'DNS') +
+      '</div></div>';
+    // right: verdict, good-for, issues
+    h += '<div class="nc-right"><div class="nc-verdict ' + vcls + '">' + esc(verdict) + '</div>';
+    if (r && !isRun && !r.offline) {
+      var gf = goodFor(r); h += '<div class="nc-good">';
+      for (var i = 0; i < gf.length; i++) h += '<div class="nc-gf ' + gf[i][2] + '"><b>' + esc(gf[i][1]) + '</b><span>' + esc(gf[i][0]) + '</span></div>';
+      h += '</div>';
+      if (prevR && prevR.down && prevR.t < r.t && r.t - prevR.t < 6 * HOUR) {
+        var dd = r.down - prevR.down, db = (r.bloat || 0) - (prevR.bloat || 0);
+        h += '<div class="nc-delta">Since the last test (' + fmtT(prevR.t) + '): download ' + (dd >= 0 ? '+' : '') + Math.round(dd) + ' Mbps' + (prevR.bloat != null && r.bloat != null ? ', lag under load ' + (db <= 0 ? '' : '+') + Math.round(db) + ' ms' : '') + '</div>';
+      }
+    }
+    if (isRun) h += '<div class="nc-phases">' + ['router', 'ping', 'dns', 'down', 'up'].map(function (k) {
+      var order = ['router', 'ping', 'dns', 'down', 'up'], st = order.indexOf(k) < order.indexOf(phase) ? 'done' : k === phase ? 'now' : '';
+      return '<div class="nc-ph ' + st + '"><i></i>' + PH[k] + '</div>';
+    }).join('') + '</div>';
+    if (I.length) {
+      h += '<div class="nc-issues">';
+      for (var j = 0; j < I.length; j++) {
+        var it = I[j], sel = j === selIssue;
+        h += '<div class="nc-is sev' + it.sev + (sel ? ' sel' : '') + '"><div class="nc-it"><i></i>' + esc(it.title) + '</div>';
+        if (sel) {
+          h += '<div class="nc-why">' + esc(it.why) + '</div><ol class="nc-steps">';
+          for (var k = 0; k < it.steps.length; k++) h += '<li>' + esc(it.steps[k]) + '</li>';
+          h += '</ol>';
+        }
+        h += '</div>';
+      }
+      h += '</div>';
+      if (I.length > 1) hint = '<div class="nc-hint">Up and Down for each fix · tried one? press Test again</div>';
+    } else if (r && !isRun && !r.offline) {
+      h += '<div class="nc-allgood">Nothing to fix. The TV keeps watching for dropouts in the background' + (on('netWatch', true) ? '' : ' (switched off in Settings)') + ', and will tell you here if anything changes.</div>';
+    }
+    h += '</div>' + hint;
+    // bottom: history, dropouts, data used, phone wifi check
+    var o24 = recentOuts(24 * HOUR), o7 = recentOuts(7 * 24 * HOUR);
+    var watchTxt = !on('netWatch', true) ? 'Dropout watch is off' : watch.down ? 'Internet is down right now (since ' + fmtT(watch.since) + ')' : o24.length ? 'Dropped out ' + o24.length + ' time' + (o24.length > 1 ? 's' : '') + ' in the last day' : o7.length ? 'No dropouts today · ' + o7.length + ' this week' : 'No dropouts this week';
+    h += '<div class="nc-foot"><div class="nc-hist"><div class="nc-fl">Your tests</div>' + sparkline() + '</div>' +
+      '<div class="nc-meta"><div class="nc-fl">Watching</div><div class="nc-mv">' + esc(watchTxt) + '</div>' +
+      '<div class="nc-fl" style="margin-top:14px">Data</div><div class="nc-mv">' + (r && !isRun ? 'This test used about ' + Math.max(1, r.used || 0) + ' MB' : 'A test uses about 15 to 25 MB') + '</div></div>';
+    var link = !isRun && phoneLink(r);
+    if (link) h += '<div class="nc-phone">' + qr(link) + '<div class="nc-pt"><b>Test the Wi-Fi in any room</b>Scan with your phone, stand in the room, tap Test. It compares the room with this wired result and tells you if the Wi-Fi is the problem.</div></div>';
+    h += '</div>';
+    // buttons
+    h += '<div class="nc-btns">';
+    for (var b = 0; b < BTN.length; b++) h += '<div class="nc-b' + (b === focus ? ' sel' : '') + (BTN[b][0] === 'plan' ? ' pick' : '') + '" data-b="' + b + '">' + (BTN[b][0] === 'plan' ? '‹ ' : '') + esc(BTN[b][1]) + (BTN[b][0] === 'plan' ? ' ›' : '') + '</div>';
+    h += '</div>';
+    el.innerHTML = h;
+    paintGauge(true);
+  }
+  function gaugeTarget() {
+    var r = R; if (!r) return { v: 0, u: 'Mbps download' };
+    if (running) { if (phase === 'down') return { v: r.live || 0, u: 'Mbps download' }; if (phase === 'up') return { v: r.live || 0, u: 'Mbps upload' }; return { v: 0, u: PH[phase] ? 'getting ready' : '' }; }
+    if (r.offline) return { v: 0, u: 'no connection' };
+    return { v: r.down || 0, u: 'Mbps download' };
+  }
+  function paintGauge(force) {
+    var tg = gaugeTarget(), arc = $('nc-arc'), num = $('nc-num'), unit = $('nc-unit');
+    if (!arc) return;
+    if (unit && unit.textContent !== tg.u) unit.textContent = tg.u;
+    if (!rafOn) { rafOn = true; anim(); }
+    if (force) { arc.setAttribute('d', arcPath(Math.max(0.0001, gaugeFrac(shown)))); num.textContent = R && (shown > 0.05 || !running) ? (R.offline ? '0' : shown >= 100 ? Math.round(shown) : (Math.round(shown * 10) / 10).toFixed(1)) : '–'; }
+  }
+  function anim() {
+    if (!open) { rafOn = false; return; }
+    var tg = gaugeTarget().v, d = tg - shown;
+    if (Math.abs(d) > 0.05) {
+      shown += d * (running ? 0.15 : 0.2);
+      var arc = $('nc-arc'), num = $('nc-num');
+      if (arc) arc.setAttribute('d', arcPath(Math.max(0.0001, gaugeFrac(shown))));
+      if (num) num.textContent = shown >= 100 ? Math.round(shown) : (Math.round(shown * 10) / 10).toFixed(1);
+    }
+    (window.requestAnimationFrame || function (f) { setTimeout(f, 33); })(anim);
+  }
+
+  function key(e) {
+    if (!open) return;
+    var k = e.keyCode, handled = true;
+    if (k === 10009 || k === 27 || k === 8 || k === 4) close();
+    else if (k === 37 || k === 39) {
+      if (BTN[focus] && BTN[focus][0] === 'plan') cyclePlan(k === 39 ? 1 : -1);
+      else focus = (focus + (k === 39 ? 1 : -1) + BTN.length) % BTN.length;
+      render();
+    }
+    else if (k === 38 || k === 40) { var n = R && !running ? diagnose(R).length : 0; if (n) { selIssue = (selIssue + (k === 40 ? 1 : -1) + n) % n; render(); } }
+    else if (k === 13) act(focus);
+    else handled = false;
+    if (handled) { e.preventDefault(); e.stopPropagation(); if (e.stopImmediatePropagation) e.stopImmediatePropagation(); }
+  }
+  function cyclePlan(dir) { var i = PLANS.indexOf(plan()); store('net.plan', String(PLANS[(i + dir + PLANS.length) % PLANS.length])); }
+  function act(i) {
+    var b = BTN[i]; if (!b) return;
+    if (b[0] === 'test') { if (!running) runTest(false); }
+    else if (b[0] === 'plan') { cyclePlan(1); render(); }
+    else if (b[0] === 'close') close();
+  }
+  function openScreen() {
+    if (!el) {
+      el = document.createElement('div'); el.id = 'netcheck';
+      (document.getElementById('stage') || document.body).appendChild(el);
+      el.addEventListener('click', function (e) {
+        var t = e.target; while (t && t !== el && !(t.getAttribute && t.getAttribute('data-b'))) t = t.parentNode;
+        if (t && t !== el) { focus = +t.getAttribute('data-b'); act(focus); render(); }
+      });
+    }
+    open = true; focus = 0; shown = 0;
+    if (!R && prevR) { R = prevR; prevR = null; }
+    el.className = 'open'; render();
+    // test straight away unless there's a fresh result (saves data)
+    if (!R || Date.now() - R.t > 30 * MIN || R.offline) setTimeout(function () { if (open) runTest(false); }, 700);
+  }
+  function close() { open = false; if (el) el.className = ''; }
+
+  // ---------------------------------------------------------------- the speed line on the dashboard
+  function ago(t) {
+    var m = Math.round((Date.now() - t) / MIN);
+    if (m < 2) return 'just now'; if (m < 60) return m + ' min ago';
+    var d = new Date(t), n = new Date();
+    return d.toDateString() === n.toDateString() ? 'at ' + fmtT(t) : dayT(t);
+  }
+  function chip() {
+    var c = $('net-chip'); if (!c) return;
+    var lr = lastResult(), show = on('netTile', true);
+    if (show && watch.down && Date.now() - watch.since > 3 * MIN) {
+      c.className = 'netchip bad'; c.innerHTML = '<i></i>No internet since ' + fmtT(watch.since); c.style.display = ''; return;
+    }
+    if (!show || !lr) { c.style.display = 'none'; return; }
+    var p = plan(), d = lr.d || 0, cl = (p ? d >= p * 0.8 : d >= 50) ? '' : (p ? d >= p * 0.5 : d >= 20) ? ' meh' : ' bad';
+    c.className = 'netchip' + cl;
+    c.innerHTML = '<i></i>Internet <b>' + Math.round(d) + '</b> down · <b>' + Math.round(lr.u || 0) + '</b> up Mbps<small>' + esc(ago(lr.t)) + '</small>';
+    c.style.display = '';
+  }
+
+  window.addEventListener('keydown', key, true);
+  setTimeout(chip, 1500);
+  setTimeout(autoTick, 3 * MIN);
+  setTimeout(watchTick, 2 * MIN);
+  setInterval(autoTick, MIN);
+
+  window.NETCHECK = {
+    open: openScreen, close: close, isOpen: function () { return open; }, chip: chip,
+    // a line for the dashboard headlines when something's up
+    headline: function () {
+      if (!on('netWatch', true)) return '';
+      if (watch.down && Date.now() - watch.since > 3 * MIN) return 'No internet since ' + fmtT(watch.since) + '. OK > Internet check';
+      var o = recentOuts(24 * HOUR);
+      if (o.length >= 2) return 'The internet dropped out ' + o.length + ' times today. OK > Internet check';
+      return '';
+    },
+    isDown: function () { return watch.down; },
+    _demoOuts: function () { var n = Date.now(); outs = [{ s: n - 5 * HOUR, e: n - 5 * HOUR + 4 * MIN }, { s: n - 2 * HOUR, e: n - 2 * HOUR + 90 * 1000 }]; }
+  };
+})();

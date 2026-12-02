@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, initial-scale=1">
+<title>Telly Dashboard</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,200..700&family=Manrope:wght@300;400;500;600&display=swap">
+<link rel="stylesheet" href="../css/style.css">
+<link rel="stylesheet" href="../css/netcheck.css">
+<!-- Samsung TV APIs (only exists on the TV; harmless elsewhere) -->
+
+<style>
+#pv{position:fixed;left:0;right:0;bottom:0;z-index:20;display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:center;
+ padding:8px max(16px,env(safe-area-inset-left,0px)) calc(8px + env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-right,0px));
+ background:rgba(5,7,9,.86);font:13px/1.2 Manrope,Arial,sans-serif;color:#7d8a94}
+#pv .pv-k{font-size:11px;letter-spacing:.14em;text-transform:uppercase;margin-left:10px;color:#56616b}
+#pv button{font:inherit;color:#c3cbd2;background:#11171c;border:1px solid #26303a;border-radius:999px;padding:6px 12px;cursor:pointer}
+#pv button:hover,#pv button:focus-visible{border-color:#6fb3ae;color:#eef1f3;outline:none}
+html,body{cursor:auto}
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="scenes">
+
+    <!-- Scene 1: the dashboard -->
+    <div id="layout" class="scene">
+      <div id="row-top" class="drow">
+        <section id="col-a" class="hero">
+          <div id="blk-clock">
+            <div class="clock"><span id="clock-time">--:--</span><span id="clock-ampm"></span></div>
+            <div class="sec"><div id="sec-bar"></div></div>
+            <div id="clock-date" class="date"></div>
+          <div id="hero-batt" class="hbatt" style="display:none"></div>
+          <div id="net-chip" class="netchip" style="display:none"></div>
+          </div>
+          <div id="headline" class="headline"></div>
+          <div id="hero-devs" class="devs" style="display:none"></div>
+        </section>
+        <section id="blk-wx" class="card wx">
+          <div class="label"><span id="wx-name">Weather</span><span class="stamp" id="wx-stamp"></span></div>
+          <div class="wx-now">
+            <div id="wx-icon" class="wx-icon"></div>
+            <div id="wx-temp" class="wx-temp">--</div>
+            <div class="wx-side">
+              <div id="wx-desc" class="wx-desc"></div>
+              <div id="wx-feels" class="dim"></div>
+            </div>
+          </div>
+          <div id="wx-today" class="pills"></div>
+          <div id="wx-rain" class="wx-rain"></div>
+          <div id="wx-hours" class="hours"></div>
+        </section>
+      </div>
+
+      <div id="row-cards" class="drow">
+        <section id="blk-days" class="card">
+          <div class="label"><span>Next 5 days</span></div>
+          <div id="wx-days" class="days"></div>
+        </section>
+        <section id="col-b" class="card">
+          <div class="label"><span>Footy</span><span class="stamp" id="footy-stamp"></span><span class="dots" id="footy-dots"></span></div>
+          <div id="footy"></div>
+        </section>
+        <section id="blk-parcels" class="card">
+          <div class="label"><span>Deliveries</span><span class="cnt" id="parcels-count"></span></div>
+          <div id="parcels"></div>
+        </section>
+        <section id="blk-cal" class="card">
+          <div class="label"><span>Coming up</span><span class="stamp" id="cal-stamp"></span></div>
+          <div id="cal"></div>
+        </section>
+        <section id="blk-sky" class="card">
+          <div class="label"><span>Sun and moon</span></div>
+          <div id="almanac"></div>
+        </section>
+        <section id="blk-surf" class="card">
+          <div class="label"><span id="surf-name">Surf</span><span class="stamp" id="surf-stamp"></span></div>
+          <div id="surf-verdict" class="verdict">Checking the surf…</div>
+          <div class="surf-size"><span id="surf-m" class="big"></span><span id="surf-ft" class="dim"></span></div>
+          <div id="surf-rows" class="rows"></div>
+          <div id="tide-chart" class="tide-chart"></div>
+          <div id="tide-list" class="tide-list"></div>
+        </section>
+      </div>
+    </div>
+
+    <!-- Scene 2: now playing -->
+    <div id="music" class="scene">
+      <canvas id="mu-bg" width="64" height="36"></canvas>
+      <div class="mu-art"><img id="mu-img" alt=""><img id="mu-img2" alt=""></div>
+      <div class="mu-info">
+        <div class="mu-eyebrow">Now playing</div>
+        <div id="mu-title" class="mu-title"></div>
+        <div id="mu-artist" class="mu-artist"></div>
+        <div id="mu-album" class="mu-album"></div>
+        <div class="mu-prog"><div id="mu-bar"></div></div>
+        <div class="mu-times"><span id="mu-t0"></span><span id="mu-t1"></span></div>
+        <div class="mu-lyrics"><div id="mu-lines"></div></div>
+      </div>
+    </div>
+
+    <!-- Scene 3: photo wall -->
+    <div id="photo" class="scene">
+      <div class="ph" id="ph-0"></div>
+      <div class="ph" id="ph-1"></div>
+      <div class="ph-shade"></div>
+    </div>
+
+  </div>
+
+  <!-- small clock that rides along on the music and photo scenes -->
+  <div id="corner"><span id="corner-time"></span><span id="corner-wx"></span></div>
+  <div id="nightclock"></div>
+  <div id="menu"></div>
+  <div id="rain-alert"></div>
+  <div id="batt"><span class="bt-ic"><i id="bt-lvl"></i></span><span id="bt-txt"></span></div>
+  <div id="intro"><div class="in-time" id="in-time"></div><div class="in-rule"></div><div class="in-line" id="in-line"></div></div>
+  <div id="info"></div>
+  <div id="demo-badge"></div>
+  <div id="dim"></div>
+</div>
+
+<script src="../js/settings.js"></script>
+<script src="sample.js"></script>
+<script src="../js/prefs.js"></script>
+<script src="../js/astro.js"></script>
+<script src="../js/sky-gl.js"></script>
+<script src="../js/sky.js"></script>
+<script src="../js/media.js"></script>
+<script src="../js/geo.js"></script>
+<script src="../js/earth3d.js"></script>
+<script src="../js/scenes.js"></script>
+<script src="../js/life.js"></script>
+<script src="../js/app.js"></script>
+<script src="../js/netcheck.js"></script>
+<script src="../games/lib/qrcode.js"></script>
+
+<div id="pv">
+  <span class="pv-k">Time</span>
+  <button id="pv-live" type="button">Now</button>
+  <button id="pv-dawn" type="button">Sunrise</button>
+  <button id="pv-noon" type="button">Midday</button>
+  <button id="pv-dusk" type="button">Sunset</button>
+  <button id="pv-sky" type="button">Night sky</button>
+  <button id="pv-night" type="button">Night mode</button>
+  <span class="pv-k">Weather</span>
+  <button id="pv-storm" type="button">Storm</button>
+  <button id="pv-rain" type="button">Rain</button>
+  <button id="pv-clear" type="button">Clear</button>
+  <button id="pv-rainsoon" type="button">Rain in 15 min</button>
+  <button id="pv-stormsoon" type="button">Storm coming</button>
+  <button id="pv-dry" type="button">Dry</button>
+  <span class="pv-k">Features</span>
+  <button id="pv-music" type="button">Now playing</button>
+  <button id="pv-photos" type="button">Photo wall</button>
+  <button id="pv-iss" type="button">ISS flyover</button>
+  <button id="pv-batt" type="button">iPad battery low</button>
+  <button id="pv-devs" type="button">Phone + iPad batteries</button>
+  <button id="pv-menu" type="button">Settings (OK)</button>
+  <button id="pv-intro" type="button">First launch</button>
+  <span class="pv-k">Scenes</span>
+  <button id="pv-earth" type="button">Live Earth</button>
+  <button id="pv-planes" type="button">Plane overhead</button>
+  <button id="pv-radar" type="button">Rain radar</button>
+  <button id="pv-gallery" type="button">Gallery</button>
+  <button id="pv-wind" type="button">Wind</button>
+  <button id="pv-skysc" type="button">Night sky scene</button>
+  <button id="pv-golden" type="button">Sunset moment</button>
+  <button id="pv-meteor" type="button">Shooting star</button>
+  <span class="pv-k">Everyday</span>
+  <button id="pv-brief" type="button">Morning brief</button>
+  <button id="pv-commute" type="button">Leave now</button>
+  <button id="pv-fuel" type="button">Fuel</button>
+  <button id="pv-family" type="button">Family board</button>
+  <button id="pv-door" type="button">Doorbell</button>
+  <button id="pv-power" type="button">Power</button>
+  <button id="pv-dash" type="button">Dashboard</button>
+</div>
+<script>
+(function(){
+  function on(id,f){document.getElementById(id).addEventListener('click',f);}
+  function hour(h,m){SKY.set({forceHour:h});DASH.setMode(m||null);}
+  on('pv-live',function(){SKY.set({forceHour:null});DASH.setMode(null);});
+  on('pv-dawn',function(){hour(4.95,'day');});
+  on('pv-noon',function(){hour(12.2,'day');});
+  on('pv-dusk',function(){hour(18.45,'evening');});
+  on('pv-sky',function(){hour(21.6,'evening');SKY.set({cloud:5,code:0});});
+  on('pv-night',function(){hour(23.5,'night');SKY.set({cloud:5,code:0});});
+  on('pv-storm',function(){SKY.set({code:95,cloud:95});});
+  on('pv-rain',function(){SKY.set({code:63,cloud:85});});
+  on('pv-clear',function(){SKY.set({code:0,cloud:5});});
+  on('pv-rainsoon',function(){DASH.rain('rain');});
+  on('pv-stormsoon',function(){DASH.rain('storm');});
+  on('pv-dry',function(){DASH.rain(null);});
+  on('pv-music',function(){DASH.music();});
+  on('pv-photos',function(){DASH.photos();});
+  on('pv-iss',function(){hour(19.75,'evening');SKY.set({cloud:5,code:0,issDemoUntil:Date.now()+45000});});
+  on('pv-menu',function(){DASH.menu();});
+  on('pv-intro',function(){DASH.intro();});
+  var bt=0;on('pv-batt',function(){bt=(bt+1)%3;DASH.battery(bt===1?14:bt===2?6:'charging');});
+  on('pv-dash',function(){DASH.dash();});
+  ['earth','planes','radar','gallery','wind','brief','commute','fuel','family','door','power'].forEach(function(n){on('pv-'+n,function(){DASH.scene(n);});});
+  on('pv-skysc',function(){DASH.setMode('evening');DASH.scene('sky');});
+  on('pv-golden',function(){hour(18.45,'evening');SKY.set({cloud:40,code:2});DASH.scene('golden');});
+  on('pv-meteor',function(){DASH.meteor();});
+  on('pv-devs',function(){DASH.batteries();});
+})();
+</script>
+</body>
+</html>
