@@ -1,0 +1,514 @@
+/*
+ * The living background.
+ *  - The sky's colour comes from where the sun really is right now.
+ *  - Sun, moon (with its real phase) and stars sit where they really are,
+ *    looking out over the sea from the coast (south-facing by default).
+ *  - Night sky: the real bright stars, Southern Cross and Pointers, the
+ *    Saucepan, Scorpius, the Milky Way, the Magellanic Clouds, the Emu in the Sky,
+ *    and the ISS crossing at its real position when it flies over.
+ *  - Clouds, rain, fog and gentle lightning follow the live weather and
+ *    drift with the real wind.
+ *  - A calm sea along the bottom, rising and falling on a tidal rhythm.
+ * Always moving and kept dark, so nothing burns in.
+ * Draws at 960x540 (half size) and 30 fps; the star map is redrawn once a minute.
+ */
+(function () {
+  'use strict';
+  var W = 960, H = 540, D2R = Math.PI / 180;
+  var A = window.ASTRO;
+  var cv, ctx, starCv, starCtx, last = 0, running = true, lastStarDraw = 0, starProj = [];
+  var st = {
+    code: 2, cloud: 35, windFrom: 90, windSpd: 12,
+    lat: -27.47, lon: 153.03, facing: 180,
+    wave: 0.8, period: 10, night: false, forceHour: null,
+    realSky: true, sea: true, tle: null, issDemoUntil: 0,
+    shootingStars: true, sunbeams: 1, meteorAt: 0
+  };
+  var randStars = [], clouds = [], drops = [], sprites = [], glints = [], issTrail = [];
+  var flash = 0, nextFlash = 0, mw = null, meteors = [], nextMeteor = 0, lastMeteorAt = 0;
+  // Adaptive quality: if the TV struggles, draw less and less often. 2 = full, 1 = lighter, 0 = lightest.
+  var Q = 2, costAvg = 8, qCheck = 0;
+  // High-power mode (Fire TV Cube etc): sky-gl.js paints the sky, clouds, sea and rain in WebGL at 60 fps,
+  // and this file only draws the stars, moon and ISS (crisp, at 1280x720) for it to blend in.
+  var HQ = false, SC = 1, glFrame = 0, gapAvg = 16, gapN = 0, glScale = 1, calm = false, lvl = 0, goodN = 0;
+
+  function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+  function sstep(a, b, x) { x = clamp((x - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); }
+  function mix(a, b, t) { return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]; }
+  function rgb(c, a) { return 'rgba(' + (c[0] | 0) + ',' + (c[1] | 0) + ',' + (c[2] | 0) + ',' + (a == null ? 1 : Math.max(0, a).toFixed(3)) + ')'; }
+  function rand(a, b) { return a + Math.random() * (b - a); }
+
+  function horizonY() { return st.sea ? H * 0.87 : H * 0.97; }
+  // alt/az -> screen. 190° wide view centred on st.facing; horizon at the sea line.
+  function project(alt, az) {
+    var d = ((az - st.facing + 540) % 360) - 180;
+    var hy = horizonY();
+    return { x: W / 2 + d / 95 * (W / 2), y: hy - (alt / 78) * (hy - 8), vis: Math.abs(d) < 100 && alt > -2 };
+  }
+
+  function makeSprite(w, h, puffs) {
+    var c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    var g = c.getContext('2d');
+    for (var i = 0; i < puffs; i++) {
+      var x = rand(w * 0.18, w * 0.82), y = rand(h * 0.35, h * 0.7), r = rand(h * 0.22, h * 0.48);
+      var gr = g.createRadialGradient(x, y, 0, x, y, r);
+      gr.addColorStop(0, 'rgba(255,255,255,0.55)');
+      gr.addColorStop(0.6, 'rgba(255,255,255,0.18)');
+      gr.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = gr;
+      g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+    }
+    return c;
+  }
+
+  function init(parent, opts) {
+    cv = document.createElement('canvas');
+    if (opts && opts.hq && window.SKYGL && window.SKYGL.init(parent, 1280, 720)) {
+      HQ = true; SC = 1280 / W;
+      cv.width = 1280; cv.height = 720;          // stars, moon and ISS only; handed to WebGL as a texture
+    } else {
+      cv.id = 'sky'; cv.width = W; cv.height = H;
+      parent.insertBefore(cv, parent.firstChild);
+    }
+    ctx = cv.getContext('2d');
+    starCv = document.createElement('canvas'); starCv.width = W * SC; starCv.height = H * SC;
+    starCtx = starCv.getContext('2d');
+    for (var i = 0; i < 170; i++) randStars.push({ x: Math.random() * W, y: Math.pow(Math.random(), 1.4) * H * 0.72, r: rand(0.3, 1.25), ph: rand(0, 6.28), sp: rand(0.4, 1.6) });
+    for (i = 0; i < 6; i++) sprites.push(makeSprite(340, 150, 8 + (i % 4)));
+    for (i = 0; i < 14; i++) clouds.push({ s: sprites[i % sprites.length], x: rand(-200, W), y: rand(10, H * 0.42), k: rand(0.7, 1.5), z: rand(0.5, 1), on: 0 });
+    for (i = 0; i < 70; i++) glints.push({ dx: rand(-1, 1), dy: rand(0, 1), ph: rand(0, 6.28), w: rand(4, 14) });
+    if (A) mw = A.milkyWay();
+    requestAnimationFrame(loop);
+  }
+
+  function nowDate() {
+    var now = new Date();
+    if (st.forceHour != null) now = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, Math.round(st.forceHour * 60));
+    return now;
+  }
+
+  // The real star map, drawn into its own layer once a minute.
+  function drawStarMap(now) {
+    var g = starCtx, i, lst = (A.gmst(now) + st.lon) % 360;
+    g.setTransform(SC, 0, 0, SC, 0, 0);
+    g.clearRect(0, 0, W, H);
+    starProj = [];
+    // Milky Way
+    if (mw) {
+      for (i = 0; i < mw.length; i++) {
+        var m = mw[i], aa = A.altaz(m.ra, m.dec, now, st.lat, st.lon, lst);
+        if (aa.alt < -5) continue;
+        var p = project(aa.alt, aa.az);
+        if (!p.vis) continue;
+        var r = 26 * m.w + 10 * m.k, gr = g.createRadialGradient(p.x, p.y, 0, p.x, p.y, r);
+        gr.addColorStop(0, 'rgba(170,185,215,' + (0.05 * m.k * m.w).toFixed(3) + ')');
+        gr.addColorStop(1, 'rgba(170,185,215,0)');
+        g.fillStyle = gr; g.fillRect(p.x - r, p.y - r, r * 2, r * 2);
+      }
+    }
+    // Magellanic Clouds and the Emu
+    var byName = {};
+    for (i = 0; i < A.clusters.length; i++) {
+      var c = A.clusters[i], ca = A.altaz(c.ra * 15, c.dec, now, st.lat, st.lon, lst);
+      if (ca.alt < 3) continue;
+      var cp = project(ca.alt, ca.az);
+      if (!cp.vis) continue;
+      if (!c.dark) {
+        var cr = 4 + c.r * 3, cg = g.createRadialGradient(cp.x, cp.y, 0, cp.x, cp.y, cr);
+        cg.addColorStop(0, 'rgba(190,200,225,0.13)'); cg.addColorStop(1, 'rgba(190,200,225,0)');
+        g.fillStyle = cg; g.beginPath(); g.arc(cp.x, cp.y, cr, 0, 6.283); g.fill();
+      }
+      label(g, c.name, cp.x, cp.y + (c.dark ? 22 : cr + 10));
+    }
+    // stars
+    for (i = 0; i < A.stars.length; i++) {
+      var s = A.stars[i], sa = A.altaz(s[1] * 15, s[2], now, st.lat, st.lon, lst);
+      if (sa.alt < 0) continue;
+      var sp = project(sa.alt, sa.az);
+      if (!sp.vis) continue;
+      byName[s[0]] = sp;
+      var mag = s[3], rad = clamp(2.1 - mag * 0.45, 0.5, 2.8), al = clamp(1.05 - mag * 0.22, 0.25, 1);
+      al *= sstep(0, 12, sa.alt) * 0.7 + 0.3; // fainter near the horizon
+      if (mag < 1.2) {
+        var hg = g.createRadialGradient(sp.x, sp.y, 0, sp.x, sp.y, rad * 5);
+        hg.addColorStop(0, 'rgba(215,225,245,' + (0.22 * al).toFixed(3) + ')'); hg.addColorStop(1, 'rgba(215,225,245,0)');
+        g.fillStyle = hg; g.fillRect(sp.x - rad * 5, sp.y - rad * 5, rad * 10, rad * 10);
+      }
+      g.fillStyle = 'rgba(225,232,246,' + al.toFixed(3) + ')';
+      g.beginPath(); g.arc(sp.x, sp.y, rad, 0, 6.283); g.fill();
+      if (mag < 1.0) starProj.push({ x: sp.x, y: sp.y, r: rad, ph: i * 1.7 });
+    }
+    // star patterns
+    g.strokeStyle = 'rgba(150,175,205,0.16)'; g.lineWidth = 0.7;
+    for (var k in A.lines) {
+      if (!A.lines.hasOwnProperty(k)) continue;
+      var segs = A.lines[k], drawn = 0, sx = 0, sy = 0;
+      for (var j = 0; j < segs.length; j++) {
+        var a = byName[segs[j][0]], b = byName[segs[j][1]];
+        if (!a || !b || Math.abs(a.x - b.x) > W / 3) continue;
+        g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke();
+        drawn++; sx += a.x + b.x; sy += a.y + b.y;
+      }
+      if (drawn) label(g, k, sx / (drawn * 2), sy / (drawn * 2) + 26);
+    }
+  }
+  function label(g, text, x, y) {
+    if (!st.night && !st.labels) return;
+    if (x < 30 || x > W - 30 || y > horizonY() - 6) return;
+    g.font = '9px Manrope, Arial, sans-serif';
+    g.textAlign = 'center';
+    g.fillStyle = 'rgba(150,170,195,0.38)';
+    g.fillText(text.toUpperCase().split('').join(String.fromCharCode(8202)), x, y);
+  }
+
+  function weatherKind(c) {
+    c = +c;
+    return {
+      rain: (c >= 51 && c <= 67) || (c >= 80 && c <= 82) || c >= 95 ? (c === 65 || c === 82 || c >= 95 ? 3 : c === 63 || c === 81 ? 2 : 1) : 0,
+      storm: c >= 95, fog: c === 45 || c === 48
+    };
+  }
+
+  var NIGHT_T = [0, 0, 0], NIGHT_B = [3, 8, 34];
+  var DAY_T = [2, 34, 104], DAY_B = [10, 104, 168];
+  var DUSK_T = [34, 8, 84], DUSK_B = [228, 70, 28];
+  var GREY_T = [16, 19, 23], GREY_B = [34, 40, 46];
+  var SEA = [0, 78, 96], SEA_NIGHT = [1, 9, 26];
+
+  function loop(ts) {
+    requestAnimationFrame(loop);
+    // calm (a menu is open over the sky): a few frames a second is plenty and keeps the frosted glass cheap
+    var gap = calm ? 120 : HQ ? (st.night || lvl >= 3 ? 33 : 15) : st.night ? 66 : [100, 50, 33][Q];
+    if (!running) { last = ts; return; }
+    if (ts - last < gap) return;
+    var dt = Math.min(0.15, (ts - last) / 1000), real = ts - last;
+    last = ts;
+    var t0 = Date.now();
+    draw(ts / 1000, dt);
+    costAvg = costAvg * 0.95 + (Date.now() - t0) * 0.05;
+    if (HQ && !calm) govern(real, gap);
+    if (++qCheck > 90) {
+      qCheck = 0;
+      if (costAvg > 22 && Q > 0) Q--;
+      else if (costAvg < 7 && Q < 2) Q++;
+    }
+  }
+  // Frame governor (day and night): watch how late frames really arrive, step quality down fast, and back up slowly.
+  // 0 full · 1 sky drawn at 75% · 2 sky at 50% and no live blur on the cards · 3 sky at 30 fps · 4 sky at 35% and 30 fps
+  function govern(real, gap) {
+    var want = Math.max(gap, 16.7);
+    gapAvg = gapAvg * 0.95 + real * 0.05;
+    if (++gapN < 120) return;
+    gapN = 0;
+    var late = gapAvg / want;
+    if (late > 1.35 && lvl < 4) { setLvl(lvl + 1); goodN = 0; }
+    else if (late < 1.08) { if (++goodN >= 6 && lvl > 0) { setLvl(lvl - 1); goodN = 0; } }
+    else goodN = 0;
+  }
+  function setLvl(n) {
+    lvl = n;
+    glScale = [1, 0.75, 0.5, 0.5, 0.35][n];
+    if (window.SKYGL) window.SKYGL.setScale(glScale, [6, 5, 4, 4, 3][n]);
+    var b = document.body, on = (' ' + b.className + ' ').indexOf(' fx-low ') >= 0;
+    if (n >= 2 && !on) b.className += ' fx-low';
+    else if (n < 2 && on) b.className = b.className.replace(/\s*fx-low/g, '');
+    gapAvg = 16;
+    try { window.TELLY_SKY_LEVEL = n; } catch (e) { }
+  }
+
+  function draw(t, dt) {
+    var now = nowDate(), wk = weatherKind(st.code), i;
+    var sunEq = A.sun(now), sunAA = A.altaz(sunEq.ra, sunEq.dec, now, st.lat, st.lon);
+    var moonEq = A.moon(now), moonAA = A.altaz(moonEq.ra, moonEq.dec, now, st.lat, st.lon);
+    var sAlt = sunAA.alt;
+    var dayAmt = sstep(-9, 14, sAlt);
+    var twi = clamp(1 - Math.abs(sAlt + 2) / 11, 0, 1);
+    var oc = clamp(st.cloud / 100 + (wk.rain ? 0.25 : 0) + (wk.fog ? 0.4 : 0), 0, 1);
+
+    // sky
+    var top = mix(NIGHT_T, DAY_T, dayAmt), bot = mix(NIGHT_B, DAY_B, dayAmt);
+    top = mix(top, DUSK_T, twi * 0.8 * (1 - oc * 0.6));
+    bot = mix(bot, DUSK_B, twi * (1 - oc * 0.6));
+    top = mix(top, mix(GREY_T, NIGHT_T, 1 - dayAmt), oc * 0.75);
+    bot = mix(bot, mix(GREY_B, NIGHT_B, 1 - dayAmt), oc * 0.75);
+    ctx.setTransform(SC, 0, 0, SC, 0, 0);
+    ctx.globalAlpha = 1;
+    if (HQ) ctx.clearRect(0, 0, W, H);
+    else {
+      var g = ctx.createLinearGradient(0, 0, 0, H);
+      g.addColorStop(0, rgb(top)); g.addColorStop(1, rgb(bot));
+      ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    }
+
+    // twilight band hugging the horizon on the sun's side
+    var sp = project(sAlt, sunAA.az);
+    if (twi > 0.02 && !HQ) {
+      var tx = clamp(sp.x, -W * 0.2, W * 1.2), hy0 = horizonY();
+      var tg = ctx.createRadialGradient(tx, hy0, 0, tx, hy0, W * 0.75);
+      tg.addColorStop(0, rgb([255, 120, 30], 0.34 * twi * (1 - oc * 0.7)));
+      tg.addColorStop(0.5, rgb([230, 40, 110], 0.14 * twi * (1 - oc * 0.7)));
+      tg.addColorStop(1, rgb([120, 60, 90], 0));
+      ctx.fillStyle = tg; ctx.fillRect(0, 0, W, H);
+    }
+
+    // stars
+    var starA = (1 - sstep(-14, -2, sAlt) * 1) * (1 - oc * 0.92);
+    if (starA > 0.02) {
+      if (st.realSky && A) {
+        if (now.getTime() - lastStarDraw > 60000 || now.getTime() < lastStarDraw) { drawStarMap(now); lastStarDraw = now.getTime(); }
+        ctx.globalAlpha = starA;
+        ctx.drawImage(starCv, 0, 0, W, H);
+        ctx.globalAlpha = 1;
+        for (i = 0; Q > 0 && i < starProj.length; i++) { // twinkle on the brightest
+          var q = starProj[i], tw = Math.sin(t * 1.7 + q.ph) * 0.5 + 0.5;
+          ctx.fillStyle = 'rgba(235,240,255,' + (starA * 0.35 * tw).toFixed(3) + ')';
+          ctx.fillRect(q.x - q.r * 2.2, q.y - 0.4, q.r * 4.4, 0.8);
+          ctx.fillRect(q.x - 0.4, q.y - q.r * 2.2, 0.8, q.r * 4.4);
+        }
+      } else {
+        for (i = 0; i < randStars.length; i++) {
+          var s = randStars[i], x = (s.x + t * 0.6) % W, a = starA * (0.45 + 0.55 * Math.sin(t * s.sp + s.ph));
+          if (a <= 0) continue;
+          ctx.fillStyle = 'rgba(200,214,235,' + (a * 0.75).toFixed(3) + ')';
+          ctx.fillRect(x, s.y, s.r * 1.6, s.r * 1.6);
+        }
+      }
+    }
+
+    drawMeteors(t, dt, starA);
+
+    // sun glow (kept on screen even when the sun is off to the side)
+    var sunA = 0, col = mix([255, 214, 150], [255, 140, 90], twi);
+    if (sAlt > -4 && !HQ) {
+      var bx = clamp(sp.x, -40, W + 40), by = clamp(sp.y, -40, H);
+      sunA = (0.22 + 0.25 * twi) * (1 - oc * 0.75) * sstep(-4, 2, sAlt);
+      var rg = ctx.createRadialGradient(bx, by, 0, bx, by, 240 + twi * 120);
+      rg.addColorStop(0, rgb(col, sunA)); rg.addColorStop(0.25, rgb(col, sunA * 0.35)); rg.addColorStop(1, rgb(col, 0));
+      ctx.fillStyle = rg; ctx.fillRect(0, 0, W, H);
+      if (sp.vis && oc < 0.7 && sp.y > 0) { ctx.fillStyle = rgb(mix(col, [255, 240, 220], 0.4), 0.3 * (1 - oc)); ctx.beginPath(); ctx.arc(sp.x, sp.y, 10, 0, 6.283); ctx.fill(); }
+    }
+
+    // the moon, real place and real phase
+    var mp = project(moonAA.alt, moonAA.az), glX = null, glC = null, glA = 0;
+    if (moonAA.alt > -1 && mp.vis) {
+      var ph = A.moonPhase(now), mr = 9;
+      var mA = (0.35 + 0.55 * (1 - dayAmt)) * (1 - oc * 0.8);
+      var mg = ctx.createRadialGradient(mp.x, mp.y, 0, mp.x, mp.y, 90 + ph.frac * 60);
+      mg.addColorStop(0, 'rgba(190,205,230,' + (mA * 0.30 * (0.3 + ph.frac)).toFixed(3) + ')'); mg.addColorStop(1, 'rgba(190,205,230,0)');
+      ctx.fillStyle = mg; ctx.fillRect(mp.x - 160, mp.y - 160, 320, 320);
+      // which way the lit side faces: towards the sun
+      var ang = Math.atan2(sp.y - mp.y, sp.x - mp.x);
+      ctx.save(); ctx.translate(mp.x, mp.y); ctx.rotate(ang);
+      ctx.fillStyle = 'rgba(40,46,58,' + (mA * 0.6).toFixed(3) + ')';
+      ctx.beginPath(); ctx.arc(0, 0, mr, 0, 6.283); ctx.fill();
+      ctx.fillStyle = 'rgba(222,228,240,' + (mA * 0.85).toFixed(3) + ')';
+      ctx.beginPath();
+      ctx.arc(0, 0, mr, -Math.PI / 2, Math.PI / 2, false); // lit half facing +x (the sun)
+      var ex = mr * (1 - 2 * ph.frac);       // terminator ellipse
+      ctx.save(); ctx.scale(Math.abs(ex) / mr || 0.0001, 1);
+      ctx.arc(0, 0, mr, Math.PI / 2, -Math.PI / 2, ex > 0);
+      ctx.restore();
+      ctx.fill();
+      ctx.restore();
+      glX = mp.x; glC = [200, 212, 232]; glA = 0.22 * ph.frac * (1 - oc) * (1 - dayAmt);
+    }
+
+    // ISS
+    drawISS(now, t, sAlt);
+
+    if (HQ) return paintGL(now, t, dt, wk, sAlt, sp, twi, dayAmt, oc, top, bot, col, glX, glC, glA);
+
+    // clouds drift with the wind (wind FROM east pushes them west)
+    var want = Math.round(oc * clouds.length * (Q === 0 ? 0.5 : 1));
+    var vx = -Math.sin(st.windFrom * D2R) * (4 + st.windSpd * 0.45);
+    for (i = 0; i < clouds.length; i++) {
+      var c = clouds[i];
+      c.on += ((i < want ? 1 : 0) - c.on) * Math.min(1, dt * 0.15);
+      c.x += vx * dt * c.z;
+      var cw = c.s.width * c.k;
+      if (c.x > W + 20) c.x = -cw - 20; else if (c.x < -cw - 20) c.x = W + 20;
+      if (c.on < 0.01) continue;
+      ctx.globalAlpha = c.on * (0.08 + 0.15 * dayAmt) * (0.6 + c.z * 0.4) * (wk.rain ? 1.4 : 1);
+      ctx.drawImage(c.s, c.x, c.y, cw, c.s.height * c.k);
+    }
+    ctx.globalAlpha = 1;
+
+    if (wk.fog) {
+      for (i = 0; i < 4; i++) {
+        var fy = H * (0.35 + i * 0.13) + Math.sin(t * 0.1 + i) * 8;
+        var fg = ctx.createLinearGradient(0, fy - 40, 0, fy + 40);
+        fg.addColorStop(0, 'rgba(120,130,140,0)'); fg.addColorStop(0.5, 'rgba(120,130,140,0.08)'); fg.addColorStop(1, 'rgba(120,130,140,0)');
+        ctx.fillStyle = fg; ctx.fillRect(0, fy - 40, W, 80);
+      }
+    }
+
+    // the sea
+    var waterY = horizonY() + 4;
+    if (st.sea) {
+      var tide = 0.5 + 0.5 * Math.sin(now.getTime() / 44712000 * 2 * Math.PI);
+      waterY = horizonY() + 2 - tide * H * 0.02;
+      var amp = 1.5 + clamp(st.wave, 0, 4) * 3.2, speed = 0.6 + 10 / Math.max(4, st.period);
+      var seaCol = mix(mix(SEA_NIGHT, SEA, dayAmt), [70, 38, 40], twi * 0.35);
+      for (var L = 0; L < 3; L++) {
+        var yb = waterY + L * 13, Am = amp * (1 - L * 0.22), k1 = 0.012 + L * 0.004, k2 = 0.031 + L * 0.005, phs = t * speed * (1 + L * 0.35);
+        ctx.beginPath(); ctx.moveTo(0, H);
+        var px;
+        for (px = 0; px <= W; px += 12) ctx.lineTo(px, yb + Math.sin(px * k1 + phs) * Am + Math.sin(px * k2 - phs * 0.7 + L) * Am * 0.35);
+        ctx.lineTo(W, H); ctx.closePath();
+        ctx.fillStyle = rgb(mix(seaCol, [2, 6, 10], L * 0.3), 0.6 + L * 0.18);
+        ctx.fill();
+        ctx.beginPath();
+        for (px = 0; px <= W; px += 12) {
+          var yy = yb + Math.sin(px * k1 + phs) * Am + Math.sin(px * k2 - phs * 0.7 + L) * Am * 0.35;
+          if (px === 0) ctx.moveTo(px, yy); else ctx.lineTo(px, yy);
+        }
+        ctx.strokeStyle = rgb(mix([90, 150, 160], [230, 170, 130], twi * 0.6), (0.14 + 0.14 * dayAmt) * (1 - L * 0.3));
+        ctx.lineWidth = 1; ctx.stroke();
+      }
+      // glitter under the sun, or under the moon at night
+      var gl = 0, gx0 = 0, gc = null;
+      if (sAlt > -2 && sp.vis) { gl = (0.35 + 0.4 * twi) * (1 - oc * 0.8) * sstep(-2, 3, sAlt); gx0 = sp.x; gc = mix([255, 220, 170], [255, 150, 100], twi); }
+      else if (glX != null) { gl = glA; gx0 = glX; gc = glC; }
+      if (gl > 0.02 && Q > 0) {
+        for (i = 0; i < glints.length; i++) {
+          var qg = glints[i], gy = waterY + 4 + qg.dy * (H - waterY - 6), spread = 18 + qg.dy * 70;
+          var gx = gx0 + qg.dx * spread + Math.sin(t * 0.8 + qg.ph) * 6;
+          var ga = gl * Math.max(0, Math.sin(t * 2.2 + qg.ph * 3)) * (1 - qg.dy * 0.6);
+          if (ga < 0.02) continue;
+          ctx.fillStyle = rgb(gc, ga * 0.5);
+          ctx.fillRect(gx - qg.w / 2, gy, qg.w * (1 - qg.dy * 0.5), 1.2);
+        }
+      }
+    }
+
+    // rain, slanted by the wind
+    var want2 = wk.rain ? Math.round([0, 110, 220, 380][wk.rain] * (Q === 2 ? 1 : Q === 1 ? 0.6 : 0.35)) : 0;
+    while (drops.length < want2) drops.push({ x: rand(0, W), y: rand(-H, H), l: rand(8, 16), v: rand(380, 520) });
+    if (drops.length > want2) drops.length = want2;
+    if (drops.length) {
+      var slant = -Math.sin(st.windFrom * D2R) * clamp(st.windSpd / 40, 0, 0.5);
+      ctx.strokeStyle = 'rgba(150,175,200,' + (0.14 + 0.1 * dayAmt).toFixed(3) + ')';
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      for (i = 0; i < drops.length; i++) {
+        var d = drops[i];
+        d.y += d.v * dt; d.x += d.v * slant * dt;
+        if (d.y > waterY + 6) { d.y = rand(-40, 0); d.x = rand(-60, W + 60); }
+        ctx.moveTo(d.x, d.y); ctx.lineTo(d.x - slant * d.l, d.y - d.l);
+      }
+      ctx.stroke();
+    }
+
+    if (wk.storm && !st.night) {
+      if (t > nextFlash) { flash = 1; nextFlash = t + rand(7, 22); }
+      if (flash > 0.01) {
+        ctx.fillStyle = 'rgba(170,180,225,' + (flash * 0.10 * (0.6 + 0.4 * Math.sin(t * 60))).toFixed(3) + ')';
+        ctx.fillRect(0, 0, W, H);
+        flash *= Math.pow(0.02, dt);
+      }
+    }
+
+    var vg = ctx.createRadialGradient(W * 0.5, H * 0.45, H * 0.25, W * 0.5, H * 0.5, W * 0.62);
+    vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,0.6)');
+    ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+  }
+
+  // High-power mode: hand the frame to the WebGL painter
+  function paintGL(now, t, dt, wk, sAlt, sp, twi, dayAmt, oc, top, bot, sunCol, glX, glC, glA) {
+    var tide = 0.5 + 0.5 * Math.sin(now.getTime() / 44712000 * 2 * Math.PI);
+    var hz = st.sea ? (horizonY() + 2 - tide * H * 0.02) / H : 0.985;
+    var vx = -Math.sin(st.windFrom * D2R) * (4 + st.windSpd * 0.45);
+    var sunA = sAlt > -4 ? (0.3 + 0.35 * twi) * (1 - oc * 0.75) * sstep(-4, 2, sAlt) : 0;
+    var gl = 0, gx = 0.5, gc = [255, 220, 170];
+    if (sAlt > -2 && sp.vis) { gl = (0.5 + 0.5 * twi) * (1 - oc * 0.7) * sstep(-2, 3, sAlt); gx = sp.x / W; gc = mix([255, 222, 175], [255, 140, 90], twi); }
+    else if (glX != null) { gl = Math.min(1, glA * 3.2); gx = glX / W; gc = glC; }
+    if (wk.storm && !st.night) {
+      if (t > nextFlash) { flash = 1; nextFlash = t + rand(7, 22); }
+      flash *= Math.pow(0.02, dt);
+    } else flash = 0;
+    // stars, moon and ISS: send a fresh copy every other frame (they move slowly)
+    var celOn = (1 - sstep(-14, -2, sAlt)) * (1 - oc * 0.92) > 0.02 || glX != null || issTrail.length > 0 || meteors.length > 0;
+    if (celOn && (++glFrame % ((glX != null || issTrail.length || meteors.length) ? 2 : 4) === 0 || glFrame < 3)) window.SKYGL.uploadCel(cv);
+    window.SKYGL.render({
+      t: t % 3600, top: top, bot: bot, sunCol: sunCol,
+      seaCol: mix(mix(SEA_NIGHT, SEA, dayAmt), [70, 38, 40], twi * 0.35),
+      sunX: clamp(sp.x, -40, W + 40) / W, sunY: clamp(sp.y, -40, H) / H, sunA: sunA,
+      glitX: gx, glitA: gl, glitCol: gc,
+      twi: twi, day: dayAmt, oc: oc, rain: [0, 0.35, 0.65, 1][wk.rain] || 0, fog: wk.fog ? 1 : 0,
+      flash: flash * (0.6 + 0.4 * Math.sin(t * 60)),
+      hz: hz, sea: st.sea, wave: clamp(st.wave, 0, 4), speed: 0.6 + 10 / Math.max(4, st.period),
+      windX: -vx / W * 4.2, windY: 0, slant: Math.sin(st.windFrom * D2R) * clamp(st.windSpd / 40, 0, 0.5) * 0.6,
+      celOn: celOn,
+      // sunbeams: strongest low in the sky through broken cloud, gone under full overcast
+      rays: st.sunbeams ? sunA * (0.55 + 0.9 * twi) * (0.35 + 0.65 * sstep(0.08, 0.45, oc)) * (1 - sstep(0.8, 1, oc)) : 0
+    });
+  }
+
+  // Now and then a shooting star: a bright head and a fading tail, a second long, on a clear dark sky.
+  function drawMeteors(t, dt, starA) {
+    if (!st.shootingStars || starA < 0.25) { meteors.length = 0; nextMeteor = 0; return; }
+    if (!nextMeteor) nextMeteor = t + rand(25, 70);
+    if (t > nextMeteor || st.meteorAt > lastMeteorAt) {
+      lastMeteorAt = st.meteorAt; nextMeteor = t + rand(40, 120);
+      var dir = Math.random() < 0.5 ? 1 : -1, ang = rand(0.3, 0.7), sp = rand(330, 480);
+      meteors.push({ x: rand(W * 0.18, W * 0.82), y: rand(24, H * 0.32), vx: Math.cos(ang) * sp * dir, vy: Math.sin(ang) * sp, life: 0, dur: rand(0.75, 1.25), len: rand(70, 130) });
+    }
+    for (var i = meteors.length - 1; i >= 0; i--) {
+      var m = meteors[i];
+      m.life += dt;
+      if (m.life > m.dur) { meteors.splice(i, 1); continue; }
+      m.x += m.vx * dt; m.y += m.vy * dt;
+      var k = m.life / m.dur, a = Math.sin(Math.PI * Math.min(1, k * 1.25)) * Math.min(1, starA * 1.3);
+      var v = Math.sqrt(m.vx * m.vx + m.vy * m.vy), L = m.len * (0.35 + 0.65 * Math.min(1, k * 2));
+      var tx = m.x - m.vx / v * L, ty = m.y - m.vy / v * L;
+      var g = ctx.createLinearGradient(tx, ty, m.x, m.y);
+      g.addColorStop(0, 'rgba(200,220,255,0)'); g.addColorStop(0.7, 'rgba(215,230,255,' + (a * 0.35).toFixed(3) + ')'); g.addColorStop(1, 'rgba(255,255,255,' + (a * 0.95).toFixed(3) + ')');
+      ctx.strokeStyle = g; ctx.lineWidth = 1.5; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(m.x, m.y); ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,' + (a * 0.9).toFixed(3) + ')';
+      ctx.beginPath(); ctx.arc(m.x, m.y, 1.4, 0, 6.283); ctx.fill();
+    }
+  }
+
+  function drawISS(now, t, sAlt) {
+    var pos = null;
+    if (st.issDemoUntil > Date.now()) {
+      var k = 1 - (st.issDemoUntil - Date.now()) / 45000; // demo: a 45 second sweep, west to east-ish
+      pos = { x: W * (0.04 + 0.92 * k), y: horizonY() - Math.sin(Math.PI * k) * H * 0.62 - 10, lit: true, vis: true };
+    } else if (st.tle && A && sAlt < -4) {
+      var lk = A.satLook(st.tle, now, st.lat, st.lon);
+      if (lk.alt > 0 && lk.lit) { var p = project(lk.alt, lk.az); pos = { x: p.x, y: p.y, lit: true, vis: p.vis }; }
+    }
+    if (!pos || !pos.vis) { issTrail.length = 0; return; }
+    issTrail.push({ x: pos.x, y: pos.y });
+    if (issTrail.length > 60) issTrail.shift();
+    for (var i = 1; i < issTrail.length; i++) {
+      ctx.strokeStyle = 'rgba(230,235,255,' + (i / issTrail.length * 0.35).toFixed(3) + ')';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.moveTo(issTrail[i - 1].x, issTrail[i - 1].y); ctx.lineTo(issTrail[i].x, issTrail[i].y); ctx.stroke();
+    }
+    var hg = ctx.createRadialGradient(pos.x, pos.y, 0, pos.x, pos.y, 14);
+    hg.addColorStop(0, 'rgba(245,248,255,0.5)'); hg.addColorStop(1, 'rgba(245,248,255,0)');
+    ctx.fillStyle = hg; ctx.fillRect(pos.x - 14, pos.y - 14, 28, 28);
+    ctx.fillStyle = 'rgba(250,252,255,0.95)';
+    ctx.beginPath(); ctx.arc(pos.x, pos.y, 2.2, 0, 6.283); ctx.fill();
+    ctx.font = '600 10px Manrope, Arial, sans-serif'; ctx.textAlign = 'left';
+    ctx.fillStyle = 'rgba(220,228,245,0.7)';
+    ctx.fillText('ISS', pos.x + 8, pos.y - 6);
+  }
+
+  window.SKY = {
+    init: init,
+    set: function (o) {
+      for (var k in o) if (o.hasOwnProperty(k) && !(typeof o[k] === 'number' && isNaN(o[k]))) st[k] = o[k];
+      if ('forceHour' in o || 'realSky' in o || 'facing' in o || 'sea' in o || 'labels' in o || ('night' in o && o.night !== st._n)) { lastStarDraw = 0; st._n = o.night; }
+    },
+    pause: function (p) { running = !p; },
+    calm: function (c) { calm = !!c; },
+    level: function () { return lvl; },
+    quality: function () { return HQ ? 3 : Q; },
+    hq: function () { return HQ; },
+    state: st
+  };
+})();

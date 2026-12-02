@@ -1,0 +1,983 @@
+/*
+ * Telly Trivia: a big Saturday-night quiz show for the lounge room, hosted by Dex (the TV with a bow tie).
+ *  - Everyone plays at once on their own controller or phone (the phone turns into four big answer buttons),
+ *    or pass the remote: up to 4 players take turns on one remote.
+ *  - A show is made of rounds: Warm-Up, Buzzer Race, Pickpocket, Hot Fuse and the Double or Nothing finale
+ *    (solo shows get Beat the Clock and Streak Street instead of the head-to-head rounds).
+ *  - 10, 20 or 50 questions, or Endless. Questions come fresh from games/quiz-feed.js and never repeat on this TV.
+ *  - The studio: an LED video wall, chase-light arch, moving beams, a follow spot, player podiums with buzzer
+ *    lights and LED scores, camera moves between shots, drumroll reveals, crowd reactions and a winner's ceremony.
+ *    The heavy touches only run with the arcade's High effects (ARCADE.fxHigh()); every extra has a switch in
+ *    the show's Studio settings (lobby or pause menu).
+ * The arcade shell (games/arcade.js) owns the keys and calls GAMES_QUIZ.input({src, kind, act}).
+ * Controllers and phones answer directly: A, B, X, Y = answers A, B, C, D (colours match the buttons).
+ */
+(function () {
+  'use strict';
+  var COLORS = ['#ff4f7b', '#3fa9ff', '#ffc83d', '#38e8a0'];
+  var NAMES = ['Player 1', 'Player 2', 'Player 3', 'Player 4'];
+  var TILE = ['#25d98f', '#ff3d6e', '#3d8bff', '#ffb52e'];   // A green, B red, C blue, D yellow: same as the controller buttons
+  var LETTER = ['A', 'B', 'C', 'D'];
+  var PADANS = { A: 0, B: 1, X: 2, Y: 3 };
+  var CAT_ICON = { 'Aussie': '🦘', 'Sport': '🏉', 'Science': '🔬', 'Geography': '🌏', 'Movies & TV': '🎬', 'Music': '🎸', 'History': '🏛️', 'Food & Drink': '🍍', 'Brain Teasers': '🧠',
+    'Arts & Books': '📚', 'People & Places': '🌆', 'Games': '🎮', 'Animals': '🐨' };
+  var LENS = [10, 20, 50, 0], DIFFS = ['family', 'mixed', 'brainy'], DIFFNAME = { family: 'Family', mixed: 'Mixed', brainy: 'Brainy' };
+
+  // ---------- the rounds ----------
+  var ROUNDS = {
+    warm: { name: 'Warm-Up', rule: 'Everyone answers. The quicker you are, the more you score.', secs: 20, say: ['Let\'s warm up those brains!', 'Nice and easy to start. Quick answers score more!', 'Round one! Limber up, everybody.', 'We start with a gentle warm-up. Speed earns points!'] },
+    race: { name: 'Buzzer Race', rule: 'First right answer takes 1000. A wrong answer costs 250 and locks you out.', secs: 15, say: ['Fingers on buzzers! First right answer wins it.', 'It\'s a race! Be quick, but be right.', 'Buzzer Race! Hesitate and you lose.', 'Only the fastest finger scores here!'] },
+    steal: { name: 'Pickpocket', rule: 'Right answers score 500. The quickest right answer also pinches 300 from the leader.', secs: 18, say: ['Pickpocket round! Fastest right answer robs the leader.', 'Watch your pockets, leader!', 'Time for a little light thievery!', 'Be quick and you can rob the leader blind!'] },
+    fuse: { name: 'Hot Fuse', rule: 'One player holds the bomb. Answer right to pass it on. Holding it at the bang costs 1000.', secs: 15, say: ['Here\'s the bomb! Answer right to get rid of it.', 'Hot Fuse! Don\'t be holding this when it goes bang.', 'Careful now. This thing is ticking!', 'Pass the parcel, but the parcel explodes!'] },
+    clock: { name: 'Beat the Clock', rule: 'Only 10 seconds a question, but a lightning answer can score 1500.', secs: 10, say: ['Ten seconds a question. Go go go!', 'Beat the clock! Speed is everything now.', 'The clock is ticking faster now!', 'Lightning round! Don\'t blink.'] },
+    streak: { name: 'Streak Street', rule: 'Every right answer in a row is worth more: 300, 600, 900 and up.', secs: 18, say: ['Streak Street! String them together for big points.', 'Keep the streak alive and the points pile up!', 'Every right answer in a row is worth more!', 'Welcome to Streak Street. Don\'t break the chain!'] },
+    double: { name: 'Double or Nothing', rule: 'The finale. Right answers score double. Wrong answers cost 500.', secs: 20, say: ['The grand finale! Double points, but wrong answers hurt.', 'Double or Nothing! This is where shows are won and lost.', 'Big points, big risks. It\'s the finale!', 'Everything doubles now. Nerves of steel, please!'] }
+  };
+  function plan(total, multi, turns) {
+    var mid = turns ? ['streak', 'steal'] : multi ? ['race', 'steal', 'fuse'] : ['clock', 'streak'];
+    if (!total) return { endless: true, mid: mid.concat(['warm']), size: 6 };   // endless: rounds of 6, round and round
+    var n = total <= 10 ? 3 : total <= 20 ? 5 : 7, types = ['warm'];
+    for (var i = 0; i < n - 2; i++) types.push(mid[i % mid.length]);
+    types.push('double');
+    var out = [], left = total;
+    for (var k = 0; k < types.length; k++) { var sz = Math.round(left / (types.length - k)); out.push({ type: types[k], size: sz }); left -= sz; }
+    return { rounds: out };
+  }
+
+  // ---------- host lines ----------
+  var SAY = {
+    hello: ['Good evening, lounge room! I\'m Dex, and this is Telly Trivia!', 'Welcome to the show! I\'m Dex. Brains on, thumbs ready!', 'Lights, camera, questions! I\'m Dex, your host.',
+      'Hello hello! Dex here, freshly polished and ready to quiz!', 'Welcome to the biggest quiz show in the lounge room!'],
+    idle: ['Plenty of room on stage! Press A to join.', 'Grab a controller, there\'s a podium with your name on it.', 'Phones work too. Scan the code on the arcade screen!',
+      'Pick a show length, then let\'s roll!', 'I\'ve polished my bow tie for this.', 'The studio lights are warm and so are my circuits!', 'Don\'t be shy! Press OK or A to join.'],
+    join: ['Welcome, {n}!', 'Here comes {n}!', '{n} joins the show!', 'Give it up for {n}!', '{n} steps up to the podium!', 'Make some noise for {n}!'],
+    go: ['Let\'s play Telly Trivia!', 'Contestants ready? Let\'s go!', 'Roll the titles! It\'s showtime!'],
+    one: ['{n} gets it!', 'Correct! {n} is on fire.', 'Nailed it, {n}!', 'That\'s the one, {n}!', '{n}, you little ripper!', 'Only {n} knew that one!', 'Take a bow, {n}!'],
+    some: ['{n} was quickest. Well played!', 'Nice one, {n}!', 'A few of you knew that one.', 'Good stuff! {n} got there first.', 'Some sharp minds out there!'],
+    all: ['Everyone got it! Too easy?', 'Clean sweep! Nobody fooled.', 'All correct. I\'ll make the next one harder.', 'A full house of right answers!', 'Look at you lot. Geniuses, the lot of you!'],
+    none: ['Ooh, nobody got that one!', 'Tough crowd. Tough question.', 'Not a single taker! The answer was {a}.', 'Stumped! It was {a}.', 'That one fooled everybody. It was {a}!'],
+    soloRight: ['Correct!', 'Yes! Spot on.', 'Too easy for you!', 'Brilliant!', 'Right again!', 'You know your stuff!', 'Nailed it!'],
+    soloWrong: ['Not this time. It was {a}.', 'So close! It was {a}.', 'Oops! The answer was {a}.', 'Ah, no. It was {a}.', 'Unlucky! {a} was the one.'],
+    race: ['{n} was quickest on the buzzer!', 'Lightning fingers from {n}!', '{n} wins the race!', 'What a buzz from {n}!', '{n} beat everyone to it!'],
+    buzz: ['{n} buzzes in!', 'And {n} hits the buzzer!', '{n} goes for it!'],
+    steal: ['{n} pinches 300 from {v}!', 'Sneaky! {n} robs {v}.', '{v}, check your pockets. {n} took 300!', 'Daylight robbery! {n} takes 300 off {v}.'],
+    pass: ['{n} passes the bomb to {v}!', 'Phew! {n} is safe. Over to you, {v}!', 'Hot potato! It\'s {v}\'s problem now.'],
+    boom: ['BOOM! Sorry {n}, that one\'s on you.', 'Kaboom! {n} was left holding it.', 'Ka-blam! There goes 1000 from {n}.'],
+    lead: ['{n} takes the lead!', 'New leader: {n}!', 'And {n} goes to the top!'],
+    streak: ['{n} is on fire! {k} in a row!', '{k} straight for {n}! Someone stop them!', 'Streak alert! {n} has {k} in a row!'],
+    close: ['Only {d} points in it!', 'Neck and neck! Just {d} points between the top two!', 'What a race! The gap is {d} points.'],
+    half: ['We\'re halfway through the show!', 'Halfway there! It\'s anyone\'s game.', 'Half time! Scores are looking spicy.'],
+    last: ['Last question of the show! Everything to play for!', 'Final question! Make it count!', 'This is it. The very last question!'],
+    timeup: ['Time\'s up!', 'Pencils down! Time\'s up!', 'And that\'s time!'],
+    tease: ['Let\'s see…', 'The answer is…', 'Drumroll please…', 'Moment of truth…', 'Is it right? Let\'s find out…', 'And the answer is…'],
+    check: ['That\'s {k} questions! Keep going, or pause to finish the show.', '{k} down and counting!', '{k} questions! Still going strong.'],
+    build: ['The scores are in…', 'It all comes down to this…', 'Let\'s find out who takes the crown…'],
+    third: ['In third place… {n}!', 'Taking bronze… {n}!'],
+    second: ['In second place… {n}!', 'Runner-up… {n}!'],
+    win: ['And the winner of Telly Trivia is… {n}!', 'Give it up for our champion, {n}!', 'Tonight\'s Telly Trivia champion is… {n}!'],
+    tie: ['It\'s a tie! What a show!', 'We can\'t split them. It\'s a tie!'],
+    solo: ['What a show! You scored {s}.', 'That\'s a wrap! {s} points.'],
+    cat: {
+      'Aussie': ['Fair dinkum, an Aussie one!', 'This one\'s from our own backyard!', 'Straight from down under!'],
+      'Sport': ['Sport! Warm up those hamstrings.', 'A sporty one coming up!', 'Grab your footy boots!'],
+      'Science': ['Science time. Lab coats on!', 'Brains at the ready, it\'s science!'],
+      'Geography': ['Grab your passports!', 'Let\'s go globetrotting!', 'Map out this one!'],
+      'Movies & TV': ['Lights, camera, question!', 'Straight from the big screen!', 'Popcorn ready?'],
+      'Music': ['Turn it up, it\'s music!', 'Let\'s get musical!'],
+      'History': ['Back in time we go!', 'A history lesson!'],
+      'Food & Drink': ['Something tasty for you!', 'Ooh, I\'m hungry already.'],
+      'Brain Teasers': ['Brain teaser! Think carefully…', 'Time to flex the noggin!', 'Put your thinking caps on!'],
+      'Arts & Books': ['A bit of culture now!', 'For the bookworms!'],
+      'Games': ['Gamers, this one\'s yours!', 'Press start on this one!'],
+      'Animals': ['Wildlife time!', 'A creature feature!', 'Calling all animal lovers!'],
+      'People & Places': ['Around the world we go!']
+    }
+  };
+  var recent = [];
+  function pick(a) {   // a fresh line: never one of the last dozen Dex said
+    var c = [], i; for (i = 0; i < a.length; i++) if (recent.indexOf(a[i]) < 0) c.push(a[i]);
+    var s = (c.length ? c : a)[Math.floor(Math.random() * (c.length || a.length))];
+    recent.push(s); if (recent.length > 12) recent.shift();
+    return s;
+  }
+  function fill(s, o) { return s.replace(/\{(\w)\}/g, function (m, k) { return o[k] != null ? o[k] : ''; }); }
+
+  var root = null, onExit = null, ctx = null, st = null, timers = [], raf = null, SPD = 1;
+  // every studio extra can be switched off (lobby or pause > Studio settings)
+  var opts = { len: 10, diff: 'mixed', voice: true, cam: true, lights: true, crowd: true, drama: true, online: true };
+  try { var so = JSON.parse(localStorage.getItem('quiz.opts') || 'null'); if (so) for (var k in so) if (so.hasOwnProperty(k)) opts[k] = so[k]; } catch (e) { }
+  function saveOpts() { try { localStorage.setItem('quiz.opts', JSON.stringify(opts)); } catch (e) { } }
+
+  function $(sel) { return root.querySelector(sel); }
+  function $$(sel) { return root.querySelectorAll(sel); }
+  function initial(n) { var m = /^Player (\d)$/.exec(n); return m ? m[1] : esc(n.charAt(0).toUpperCase()); }
+  function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+  function later(fn, ms) { var t = setTimeout(fn, ms / SPD); timers.push(t); return t; }
+  function clearTimers() { for (var i = 0; i < timers.length; i++) { clearTimeout(timers[i]); clearInterval(timers[i]); } timers = []; }
+  function AR() { return window.ARCADE; }
+  function hi() { var A = AR(); try { return A && A.fxHigh ? !!A.fxHigh() && !(A.lean && A.lean()) : true; } catch (e) { return false; } }
+  // the Fire TV app eases effects when frames run late: the camera holds still then (the costliest part of the show)
+  function eased() { try { var D = window.TELLY_DEVICE; return !!(D && D.perf && D.perf.level === 'eased'); } catch (e) { return false; } }
+  function camOn() { return opts.cam && hi() && !eased(); }
+  try { window.addEventListener('tellyperf', function () { if (root) fxFlags(); }); } catch (e) { }
+  function restart(el, cls) { if (!el) return; el.className = el.className.replace(new RegExp('\\s*\\b' + cls + '\\b', 'g'), ''); void el.offsetWidth; el.className += ' ' + cls; }
+  function setCls(el, cls, on) { if (!el) return; var has = (' ' + el.className + ' ').indexOf(' ' + cls + ' ') >= 0; if (on && !has) el.className += ' ' + cls; else if (!on && has) el.className = (' ' + el.className + ' ').replace(' ' + cls + ' ', ' ').replace(/^\s+|\s+$/g, ''); }
+
+  // ---------- sound ----------
+  var ac = null;
+  function tone(freq, dur, type, vol, when) {
+    try {
+      if (AR() && AR().muted) return;
+      if (!ac) { var AC = window.AudioContext || window.webkitAudioContext; if (!AC) return; ac = new AC(); }
+      var t0 = ac.currentTime + (when || 0), o = ac.createOscillator(), g = ac.createGain();
+      o.type = type || 'sine'; o.frequency.value = freq;
+      g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(vol || 0.12, t0 + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      o.connect(g); g.connect(ac.destination); o.start(t0); o.stop(t0 + dur + 0.05);
+    } catch (e) { }
+  }
+  function nop() { }
+  // the synth lines are only a fallback for the first split second, before the sound pack has loaded
+  var SFX = {
+    move: function () { tone(660, 0.07, 'triangle', 0.05); },
+    lock: function () { tone(520, 0.1, 'square', 0.05); tone(780, 0.12, 'square', 0.05, 0.08); },
+    tick: function () { tone(1200, 0.05, 'square', 0.04); },
+    right: function () { tone(523, 0.18, 'triangle', 0.12); tone(659, 0.18, 'triangle', 0.12, 0.12); tone(784, 0.35, 'triangle', 0.12, 0.24); },
+    wrong: function () { tone(180, 0.45, 'sawtooth', 0.07); },
+    spin: function () { tone(900 + Math.random() * 300, 0.04, 'square', 0.03); },
+    fanfare: function () { var n = [523, 659, 784, 1046, 784, 1046]; for (var i = 0; i < n.length; i++) tone(n[i], 0.3, 'triangle', 0.12, i * 0.14); },
+    buzz: function () { tone(140, 0.3, 'square', 0.1); tone(147, 0.3, 'sawtooth', 0.08); },
+    sting: function () { tone(392, 0.15, 'triangle', 0.1); tone(523, 0.15, 'triangle', 0.1, 0.1); tone(784, 0.5, 'triangle', 0.12, 0.2); },
+    boom: function () { tone(60, 0.9, 'sawtooth', 0.2); tone(90, 0.6, 'square', 0.12, 0.02); },
+    whoosh: function () { tone(300, 0.3, 'sine', 0.05); },
+    steal: function () { tone(880, 0.08, 'square', 0.06); tone(660, 0.08, 'square', 0.06, 0.08); tone(1320, 0.2, 'square', 0.06, 0.16); },
+    fuse: function () { tone(2400, 0.03, 'square', 0.02); },
+    // the 2026-11-27 show pack (games-source/audio/quizfx.py)
+    roll: function () { for (var i = 0; i < 16; i++) tone(200, 0.04, 'square', 0.02 + i * 0.003, i * 0.075); },
+    hit: function () { tone(262, 0.8, 'sawtooth', 0.08); tone(392, 0.8, 'sawtooth', 0.06); tone(523, 0.8, 'triangle', 0.08); },
+    round: function () { SFX.sting(); },
+    buzzin: function (o) { tone(880 * ((o && o.rate) || 1), 0.15, 'triangle', 0.08); },
+    count: nop, swish: function () { tone(400, 0.2, 'sine', 0.03); }, spot: function () { tone(110, 0.2, 'square', 0.06); }, fire: nop,
+    cheer: nop, clap: nop, aww: nop, ooh: nop
+  };
+  var PACK = { boom: 'tw_boom' }, CROWD = { cheer: 1, clap: 1, aww: 1, ooh: 1 };
+  var NEWSND = ['qz_roll', 'qz_hit', 'qz_round', 'qz_buzzin', 'qz_count', 'qz_swish', 'qz_cheer', 'qz_clap', 'qz_aww', 'qz_ooh', 'qz_spot', 'qz_fire'];
+  (function () {
+    for (var k in SFX) if (SFX.hasOwnProperty(k)) (function (k, f) {
+      SFX[k] = function (o) {
+        if (CROWD[k] && !opts.crowd) return;
+        var A = AR(), n = PACK[k] || ('qz_' + k);
+        if (A && A.play && A.play(n, o || { vary: k === 'spin' || k === 'fuse' || k === 'count' ? 0.05 : 0 })) return;
+        f(o);
+      };
+    })(k, SFX[k]);
+  })();
+  var THEME = { track: 'mu_qz_theme', bpm: 120, xfade: 0.8 }, BED = { track: 'mu_qz_think', bpm: 100, xfade: 0.6 }, FINALE = { track: 'mu_qz_final', bpm: 128, xfade: 0.6 };
+  var curMusic = null;
+  function music(p) { if (curMusic === p) return; curMusic = p; var A = AR(); if (A && A.music) try { A.music(p, p.bpm); } catch (e) { } }
+  function tempo(b) { var A = AR(); if (A && A.musicTempo) try { A.musicTempo(b); } catch (e) { } }
+
+  // ---------- Dex, the host ----------
+  var HOST_SVG = '<svg viewBox="0 0 200 230" class="dex-svg"><defs>' +
+    '<linearGradient id="dxB" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff7ac8"/><stop offset="1" stop-color="#8a3dff"/></linearGradient>' +
+    '<radialGradient id="dxS" cx=".5" cy=".4" r=".7"><stop offset="0" stop-color="#1b2a6b"/><stop offset="1" stop-color="#070b24"/></radialGradient></defs>' +
+    '<g class="dex-arm dex-arm-l"><path d="M22 120 Q-4 128 -6 150" stroke="#8a3dff" stroke-width="9" fill="none" stroke-linecap="round"/><circle cx="-6" cy="154" r="11" fill="#fff"/></g>' +
+    '<g class="dex-arm dex-arm-r"><path d="M178 120 Q204 128 206 150" stroke="#8a3dff" stroke-width="9" fill="none" stroke-linecap="round"/><circle cx="206" cy="154" r="11" fill="#fff"/></g>' +
+    '<g class="dex-ant"><line x1="100" y1="44" x2="70" y2="8" stroke="#d9d4ff" stroke-width="5" stroke-linecap="round"/><line x1="100" y1="44" x2="134" y2="12" stroke="#d9d4ff" stroke-width="5" stroke-linecap="round"/>' +
+    '<circle class="dex-bulb" cx="70" cy="8" r="7" fill="#ffd36b"/><circle class="dex-bulb b2" cx="134" cy="12" r="7" fill="#7af7ff"/></g>' +
+    '<rect x="14" y="40" width="172" height="140" rx="34" fill="url(#dxB)"/><rect x="14" y="40" width="172" height="140" rx="34" fill="none" stroke="rgba(255,255,255,.35)" stroke-width="3"/>' +
+    '<rect x="32" y="56" width="136" height="104" rx="24" fill="url(#dxS)"/><rect x="32" y="56" width="136" height="104" rx="24" fill="none" stroke="#7af7ff" stroke-opacity=".5" stroke-width="2"/>' +
+    '<g class="dex-eyes"><ellipse class="dex-eye" cx="76" cy="98" rx="12" ry="15" fill="#7af7ff"/><ellipse class="dex-eye" cx="124" cy="98" rx="12" ry="15" fill="#7af7ff"/>' +
+    '<circle cx="80" cy="92" r="4" fill="#fff"/><circle cx="128" cy="92" r="4" fill="#fff"/></g>' +
+    '<g class="dex-happy"><path d="M62 100 Q76 84 90 100" stroke="#7af7ff" stroke-width="7" fill="none" stroke-linecap="round"/><path d="M110 100 Q124 84 138 100" stroke="#7af7ff" stroke-width="7" fill="none" stroke-linecap="round"/></g>' +
+    '<g class="dex-wow"><circle cx="76" cy="96" r="16" fill="none" stroke="#7af7ff" stroke-width="6"/><circle cx="124" cy="96" r="16" fill="none" stroke="#7af7ff" stroke-width="6"/><circle cx="76" cy="96" r="5" fill="#fff"/><circle cx="124" cy="96" r="5" fill="#fff"/></g>' +
+    '<path class="dex-smile" d="M78 128 Q100 146 122 128" stroke="#ff9ad5" stroke-width="6" fill="none" stroke-linecap="round"/>' +
+    '<ellipse class="dex-talk" cx="100" cy="134" rx="16" ry="10" fill="#ff9ad5"/>' +
+    '<ellipse class="dex-oh" cx="100" cy="134" rx="10" ry="13" fill="none" stroke="#ff9ad5" stroke-width="6"/>' +
+    '<circle cx="46" cy="170" r="4" fill="#ffd36b"/><circle cx="60" cy="170" r="4" fill="#7af7ff"/>' +
+    '<path d="M100 196 L72 182 L72 210 Z M100 196 L128 182 L128 210 Z" fill="#ffd36b"/><circle cx="100" cy="196" r="8" fill="#ffb52e"/>' +
+    '<rect x="60" y="178" width="12" height="40" rx="6" fill="#5a2aa8"/><rect x="128" y="178" width="12" height="40" rx="6" fill="#5a2aa8"/></svg>';
+  var voice = null, sayT = 0, dexPos = 'corner', dexMood = '';
+  function pickVoice() {
+    try {
+      var vs = window.speechSynthesis.getVoices(), best = null, score = -1;
+      for (var i = 0; i < vs.length; i++) {
+        var v = vs[i], s = 0; if (!/^en/i.test(v.lang)) continue;
+        if (/en.AU/i.test(v.lang)) s += 4; else if (/en.GB/i.test(v.lang)) s += 3; else s += 1;
+        if (/natural|neural|premium|enhanced|google/i.test(v.name)) s += 3;
+        if (s > score) { score = s; best = v; }
+      }
+      voice = best;
+    } catch (e) { voice = null; }
+  }
+  try { if (window.speechSynthesis) { pickVoice(); window.speechSynthesis.onvoiceschanged = pickVoice; } } catch (e) { }
+  function hostCls(extra) { return 'dex at-' + dexPos + (dexMood ? ' ' + dexMood : '') + (extra ? ' ' + extra : ''); }
+  // where Dex stands: corner (during questions), big (round cards, ceremony), lobby, final
+  function moveDex(pos) { dexPos = pos; var h = root && $('.dex'); if (h) h.className = hostCls(/\bon\b/.test(h.className) ? 'on talk' : ''); }
+  // a quick gesture: cheer (arms up), point, wow (eyes wide), jump
+  function gesture(g, ms) { var h = root && $('.dex'); if (!h) return; dexMood = g; h.className = hostCls(/\bon\b/.test(h.className) ? 'on talk' : ''); later(function () { if (dexMood === g) { dexMood = ''; var x = root && $('.dex'); if (x) x.className = hostCls(/\bon\b/.test(x.className) ? 'on talk' : ''); } }, ms || 1400); }
+  // Dex says something: a speech bubble, a talking mouth and (when the TV can) his voice. quiet: bubble only.
+  function say(text, mood, ms, quiet) {
+    var h = root && $('.dex'); if (!h) return;
+    var b = h.querySelector('.dex-say'); b.textContent = text;
+    if (mood) dexMood = mood === 'happy' || mood === 'oh' || mood === 'cheer' || mood === 'wow' || mood === 'point' ? mood : '';
+    h.className = hostCls('on talk');
+    clearTimeout(sayT);
+    var dur = ms || Math.max(2200, text.length * 70);
+    sayT = setTimeout(function () { if (h.parentNode) { if (dexMood === 'oh' || dexMood === 'wow') dexMood = ''; h.className = hostCls(); } }, dur / SPD);
+    if (!quiet && opts.voice && window.speechSynthesis && window.SpeechSynthesisUtterance) {
+      try {
+        window.speechSynthesis.cancel();
+        var u = new SpeechSynthesisUtterance(text.replace(/\.\.\.|…/g, ', '));
+        if (voice) u.voice = voice; u.rate = 1.06; u.pitch = 1.15; u.volume = 0.9;
+        window.speechSynthesis.speak(u);
+      } catch (e) { }
+    }
+  }
+  function hush() { try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch (e) { } }
+
+  // ---------- the studio set ----------
+  function setHtml() {
+    var bulbs = '', i;
+    for (i = 0; i < 28; i++) bulbs += '<i style="left:' + (50 + 46 * Math.cos(Math.PI * (1 - i / 27))).toFixed(2) + '%;top:' + (100 - 92 * Math.sin(Math.PI * i / 27)).toFixed(2) + '%;-webkit-animation-delay:' + (-(i % 4) * 0.22).toFixed(2) + 's;animation-delay:' + (-(i % 4) * 0.22).toFixed(2) + 's"></i>';
+    var lamps = ''; for (i = 0; i < 8; i++) lamps += '<i style="left:' + (120 + i * 240) + 'px"></i>';
+    return '<div class="qz-wall"><div class="qz-wall-move"></div><div class="qz-wall-grid"></div><div class="qz-wall-word">TELLY TRIVIA</div></div>' +
+      '<div class="qz-arch"><div class="qz-arch-ring"></div><div class="qz-bulbs">' + bulbs + '</div></div>' +
+      '<div class="qz-truss"><div class="qz-truss-bar"></div>' + lamps + '</div>' +
+      '<div class="qz-beams"><i></i><i></i><i></i><i></i><i></i><i></i></div>' +
+      '<div class="qz-floor"><div class="qz-floor-ring r1"></div><div class="qz-floor-ring r2"></div><div class="qz-floor-shine"></div></div>' +
+      '<div class="qz-pods"></div>';
+  }
+  function theme(t) { var q = root && $('.qz'); if (!q) return; q.className = q.className.replace(/\s*th-\w+/g, '') + ' th-' + t; }
+  function frame(inner, th) {
+    root.innerHTML = '<div class="qz th-' + th + (hi() ? ' qz-hi' : ' qz-lite') + (camOn() ? ' qz-cam' : '') + (opts.lights ? ' qz-lights' : '') + '">' +
+      '<div class="qz-scene"><div class="qz-crane">' + setHtml() + '</div></div>' +
+      '<div class="qz-shade"></div><div class="qz-spot"></div>' +
+      '<div class="qz-gfx"><div class="qz-top"><div class="qz-logo">TELLY<b>TRIVIA</b></div><div class="qz-count"></div></div>' + inner + '</div>' +
+      '<div class="qz-round"></div>' +
+      '<div class="' + hostCls() + '"><div class="dex-body">' + HOST_SVG + '</div><div class="dex-say"></div></div>' +
+      '<div class="qz-boom"></div><div class="qz-wipe"><i></i><i></i></div><div class="qz-flash"></div><div class="qz-pause"></div><div class="qz-panel"></div></div>';
+  }
+  function fxFlags() {   // effects can be changed in the arcade's Sound menu while we play
+    var q = root && $('.qz'); if (!q) return;
+    setCls(q, 'qz-hi', hi()); setCls(q, 'qz-lite', !hi()); setCls(q, 'qz-cam', camOn()); setCls(q, 'qz-lights', opts.lights);
+    if (!camOn()) cam('wide');
+  }
+  // camera: the set and podiums move like a studio crane camera; the graphics stay put on top
+  function cam(shot, i) {
+    var sc = root && $('.qz-scene'); if (!sc) return;
+    var o = '50% 50%', t = 'none';
+    if (camOn()) {
+      if (shot === 'push') { o = '50% 92%'; t = 'scale(1.05)'; }
+      else if (shot === 'pod') { o = podX(i) + 'px 1080px'; t = 'scale(1.12)'; }
+      else if (shot === 'host') { o = '360px 560px'; t = 'scale(1.1)'; }
+      else if (shot === 'low') { o = '50% 100%'; t = 'scale(1.08)'; }
+    }
+    sc.style.webkitTransformOrigin = o; sc.style.transformOrigin = o; sc.style.webkitTransform = t; sc.style.transform = t;
+  }
+  function wipe(snd) { if (snd !== false) SFX.swish(); restart($('.qz-wipe'), 'go'); }
+  function flash(color) { var f = $('.qz-flash'); if (!f) return; f.style.background = color || '#fff'; restart(f, 'go'); }
+  function spot(i, on) {
+    var s = $('.qz-spot'); if (!s) return;
+    if (!on) { setCls(s, 'on', false); return; }
+    var x = i < 0 ? 960 : podX(i);
+    s.style.left = (x - 260) + 'px'; setCls(s, 'on', true);
+  }
+  function dim(on) { setCls($('.qz'), 'dim', on); }
+
+  // ---------- podiums ----------
+  var POD_W = 380, POD_GAP = 26;
+  function podX(i) { var n = Math.max(1, st && st.podN || 1), tot = n * POD_W + (n - 1) * POD_GAP; return (1920 - tot) / 2 + i * (POD_W + POD_GAP) + POD_W / 2; }
+  function avatarHtml(p) {
+    var A = AR(), src = p.avatar && A && A.asset ? A.asset(p.avatar) : '';
+    return '<span>' + initial(p.name) + '</span>' + (src ? '<img src="' + esc(src) + '" alt="" onerror="this.style.display=\'none\'">' : '');
+  }
+  // build the row of podiums: list = players (lobby: 4 slots, some empty)
+  function buildPods(list, n) {
+    st.podN = n; var h = '';
+    for (var i = 0; i < n; i++) {
+      var p = list[i], x = podX(i) - POD_W / 2;
+      h += '<div class="qp' + (p ? '' : ' empty') + '" data-i="' + i + '" style="left:' + x + 'px;--c:' + (p ? p.color : 'rgba(255,255,255,.35)') + '">' +
+        '<div class="qp-av">' + (p ? avatarHtml(p) : '<span>+</span>') + '</div><div class="qp-crown">👑</div>' +
+        '<div class="qp-desk"><div class="qp-light"></div><div class="qp-name">' + (p ? esc(p.name) : 'Join in') + '</div>' +
+        '<div class="qp-score"><b>' + (p ? (p.shown || 0) : '') + '</b></div><div class="qp-tag">' + (p ? '' : 'Press OK or A') + '</div><div class="qp-front"></div></div>' +
+        '<div class="qp-pop"></div></div>';
+    }
+    h += '<div class="qz-bomb"><div class="qz-bomb-b"><span>💣</span></div><div class="qz-bomb-f"><i></i></div></div>';
+    var el = $('.qz-pods'); if (el) el.innerHTML = h;
+  }
+  function pod(i) { return root.querySelector('.qp[data-i="' + i + '"]'); }
+  function podTag(i, text, cls) {
+    var e = pod(i); if (!e) return;
+    e.querySelector('.qp-tag').textContent = text || '';
+    e.className = 'qp' + (cls ? ' ' + cls : '') + (/\bbuzz\b/.test(e.className) ? ' buzz' : '') + (/\bcounting\b/.test(e.className) ? ' counting' : '');
+  }
+  function popGain(i, text, good) {
+    var e = pod(i); if (!e) return; var p = e.querySelector('.qp-pop');
+    p.textContent = text; p.className = 'qp-pop ' + (good ? 'good' : 'bad'); void p.offsetWidth; p.className += ' go';
+  }
+  function buzzPod(i) { var e = pod(i); if (e) restart(e, 'buzz'); }
+
+  function profile(i) {
+    var p = null;
+    try { var ps = ctx && ctx.profiles && ctx.profiles(); p = ps && ps[i]; } catch (e) { }
+    return { id: p && p.id, name: (p && p.name) || NAMES[i], color: (p && p.color) || COLORS[i], avatar: p && p.avatar };
+  }
+  // a phone brings its owner's name: use their profile if one matches, else that name; never reuse a profile someone already has
+  function joinProfile(src, P) {
+    var A = window.ARCADE, pn = /^ph/.test(src) && A && A.phoneName ? A.phoneName(src) : '', ps = null, i, j, used = {};
+    try { ps = ctx && ctx.profiles && ctx.profiles(); } catch (e) { }
+    ps = ps || [];
+    for (i = 0; i < P.length; i++) { if (P[i].id) used[P[i].id] = 1; used['n:' + String(P[i].name).toLowerCase()] = 1; }
+    var col = COLORS[P.length % COLORS.length];
+    if (pn) {
+      for (i = 0; i < ps.length; i++) if (ps[i] && ps[i].name && ps[i].name.toLowerCase() === pn.toLowerCase() && !used[ps[i].id]) return { id: ps[i].id, name: ps[i].name, color: ps[i].color || col, avatar: ps[i].avatar };
+      if (!used['n:' + pn.toLowerCase()]) return { id: null, name: pn, color: col, avatar: null };
+    }
+    for (j = 0; j < ps.length; j++) { var q = ps[(P.length + j) % ps.length]; if (q && !used[q.id] && !used['n:' + String(q.name).toLowerCase()]) return { id: q.id, name: q.name, color: q.color || col, avatar: q.avatar }; }
+    return { id: null, name: NAMES[P.length] || ('Player ' + (P.length + 1)), color: col, avatar: null };
+  }
+  function srcName(s) { return s === 'remote' ? 'TV remote' : /^pad/.test(s) ? 'Controller' : /^ph/.test(s) ? (window.ARCADE && ARCADE.phoneName && ARCADE.phoneName(s) ? 'Phone · ' + ARCADE.phoneName(s) : 'Phone') : /^kb/.test(s) ? 'Keyboard' : 'Controller'; }
+  function direct(ev) { return ev.kind === 'pad' && PADANS.hasOwnProperty(ev.act); }   // controllers and phones answer with one press
+
+  // ---------- lobby: anyone presses OK or A to join. The first to join runs the menu. ----------
+  function lobby(keepPlayers) {
+    clearTimers(); hush();
+    st = { screen: 'lobby', players: keepPlayers || [], row: 0, shared: 1, host: null, podN: 4 };
+    if (keepPlayers) { st.host = keepPlayers[0].src; for (var i = 0; i < keepPlayers.length; i++) { keepPlayers[i].score = 0; keepPlayers[i].shown = 0; keepPlayers[i].streak = 0; } }
+    var F = window.QUIZ_FEED;
+    if (F && F.setOnline) F.setOnline(opts.online);
+    dexPos = 'lobby'; dexMood = '';
+    frame('<div class="qz-lobby"><div class="qz-title"><div class="qz-title-in"><span class="t1">Telly</span><span class="t2">Trivia</span></div>' +
+      '<p class="qz-sub">The lounge room quiz show · hosted by Dex · ' + ((F && F.online()) ? 'fresh questions every show, never repeated' : (F && F.bankSize ? F.bankSize() + '+ built-in questions, never repeated' : 'hundreds of questions')) + '</p></div>' +
+      '<div class="qz-menu"></div><p class="qz-hint"></p></div>', 'lobby');
+    buildPods(st.players, 4); drawLobby();
+    cam('wide');
+    curMusic = null; music(THEME);
+    if (F) F.start(opts.diff);
+    later(function () { if (st && st.screen === 'lobby') say(pick(SAY.hello), 'happy', 3600); }, 700);
+    (function idle() { later(function () { if (st && st.screen === 'lobby' && !st.panel) { if (!st.players.length || Math.random() < 0.5) say(pick(SAY.idle), 'happy', 3000, true); } idle(); }, 13000); })();
+  }
+  function drawLobby() {
+    var P = st.players, i;
+    for (i = 0; i < 4; i++) {
+      var e = pod(i), p = P[i];
+      if (!e) continue;
+      if (p && e.className.indexOf('empty') >= 0) { buildPods(P, 4); break; }
+      if (!p && e.className.indexOf('empty') < 0) { buildPods(P, 4); break; }
+    }
+    for (i = 0; i < P.length; i++) podTag(i, srcName(P[i].src) + (P[i].src === st.host ? ' · host' : ''), 'lit');
+    for (i = P.length; i < 4; i++) { var em = pod(i); if (em) em.className = 'qp empty' + (i === P.length ? ' next' : ''); }
+    var rows = menuRows(), m = '';
+    for (i = 0; i < rows.length; i++) m += '<div class="qz-row' + (i === st.row ? ' sel' : '') + (rows[i].id === 'go' ? ' go' : '') + '">' + rows[i].html + '</div>';
+    $('.qz-menu').innerHTML = P.length ? m : '<div class="qz-cta"><b>Press OK or A to join</b><span>Every remote, controller or phone gets its own podium</span></div>';
+    $('.qz-hint').innerHTML = !P.length ? 'One remote between you? Join, then choose how many share it.' :
+      'More players can still join · <b>▲ ▼</b> choose · <b>◀ ▶</b> change · <b>OK</b> start · <b>Back</b> leave';
+  }
+  function menuRows() {
+    var rows = [];
+    if (st.players.length === 1) rows.push({ id: 'shared', html: 'Players on this ' + (st.players[0].src === 'remote' ? 'remote' : 'controller') + '<em>‹ ' + st.shared + ' ›</em>' });
+    rows.push({ id: 'len', html: 'Show length<em>‹ ' + (opts.len ? opts.len + ' questions' : 'Endless') + ' ›</em>' });
+    rows.push({ id: 'diff', html: 'Questions<em>‹ ' + DIFFNAME[opts.diff] + ' ›</em>' });
+    rows.push({ id: 'studio', html: 'Studio settings<em>' + studioSummary() + ' ›</em>' });
+    rows.push({ id: 'go', html: '<strong>Start the show</strong>' });
+    return rows;
+  }
+  function studioSummary() { var n = 0, k = ['voice', 'cam', 'lights', 'crowd', 'drama', 'online']; for (var i = 0; i < k.length; i++) if (opts[k[i]]) n++; return n + ' of 6 on'; }
+  function cyc(arr, v, d) { var i = arr.indexOf(v); if (i < 0) i = 0; return arr[(i + d + arr.length) % arr.length]; }
+  function lobbyInput(ev) {
+    var P = st.players, i, a = ev.act;
+    if (st.panel) return panelInput(ev);
+    var joined = false; for (i = 0; i < P.length; i++) if (P[i].src === ev.src) joined = true;
+    if (!joined) {
+      if ((a === 'A' || direct(ev)) && P.length < 4 && st.shared === 1) {
+        var pr = joinProfile(ev.src, P);
+        P.push({ src: ev.src, id: pr.id, name: pr.name, color: pr.color, avatar: pr.avatar, score: 0, streak: 0 });
+        if (!st.host) st.host = ev.src;
+        SFX.buzzin({ rate: [1, 1.12, 1.26, 1.5][P.length - 1] }); SFX.clap();
+        st.row = menuRows().length - 1; drawLobby();
+        var e = pod(P.length - 1); if (e) restart(e, 'buzz');
+        spot(P.length - 1, true); later(function () { if (st && st.screen === 'lobby') spot(0, false); }, 1400);
+        say(fill(pick(SAY.join), { n: P[P.length - 1].name }), 'cheer', 1800, P.length === 1);
+      } else if ((a === 'B' || a === 'BACK') && !P.length) quit();
+      return;
+    }
+    if (ev.src !== st.host) return;
+    var rows = menuRows(), row = rows[st.row], d = a === 'R' ? 1 : -1;
+    if (a === 'U') st.row = Math.max(0, st.row - 1);
+    else if (a === 'D') st.row = Math.min(rows.length - 1, st.row + 1);
+    else if ((a === 'L' || a === 'R') && row.id === 'len') { opts.len = cyc(LENS, opts.len, d); saveOpts(); }
+    else if ((a === 'L' || a === 'R') && row.id === 'diff') { opts.diff = cyc(DIFFS, opts.diff, d); saveOpts(); if (window.QUIZ_FEED) QUIZ_FEED.start(opts.diff); }
+    else if ((a === 'A' || a === 'R') && row.id === 'studio') { openPanel(); SFX.move(); return; }
+    else if ((a === 'L' || a === 'R') && row.id === 'shared') st.shared = Math.max(1, Math.min(4, st.shared + d));
+    else if (a === 'A' || a === 'START') { if (row.id === 'go' || a === 'START') return startGame(); }
+    else if (a === 'B' || a === 'BACK') { if (P.length > 1) { P.pop(); } else { P.length = 0; st.host = null; st.shared = 1; } st.row = 0; buildPods(P, 4); }
+    else return;
+    SFX.move(); drawLobby();
+  }
+
+  // ---------- studio settings: every extra can be switched off ----------
+  var PANEL = [
+    { id: 'voice', label: 'Dex\'s voice', hint: 'Dex reads his lines out loud (where the TV can speak)' },
+    { id: 'cam', label: 'Camera moves', hint: 'The studio camera pushes in on podiums and the host (High effects only)' },
+    { id: 'lights', label: 'Studio lights', hint: 'Moving beams, the video wall and chase lights' },
+    { id: 'crowd', label: 'Crowd sounds', hint: 'Applause, cheers and the odd "aww" from the studio audience' },
+    { id: 'drama', label: 'Drumroll reveals', hint: 'A short drumroll before each answer is revealed' },
+    { id: 'online', label: 'Online questions', hint: 'Fresh questions from free trivia sites, plus the built-in bank' }
+  ];
+  function openPanel() { st.panel = { row: 0 }; drawPanel(); }
+  function closePanel() { st.panel = null; var p = $('.qz-panel'); if (p) p.className = 'qz-panel'; if (st.screen === 'lobby') drawLobby(); else drawPause(); }
+  function drawPanel() {
+    var h = '', i;
+    for (i = 0; i < PANEL.length; i++) h += '<div class="qz-row' + (i === st.panel.row ? ' sel' : '') + '">' + PANEL[i].label + '<em>' + (opts[PANEL[i].id] ? 'On' : 'Off') + '</em></div>';
+    h += '<div class="qz-row' + (st.panel.row === PANEL.length ? ' sel' : '') + '"><strong>Done</strong></div>';
+    var p = $('.qz-panel');
+    p.innerHTML = '<div class="qz-panel-in"><h2>Studio settings</h2><div class="qz-menu">' + h + '</div><p class="qz-hint">' + (st.panel.row < PANEL.length ? PANEL[st.panel.row].hint : 'Back to the show') +
+      (!hi() && st.panel.row === 1 ? ' · this TV is on Light effects, so the camera stays still' : '') + '</p></div>';
+    p.className = 'qz-panel show';
+  }
+  function panelInput(ev) {
+    var a = ev.act, r = st.panel.row;
+    if (a === 'U') st.panel.row = Math.max(0, r - 1);
+    else if (a === 'D') st.panel.row = Math.min(PANEL.length, r + 1);
+    else if ((a === 'A' || a === 'L' || a === 'R') && r < PANEL.length) {
+      var id = PANEL[r].id; opts[id] = !opts[id]; saveOpts();
+      if (id === 'voice') { if (opts.voice) say('Hello! Can you hear me?', 'happy', 1600); else hush(); }
+      if (id === 'online' && window.QUIZ_FEED && QUIZ_FEED.setOnline) QUIZ_FEED.setOnline(opts.online);
+      if (id === 'crowd' && opts.crowd) SFX.clap();
+      fxFlags();
+    } else if (a === 'A' || a === 'B' || a === 'BACK' || a === 'START') { SFX.move(); return closePanel(); }
+    else return;
+    SFX.move(); drawPanel();
+  }
+
+  // ---------- the show ----------
+  function startGame() {
+    var P = st.players;
+    if (P.length === 1 && st.shared > 1) {   // pass the remote: one source, several people taking turns
+      var src = P[0].src; P.length = 0;
+      for (var i = 0; i < st.shared; i++) { var pr = profile(i); P.push({ src: src, id: pr.id, name: pr.name, color: pr.color, avatar: pr.avatar, score: 0, streak: 0 }); }
+      st.turns = true;
+    } else st.turns = false;
+    for (var j = 0; j < P.length; j++) { P[j].score = 0; P[j].shown = 0; P[j].streak = 0; P[j].right = 0; P[j].best = 0; P[j].fast = 0; }
+    var total = opts.len;
+    if (st.turns && total) total = Math.ceil(total / P.length) * P.length;   // everyone gets the same number of goes
+    st.plan = plan(total, P.length > 1, st.turns); st.total = total;
+    st.ri = -1; st.rq = 0; st.qn = 0; st.screen = 'play';
+    hush(); dexPos = 'big'; dexMood = '';
+    frame('<div class="qz-cat off"><span class="qz-cat-ico"></span><span class="qz-cat-name"></span></div>' +
+      '<div class="qz-turn"></div>' +
+      '<div class="qz-q"><div class="qz-qtext"></div>' +
+      '<div class="qz-clock"><svg viewBox="0 0 120 120"><circle class="qz-clock-bg" cx="60" cy="60" r="52"/><circle class="qz-clock-fg" cx="60" cy="60" r="52"/></svg><b></b></div></div>' +
+      '<div class="qz-ans"></div><div class="qz-banner"></div>', 'warm');
+    buildPods(P, P.length);
+    for (j = 0; j < P.length; j++) podTag(j, '', 'lit');
+    wipe(); SFX.round(); cam('low');
+    say(pick(SAY.go), 'cheer', 1800);
+    later(nextRound, 1500);
+  }
+  function roundOf(i) {
+    var p = st.plan;
+    if (p.endless) return { type: i === 0 ? 'warm' : p.mid[(i - 1) % p.mid.length], size: p.size };
+    return p.rounds[i];
+  }
+  function nextRound() {
+    clearTimers();
+    st.ri++;
+    if (!st.plan.endless && st.ri >= st.plan.rounds.length) return finale();
+    st.round = roundOf(st.ri); st.rq = 0;
+    var R = ROUNDS[st.round.type];
+    if (st.round.type === 'fuse') {
+      var P = st.players, lead = 0; for (var i = 1; i < P.length; i++) if (P[i].score > P[lead].score) lead = i;
+      st.fuse = { left: st.round.size * 9000 * (0.75 + Math.random() * 0.5), max: 0, holder: lead, tickT: 0 }; st.fuse.max = st.fuse.left;
+    } else st.fuse = null;
+    st.phase = 'round';
+    theme(st.round.type); dim(false); spot(0, false);
+    var count = st.plan.endless ? 'Round ' + (st.ri + 1) : (st.ri === st.plan.rounds.length - 1 ? 'Final round' : 'Round ' + (st.ri + 1) + ' of ' + st.plan.rounds.length);
+    var letters = '', nm = R.name;
+    for (var c = 0; c < nm.length; c++) letters += nm.charAt(c) === ' ' ? ' ' : '<i style="-webkit-animation-delay:' + (0.35 + c * 0.035).toFixed(3) + 's;animation-delay:' + (0.35 + c * 0.035).toFixed(3) + 's">' + esc(nm.charAt(c)) + '</i>';
+    var card = $('.qz-round');
+    card.innerHTML = '<div class="qz-rc-streak s1"></div><div class="qz-rc-streak s2"></div><div class="qz-rc"><span>' + count + '</span><h2>' + letters + '</h2><p>' + R.rule + '</p></div>';
+    card.className = 'qz-round ' + st.round.type; void card.offsetWidth; card.className += ' show';
+    $('.qz-q').className = 'qz-q'; $('.qz-ans').innerHTML = ''; $('.qz-cat').className = 'qz-cat off'; $('.qz-count').innerHTML = ''; $('.qz-banner').className = 'qz-banner';
+    pods(); bombShow(); wipe(); SFX.round(); music(THEME); tempo(THEME.bpm);
+    moveDex('big'); cam('host'); flash('rgba(255,255,255,.55)');
+    say(pick(R.say), 'cheer', 3200);
+    later(function () { card.className = 'qz-round ' + st.round.type; moveDex('corner'); nextQuestion(true); }, 4300);
+  }
+  function nextQuestion(first) {
+    clearTimers();
+    if (st.rq >= st.round.size) return endRound();
+    st.rq++; st.qn++;
+    var F = window.QUIZ_FEED, Q = F ? F.next() : null;
+    if (!Q) return finale();
+    st.Q = Q;
+    var P = st.players, i;
+    st.active = st.turns ? (st.qn - 1) % P.length : -1;
+    for (i = 0; i < P.length; i++) { P[i].locked = false; P[i].choice = -1; P[i].cursor = 0; P[i].gain = null; P[i].answered = false; P[i].bonus = ''; P[i].out = false; }
+    st.phase = 'spin'; st.winner = -1; st.hurry = false;
+    var R = ROUNDS[st.round.type], last = !st.plan.endless && st.qn === st.total;
+    $('.qz-count').innerHTML = '<b>' + R.name + '</b> · ' + (st.plan.endless ? 'Question ' + st.qn : 'Question ' + st.qn + ' of ' + st.total);
+    $('.qz-q').className = 'qz-q'; $('.qz-ans').innerHTML = ''; $('.qz-banner').className = 'qz-banner';
+    $('.qz-qtext').textContent = '';
+    setCls($('.qz'), 'hurry', false); setCls($('.qz'), 'last', last); dim(false); spot(0, false);
+    if (!first) wipe();
+    cam(st.turns ? 'pod' : 'wide', st.active);
+    var turn = $('.qz-turn');
+    if (st.turns) { var ap = P[st.active]; turn.innerHTML = '<span style="color:' + ap.color + '">' + esc(ap.name) + '</span>, you\'re up'; turn.className = 'qz-turn show'; spot(st.active, true); }
+    else turn.className = 'qz-turn';
+    pods(); bombShow();
+    // what Dex says while the category reel spins
+    var line = '';
+    if (last) line = pick(SAY.last);
+    else if (!st.plan.endless && st.total >= 10 && st.qn - 1 === Math.floor(st.total / 2)) line = pick(SAY.half);
+    else if (st.qn > 1 && st.plan.endless && st.qn % 10 === 1) line = fill(pick(SAY.check), { k: st.qn - 1 });
+    if (line) say(line, last ? 'wow' : 'happy', 2600);
+    else if (!first && Math.random() < 0.4 && SAY.cat[Q.cat]) say(pick(SAY.cat[Q.cat]), 'happy', 1700, Math.random() < 0.5);
+    // category reel: flicks through the categories and lands on this question's
+    var cats = []; for (var c in CAT_ICON) if (CAT_ICON.hasOwnProperty(c)) cats.push(c);
+    var cat = $('.qz-cat'), n = 0, steps = 9;
+    cat.className = 'qz-cat spin';
+    (function flick() {
+      var name = n < steps ? cats[Math.floor(Math.random() * cats.length)] : Q.cat;
+      cat.querySelector('.qz-cat-ico').textContent = CAT_ICON[name] || '★';
+      cat.querySelector('.qz-cat-name').textContent = name;
+      SFX.spin();
+      if (n++ < steps) later(flick, 40 + n * n * 1.5);
+      else { cat.className = 'qz-cat landed'; later(showQuestion, 600); }
+    })();
+  }
+  function secs() { return ROUNDS[st.round.type].secs; }
+  function showQuestion() {
+    var Q = st.Q;
+    st.phase = 'answer';
+    $('.qz-turn').className = 'qz-turn';
+    var qt = $('.qz-qtext'); qt.textContent = Q.text;
+    qt.style.fontSize = Q.text.length > 110 ? '44px' : Q.text.length > 75 ? '50px' : Q.text.length > 45 ? '58px' : '66px';
+    $('.qz-q').className = 'qz-q in';
+    var html = '';
+    for (var i = 0; i < 4; i++) html += '<div class="qz-a" style="--t:' + TILE[i] + ';-webkit-transition-delay:' + (0.25 + i * 0.09) + 's;transition-delay:' + (0.25 + i * 0.09) + 's"><div class="qz-l">' + LETTER[i] + '</div><div class="qz-at">' + esc(Q.answers[i]) + '</div><div class="qz-dots"></div><div class="qz-shine"></div></div>';
+    $('.qz-ans').innerHTML = html;
+    var tiles = $$('.qz-a');
+    for (i = 0; i < 4; i++) { var t = tiles[i].querySelector('.qz-at'), L = Q.answers[i].length; t.style.fontSize = L > 34 ? '30px' : L > 26 ? '34px' : L > 18 ? '38px' : '44px'; }
+    st.t0 = Date.now() + 600; st.lastTick = secs();
+    setCls($('.qz-clock'), 'run', true);
+    pods(); music(BED); tempo(st.round.type === 'double' || st.round.type === 'clock' ? 120 : BED.bpm);
+    if (!st.turns) cam('push');
+    SFX.whoosh();
+    later(function () { cursors(); }, 40);
+    later(function () { for (var k = 0; k < tiles.length; k++) { tiles[k].style.webkitTransitionDelay = '0s'; tiles[k].style.transitionDelay = '0s'; } }, 1100);
+    st.lastT = Date.now();
+    var iv = setInterval(tickTimer, 100); timers.push(iv);
+  }
+  var RING = 326.7;
+  function tickTimer() {
+    if (st.paused) { st.lastT = Date.now(); return; }
+    var now = Date.now(), S = secs(), left = Math.max(0, S - (now - st.t0) * SPD / 1000), ck = $('.qz-clock');
+    var fg = ck.querySelector('.qz-clock-fg'); fg.style.strokeDashoffset = (RING * (1 - Math.min(1, left / S))).toFixed(1);
+    ck.querySelector('b').textContent = Math.ceil(left);
+    var hurry = left <= 5;
+    if (hurry !== st.hurry) { st.hurry = hurry; setCls(ck, 'hurry', hurry); setCls($('.qz'), 'hurry', hurry); }
+    var s = Math.ceil(left); if (s < st.lastTick && s <= 5 && s > 0) { st.lastTick = s; SFX.tick(); }
+    // the fuse burns while a question is open
+    var F = st.fuse, dt = (now - st.lastT) * SPD; st.lastT = now;
+    if (F && now > st.t0) {
+      F.left -= dt; bombShow();
+      F.tickT -= dt; if (F.tickT <= 0) { SFX.fuse(); F.tickT = F.left < 6000 ? 180 : F.left < 15000 ? 400 : 800; }
+      if (F.left <= 0) return boom();
+    }
+    if (left <= 0) reveal(true);
+  }
+  function bombShow() {
+    var b = root && $('.qz-bomb'); if (!b) return;
+    var F = st.fuse;
+    if (!F || st.phase === 'final') { b.className = 'qz-bomb'; return; }
+    b.style.left = (podX(F.holder) + POD_W / 2 - 110) + 'px';
+    var frac = Math.max(0, F.left / F.max);
+    b.querySelector('.qz-bomb-f i').style.width = (frac * 100).toFixed(1) + '%';
+    b.className = 'qz-bomb on' + (frac < 0.25 ? ' hot' : '');
+  }
+  function cursors() {
+    var tiles = $$('.qz-a'), P = st.players, i, j;
+    for (i = 0; i < tiles.length; i++) {
+      var dots = '', sel = false, base = 'qz-a in';
+      for (j = 0; j < P.length; j++) {
+        var p = P[j];
+        if (st.turns) { if (j === st.active && p.cursor === i && !p.locked && p.usesCursor) sel = true; continue; }
+        if (!p.locked && p.cursor === i && p.usesCursor) dots += '<i style="background:' + p.color + '">' + initial(p.name) + '</i>';
+      }
+      if (st.turns) { var ap = P[st.active]; tiles[i].className = base + (ap.locked && ap.choice === i ? ' chosen' : sel ? ' sel' : ''); }
+      else {
+        var solo = P.length === 1 && P[0].usesCursor;
+        tiles[i].className = base + (solo && !P[0].locked && P[0].cursor === i ? ' sel' : '') + (P.length === 1 && P[0].locked && P[0].choice === i ? ' chosen' : '') + (st.round.type === 'race' && outOn(i) ? ' out' : '');
+        tiles[i].querySelector('.qz-dots').innerHTML = P.length > 1 ? dots : '';
+      }
+    }
+  }
+  function outOn(i) { var P = st.players; for (var j = 0; j < P.length; j++) if (P[j].out && P[j].choice === i) return true; return false; }
+
+  // ---------- answering ----------
+  function playInput(ev) {
+    var a = ev.act;
+    if (st.phase === 'final') return finalInput(ev);
+    if (st.paused) return st.panel ? panelInput(ev) : pauseInput(ev);
+    if (a === 'BACK' || a === 'START') return pause();
+    if (st.phase !== 'answer') return;
+    var p = null, P = st.players, i;
+    if (st.turns) p = P[st.active];
+    else for (i = 0; i < P.length; i++) if (P[i].src === ev.src) p = P[i];
+    if (!p || p.locked) return;
+    if (direct(ev)) return lockIn(p, PADANS[a]);
+    var c = p.cursor; p.usesCursor = true;
+    if (a === 'L' || a === 'R') c = (c % 2 === 0 ? c + 1 : c - 1);
+    else if (a === 'U' || a === 'D') c = (c + 2) % 4;
+    else if (a === 'A') return lockIn(p, c);
+    else return;
+    p.cursor = c; SFX.move(); cursors();
+  }
+  function lockIn(p, c) {
+    var Q = st.Q, type = st.round.type, P = st.players, idx = P.indexOf(p);
+    p.locked = true; p.choice = c; p.answered = true; p.at = Date.now();
+    buzzPod(idx);
+    if (type === 'race' && !st.turns) {   // first right answer takes it; a wrong one is out
+      if (c === Q.right) {
+        p.gain = 1000; st.winner = idx; st.phase = 'buzz';
+        SFX.buzz(); flash(p.color); spot(idx, true); cam('pod', idx); dim(true);
+        var bn = $('.qz-banner'); bn.innerHTML = '<span style="--c:' + p.color + '">' + esc(fill(pick(SAY.buzz), { n: p.name })) + '</span>'; bn.className = 'qz-banner'; void bn.offsetWidth; bn.className = 'qz-banner show';
+        gesture('wow', 1200); pods(); cursors(); later(function () { st.phase = 'answer'; reveal(); }, 1100); return;
+      }
+      p.out = true; p.gain = -250; SFX.wrong(); pods(); cursors();
+      for (var i = 0; i < P.length; i++) if (!P[i].locked) return;
+      later(reveal, 400); return;
+    }
+    SFX.buzzin({ rate: [1, 1.12, 1.26, 1.5][idx] || 1 });
+    if (P.length > 1 && camOn()) { cam('pod', idx); later(function () { if (st.phase === 'answer') cam('push'); }, 650); }
+    pods(); cursors(); checkAllIn();
+  }
+  function checkAllIn() {
+    var P = st.players;
+    if (st.turns) { if (P[st.active].locked) later(reveal, 500); return; }
+    for (var i = 0; i < P.length; i++) if (!P[i].locked) return;
+    later(reveal, 500);
+  }
+  function speed(p) { return Math.max(0, Math.min(1, 1 - (p.at - st.t0) * SPD / 1000 / secs())); }
+
+  // the reveal: lights down, drumroll, then the answer lights up and points fly to the podiums
+  function reveal(timeUp) {
+    if (st.phase !== 'answer') return;
+    clearTimers();
+    st.phase = 'tease';
+    setCls($('.qz-clock'), 'run', false); setCls($('.qz'), 'hurry', false);
+    var P = st.players, anyIn = false; for (var i = 0; i < P.length; i++) if (P[i].locked) anyIn = true;
+    var raced = st.round.type === 'race' && st.winner >= 0;
+    if (timeUp === true) say(pick(SAY.timeup), 'oh', 1200, true);
+    if (opts.drama && !raced && anyIn) {
+      dim(true); SFX.roll(); cam('push');
+      var tiles = $$('.qz-a'); for (i = 0; i < tiles.length; i++) tiles[i].className += ' wait';
+      if (timeUp !== true && Math.random() < 0.6) say(pick(SAY.tease), 'happy', 1300, true);
+      later(showAnswer, 1350);
+    } else later(showAnswer, timeUp === true ? 500 : 50);
+  }
+  function showAnswer() {
+    clearTimers();
+    st.phase = 'reveal';
+    var Q = st.Q, P = st.players, tiles = $$('.qz-a'), type = st.round.type, i, p;
+    dim(false);
+    for (i = 0; i < 4; i++) { tiles[i].className = 'qz-a in ' + (i === Q.right ? 'right' : 'dim'); tiles[i].querySelector('.qz-dots').innerHTML = ''; }
+    var rights = [], fastest = -1, oldLead = leaderIdx();
+    for (i = 0; i < P.length; i++) {
+      p = P[i];
+      if (st.turns && i !== st.active) { p.gain = null; continue; }
+      var ok = p.locked && p.choice === Q.right;
+      if (p.locked && !ok && tiles[p.choice]) tiles[p.choice].className = 'qz-a in wrong';
+      if (ok) { rights.push(i); p.right++; var ms = Math.max(100, (p.at - st.t0 + 600) * SPD); if (!p.fast || ms < p.fast) p.fast = ms; if (fastest < 0 || p.at < P[fastest].at) fastest = i; }
+      if (type === 'race' && !st.turns) { if (ok) p.streak++; else { p.streak = 0; if (!p.locked) p.gain = 0; } p.best = Math.max(p.best || 0, p.streak); continue; }
+      if (ok) {
+        p.streak++;
+        if (type === 'warm' || type === 'race') p.gain = 500 + Math.round(500 * speed(p) / 10) * 10;
+        else if (type === 'clock') p.gain = 500 + Math.round(1000 * speed(p) / 10) * 10;
+        else if (type === 'streak') { p.gain = 300 * Math.min(p.streak, 10); if (p.streak >= 2) p.bonus = '×' + Math.min(p.streak, 10); }
+        else if (type === 'steal' || type === 'fuse') p.gain = 500;
+        else if (type === 'double') p.gain = 2 * (500 + Math.round(500 * speed(p) / 10) * 10);
+        if ((type === 'warm' || type === 'clock') && p.streak >= 3) { p.gain += 200; p.bonus = '🔥'; }
+      } else { p.streak = 0; p.gain = type === 'double' && p.locked ? -500 : 0; }
+      p.best = Math.max(p.best || 0, p.streak);
+    }
+    for (i = 0; i < P.length; i++) if (P[i].gain) P[i].score = Math.max(0, P[i].score + P[i].gain);
+    // show who picked what on the tiles
+    if (P.length > 1 && !st.turns) for (i = 0; i < P.length; i++) if (P[i].locked && tiles[P[i].choice]) tiles[P[i].choice].querySelector('.qz-dots').innerHTML += '<i style="background:' + P[i].color + '">' + initial(P[i].name) + '</i>';
+    // round extras
+    var line = '', mood = 'happy', extra = 0;
+    if (type === 'steal' && fastest >= 0 && P.length > 1) {
+      var v = -1; for (i = 0; i < P.length; i++) if (i !== fastest && (v < 0 || P[i].score > P[v].score)) v = i;
+      var take = v >= 0 ? Math.min(300, P[v].score) : 0;
+      if (take) { P[v].score -= take; P[fastest].score += take; P[fastest].bonus = '+' + take + ' stolen'; P[v].gain = (P[v].gain || 0) - take; P[v].bonus = 'robbed!'; later(function () { SFX.steal(); SFX.ooh(); }, 500); line = fill(pick(SAY.steal), { n: P[fastest].name, v: P[v].name }); extra = 400; }
+    }
+    if (type === 'fuse' && st.fuse && P.length > 1) {
+      var h = st.fuse.holder;
+      if (rights.indexOf(h) >= 0) {
+        var to = -1; for (i = 0; i < P.length; i++) if (i !== h && (to < 0 || P[i].score > P[to].score)) to = i;
+        st.fuse.holder = to; later(function () { SFX.whoosh(); bombShow(); }, 500); line = fill(pick(SAY.pass), { n: P[h].name, v: P[to].name });
+      }
+    }
+    var solo = P.length === 1 || st.turns, me = P[st.turns ? st.active : 0];
+    if (!line) {
+      if (type === 'race' && st.winner >= 0) line = fill(pick(SAY.race), { n: P[st.winner].name });
+      else if (solo) { var good = me.locked && me.choice === Q.right; line = good ? pick(SAY.soloRight) : fill(pick(SAY.soloWrong), { a: Q.answers[Q.right] }); if (!good) mood = 'oh'; }
+      else if (!rights.length) { line = fill(pick(SAY.none), { a: Q.answers[Q.right] }); mood = 'oh'; }
+      else if (rights.length === P.length) line = pick(SAY.all);
+      else if (rights.length === 1) line = fill(pick(SAY.one), { n: P[rights[0]].name });
+      else line = fill(pick(SAY.some), { n: P[fastest].name });
+    }
+    var nl = leaderIdx(), hot = -1;
+    for (i = 0; i < P.length; i++) if (P[i].gain > 0 && (P[i].streak === 3 || P[i].streak === 5 || P[i].streak >= 7)) hot = i;
+    if (P.length > 1 && !st.turns && nl !== oldLead && nl >= 0 && st.qn > 1 && type !== 'steal' && type !== 'fuse') line += ' ' + fill(pick(SAY.lead), { n: P[nl].name });
+    else if (hot >= 0 && type !== 'steal') line = fill(pick(SAY.streak), { n: P[hot].name, k: P[hot].streak });
+    else if (P.length > 1 && st.qn > 3 && Math.random() < 0.35) { var s2 = P.slice().sort(function (a, b) { return b.score - a.score; }); var d = s2[0].score - s2[1].score; if (d > 0 && d <= 300) line += ' ' + fill(pick(SAY.close), { d: d }); }
+    // lights, sound and the crowd
+    var won = solo ? (me.locked && me.choice === Q.right) : rights.length > 0;
+    if (won) { SFX.right(); flash('rgba(56,232,160,.45)'); if (rights.length === P.length && P.length > 1 || hot >= 0) SFX.cheer(); else SFX.clap(); } else { SFX.wrong(); flash('rgba(255,61,110,.35)'); SFX.aww(); }
+    if (fastest >= 0 && !st.turns && P.length > 1) { spot(fastest, true); cam('pod', fastest); } else if (st.turns) cam('pod', st.active); else cam('wide');
+    gesture(mood === 'oh' ? 'oh' : won ? 'cheer' : '', 1500);
+    pods(true); bombShow();
+    // points fly up from the podiums
+    later(function () {
+      for (var j = 0; j < P.length; j++) { var q = P[j]; if (q.gain) popGain(j, (q.gain > 0 ? '+' : '') + q.gain + (q.bonus && q.bonus.length < 4 ? ' ' + q.bonus : ''), q.gain > 0); }
+      countUp();
+    }, 450);
+    say(line, mood, 2800);
+    later(nextQuestion, 3800 + extra);
+  }
+  function leaderIdx() { var P = st.players, l = -1, best = 0; for (var i = 0; i < P.length; i++) if (P[i].score > best) { best = P[i].score; l = i; } return l; }
+
+  function boom() {
+    clearTimers();
+    var F = st.fuse, P = st.players, h = P[F.holder], tiles = $$('.qz-a');
+    st.phase = 'boom'; F.left = 0;
+    var loss = Math.min(1000, h.score); h.score -= loss; h.gain = -loss; h.bonus = '💥';
+    for (var j = 0; j < P.length; j++) if (j !== F.holder) P[j].gain = null;
+    if (st.Q && tiles.length) for (var i = 0; i < tiles.length; i++) tiles[i].className = 'qz-a in ' + (i === st.Q.right ? 'right' : 'dim');
+    setCls($('.qz-clock'), 'run', false); setCls($('.qz'), 'hurry', false);
+    var bm = $('.qz-boom'); bm.style.backgroundPosition = ''; bm.className = 'qz-boom go'; SFX.boom({ vol: 1 }); SFX.aww();
+    var stage = $('.qz'); restart(stage, 'shake');
+    cam('pod', F.holder); spot(F.holder, true);
+    later(function () { setCls(stage, 'shake', false); }, 700);
+    var holder = F.holder;
+    st.fuse = null; bombShow(); st.phase = 'reveal'; pods(true);
+    popGain(holder, loss ? '−' + loss : '💥', false); countUp();
+    say(fill(pick(SAY.boom), { n: h.name }), 'oh', 3000);
+    later(function () { bm.className = 'qz-boom'; nextRound(); }, 3800);
+  }
+  function endRound() {
+    if (st.fuse && st.players.length > 1) return boom();   // the fuse always goes off by the end of its round
+    nextRound();
+  }
+
+  // podium states: thinking, locked in, out, +points, holding the bomb, the leader's crown
+  function pods(reveal) {
+    var P = st.players, lead = leaderIdx();
+    for (var i = 0; i < P.length; i++) {
+      var p = P[i], status = '', cls = 'lit';
+      if (st.phase === 'answer' || st.phase === 'buzz' || st.phase === 'tease') {
+        if (st.turns) { status = i === st.active ? 'Your turn' : ''; cls += i === st.active ? ' act' : ' idle'; }
+        else if (p.out) { status = 'Out!'; cls += ' out'; }
+        else if (p.locked) { status = st.round.type === 'race' && p.gain > 0 ? 'Buzzed in!' : 'Locked in'; cls += ' lock'; }
+        else status = st.phase === 'answer' ? 'Thinking…' : '';
+      }
+      if (st.phase === 'reveal' && p.gain != null) {
+        status = p.gain > 0 ? 'Correct' + (p.bonus ? ' ' + p.bonus : '') : p.gain < 0 ? (p.bonus || 'Ouch') : p.bonus ? p.bonus : (p.answered ? 'Wrong' : st.turns && i !== st.active ? '' : 'Too slow');
+        cls += p.gain > 0 ? ' good' : (p.answered || p.gain < 0) ? ' bad' : '';
+      }
+      if ((st.phase === 'round' || st.phase === 'spin') && st.turns && i === st.active) { status = 'Up next'; cls += ' act'; }
+      if (st.fuse && st.fuse.holder === i) cls += ' hold';
+      if (i === lead && P.length > 1) cls += ' lead';
+      podTag(i, status, cls);
+    }
+    if (!reveal) countUp();
+  }
+  // scores roll up (and down) like a real scoreboard, ticking as they go
+  var countT = 0, countN = 0;
+  function countUp() {
+    clearTimeout(countT);
+    if (!st || !root) return;
+    var P = st.players, busy = false;
+    for (var i = 0; i < P.length; i++) {
+      var p = P[i], d = p.score - (p.shown || 0); if (!d) continue;
+      busy = true; p.shown = (p.shown || 0) + (Math.abs(d) < 20 ? d : Math.round(d * 0.2));
+      var e = pod(i), b = e && e.querySelector('.qp-score b'); if (b) b.textContent = p.shown;
+      if (e) setCls(e, 'counting', true);
+    }
+    if (busy) { if (++countN % 3 === 0) SFX.count({ vol: 0.6, vary: 0.04 }); countT = setTimeout(countUp, 50); }
+    else { var c = $$('.qp.counting'); for (var j = 0; j < c.length; j++) setCls(c[j], 'counting', false); }
+  }
+
+  // ---------- pause ----------
+  function pauseRows() {
+    var r = [{ id: 'resume', label: 'Keep playing' }, { id: 'studio', label: 'Studio settings' }];
+    if (st.qn > 1) r.push({ id: 'finish', label: st.plan.endless ? 'Finish the show and see who won' : 'End the show now' });
+    r.push({ id: 'quit', label: 'Leave to the arcade' });
+    return r;
+  }
+  function pause() { st.paused = true; st.pausedAt = Date.now(); st.prow = 0; hush(); drawPause(); }
+  function drawPause() {
+    var rows = pauseRows(), h = '';
+    for (var i = 0; i < rows.length; i++) h += '<div class="qz-row' + (i === st.prow ? ' sel' : '') + '">' + rows[i].label + '</div>';
+    var el = $('.qz-pause'); el.innerHTML = '<div><h2>Paused</h2><div class="qz-menu">' + h + '</div></div>'; el.className = 'qz-pause show';
+  }
+  function pauseInput(ev) {
+    var a = ev.act, rows = pauseRows();
+    if (a === 'U') st.prow = Math.max(0, st.prow - 1);
+    else if (a === 'D') st.prow = Math.min(rows.length - 1, st.prow + 1);
+    else if (a === 'BACK' || a === 'START' || (a === 'B' && ev.kind === 'pad')) return resume();
+    else if (a === 'A') {
+      var id = rows[st.prow].id;
+      if (id === 'resume') return resume();
+      if (id === 'studio') { $('.qz-pause').className = 'qz-pause'; return openPanel(); }
+      if (id === 'finish') { st.paused = false; return finale(); }
+      return quit();
+    } else return;
+    SFX.move(); drawPause();
+  }
+  function resume() {
+    st.paused = false; $('.qz-pause').className = 'qz-pause';
+    var gap = Date.now() - st.pausedAt; st.t0 += gap; st.lastT = Date.now();
+  }
+
+  // ---------- the end: the winner's ceremony ----------
+  function finale() {
+    clearTimers(); hush();
+    st.phase = 'final'; st.fuse = null; st.paused = false; st.panel = null; st.ready = false;
+    var P = st.players.slice().sort(function (a, b) { return b.score - a.score; });
+    var w = P[0], tie = P.length > 1 && P[1].score === w.score, html = '';
+    var best = 0; try { best = +localStorage.getItem('quiz.best') || 0; } catch (e) { }
+    var newBest = w.score > best; if (newBest) try { localStorage.setItem('quiz.best', w.score); } catch (e) { }
+    var marks = [], board = '', A = AR();
+    if (A && A.record) {
+      for (var r = 0; r < P.length; r++) if (P[r].id) { try { if (A.record('quiz', P[r].id, P[r].score, P[r] === w && !tie)) marks.push(P[r].id); } catch (e) { } }
+      try { board = A.boardHtml('quiz', marks, 4) || ''; } catch (e) { board = ''; }
+    }
+    var order = P.length >= 3 ? [1, 0, 2, 3] : P.length === 2 ? [1, 0] : [0];
+    for (var k = 0; k < order.length; k++) {
+      var p = P[order[k]]; if (!p) continue;
+      var place = order[k];
+      html += '<div class="qz-pod p' + place + '" data-place="' + place + '" style="--c:' + p.color + '"><div class="qz-pod-top"><div class="qz-av">' + avatarHtml(p) + '</div><div class="qz-pod-crown">👑</div></div><b>' + esc(p.name) + '</b><span>' + p.score + '</span><em>' + (p.right || 0) + ' right</em><div class="qz-step">' + (place + 1) + '</div></div>';
+    }
+    // little awards for the trophy cabinet
+    var aw = '';
+    if (P.length > 1) {
+      var most = P.slice().sort(function (a, b) { return (b.right || 0) - (a.right || 0); })[0];
+      var quick = null; for (var q = 0; q < P.length; q++) if (P[q].fast && (!quick || P[q].fast < quick.fast)) quick = P[q];
+      var hot = P.slice().sort(function (a, b) { return (b.best || 0) - (a.best || 0); })[0];
+      if (most.right) aw += award('🧠', 'Brainiest', most, most.right + ' right');
+      if (quick) aw += award('⚡', 'Fastest finger', quick, (quick.fast / 1000).toFixed(1) + ' s');
+      if (hot.best >= 2) aw += award('🔥', 'Hottest streak', hot, hot.best + ' in a row');
+    } else {
+      aw += award('✅', 'Correct', w, (w.right || 0) + ' of ' + st.qn) + award('🔥', 'Best streak', w, (w.best || 0) + ' in a row') + (w.fast ? award('⚡', 'Quickest answer', w, (w.fast / 1000).toFixed(1) + ' s') : '');
+    }
+    st.fin = { P: P, w: w, tie: tie, newBest: newBest, best: best };
+    var title = P.length === 1 ? (newBest ? 'New high score!' : 'Final score') : tie ? 'It\'s a tie!' : esc(w.name) + ' wins!';
+    dexPos = 'big'; dexMood = '';
+    frame('<canvas class="qz-confetti" width="1920" height="1080"></canvas><div class="qz-final' + (board ? ' qz-wb' : '') + '"><h2 data-t="' + esc(title) + '">' + (P.length === 1 ? 'Final score' : 'The results') + '</h2>' +
+      '<div class="qz-podium">' + html + '</div><div class="qz-awards">' + aw + '</div><div class="qz-board">' + board + '</div><p class="qz-hint">' + st.qn + ' questions · ' + (P.length === 1 && !newBest && best ? 'Best ever: ' + best + ' · ' : '') + '<b>OK</b> play again · <b>Back</b> games menu</p></div>', 'final');
+    $('.qz-count').textContent = '';
+    st.podN = 1; cam('wide'); dim(true); wipe(); curMusic = null; var Ar = AR(); if (Ar && Ar.musicStop) try { Ar.musicStop(); } catch (e) { }
+    SFX.roll();
+    say(pick(SAY.build), 'happy', 2200);
+    // reveal from the bottom of the podium up, then the winner
+    var seq = [], places = P.length >= 3 ? [2, 1] : P.length === 2 ? [1] : [];
+    for (var s = 0; s < places.length; s++) seq.push(places[s]);
+    var t = 1700;
+    for (var z = 0; z < seq.length; z++) (function (pl, at) {
+      later(function () { raisePod(pl); SFX.spot({ rate: 0.9 + pl * 0.05 }); if (P.length > 2 || pl === 1) say(fill(pick(pl === 2 ? SAY.third : SAY.second), { n: P[pl].name }), 'happy', 1300, true); }, at);
+    })(seq[z], t + z * 1100);
+    t += seq.length * 1100 + 400;
+    if (P.length > 3) later(function () { raisePod(3); }, 1200);
+    later(crown, t);
+  }
+  function award(ico, label, p, val) { return '<div class="qz-award" style="--c:' + p.color + '"><i>' + ico + '</i><span>' + label + '</span><b>' + esc(p.name) + '</b><em>' + val + '</em></div>'; }
+  function raisePod(place) { var e = root && root.querySelector('.qz-pod[data-place="' + place + '"]'); if (e) setCls(e, 'up', true); }
+  function crown() {
+    if (!st || st.phase !== 'final' || st.ready) return;
+    var F = st.fin, P = F.P, w = F.w;
+    for (var i = 0; i < P.length; i++) raisePod(i);
+    var e = root.querySelector('.qz-pod[data-place="0"]'); if (e) setCls(e, 'win', true);
+    var h = $('.qz-final h2'); h.textContent = h.getAttribute('data-t'); restart(h, 'pop');
+    dim(false); setCls($('.qz'), 'party', true); flash('rgba(255,236,170,.8)');
+    SFX.hit(); SFX.cheer(); music(FINALE); confetti(w.color);
+    moveDex('final'); gesture('cheer', 3000);
+    later(function () { say(P.length === 1 ? soloLine(w) : F.tie ? pick(SAY.tie) : fill(pick(SAY.win), { n: w.name }), 'cheer', 4000); }, 300);
+    later(function () { setCls($('.qz-final'), 'done', true); st.ready = true; }, 1600);
+  }
+  function soloLine(w) {
+    var n = st.qn || 1, f = (w.right || 0) / n;
+    var g = f >= 0.9 ? 'Genius level! {r} out of {q}!' : f >= 0.6 ? 'Great show! {r} out of {q} right.' : f >= 0.3 ? 'Not bad at all! {r} out of {q}.' : 'A tough one! {r} out of {q}. Next time!';
+    return fill(g, { r: w.right || 0, q: n }) + ' ' + fill(pick(SAY.solo), { s: w.score });
+  }
+  function finalInput(ev) {
+    var a = ev.act;
+    if (!st.ready) { if (a === 'A' || direct(ev) || a === 'START') { clearTimers(); crown(); later(function () { st.ready = true; setCls($('.qz-final'), 'done', true); }, 50); } else if (a === 'BACK') quit(); return; }
+    if (a === 'A' || a === 'START' || direct(ev)) lobby(st.players.slice(0, st.turns ? 1 : 4)); else if (a === 'BACK') quit();
+  }
+  // confetti, plus fireworks on High effects
+  function confetti(main) {
+    var cv = $('.qz-confetti'); if (!cv) return;
+    var g = cv.getContext('2d'), bits = [], sparks = [], cols = [main, '#ffffff', '#ffc83d', '#3fa9ff', '#ff4f7b', '#38e8a0'], t0 = Date.now();
+    var big = hi() && opts.lights, N = big ? 220 : 80, nextFw = 0, fwN = 0;
+    for (var i = 0; i < N; i++) bits.push({ x: Math.random() * 1920, y: -Math.random() * 1080, vx: (Math.random() - 0.5) * 3, vy: 3 + Math.random() * 5, r: Math.random() * 6.28, vr: (Math.random() - 0.5) * 0.3, w: 10 + Math.random() * 12, h: 6 + Math.random() * 8, c: cols[i % cols.length] });
+    var last = Date.now(), skip = 0;
+    (function draw() {
+      if (!root || !cv.parentNode) return;
+      raf = (window.requestAnimationFrame || function (f) { return setTimeout(f, 33); })(draw);
+      if (!big && (skip = (skip + 1) % 2)) return;   // the Samsung draws every other frame
+      var now = Date.now(), age = now - t0, dt = Math.min(3, (now - last) / 16.7); last = now;
+      g.clearRect(0, 0, 1920, 1080);
+      var alive = age < 9000, j, b;
+      for (j = 0; j < bits.length; j++) {
+        b = bits[j]; b.x += (b.vx + Math.sin((now / 600) + j) * 0.8) * dt; b.y += b.vy * dt; b.r += b.vr * dt;
+        if (b.y > 1100 && alive) { b.y = -20; b.x = Math.random() * 1920; }
+        g.save(); g.translate(b.x, b.y); g.rotate(b.r); g.fillStyle = b.c; g.fillRect(-b.w / 2, -b.h / 2, b.w, b.h * Math.abs(Math.cos(b.r * 2))); g.restore();
+      }
+      if (big && age < 7000 && now > nextFw) {   // a firework bursts somewhere above the podium
+        nextFw = now + 500 + Math.random() * 700; fwN++;
+        var cx = 300 + Math.random() * 1320, cy = 140 + Math.random() * 300, col = cols[fwN % cols.length];
+        for (var s = 0; s < 46; s++) { var an = s / 46 * 6.283, sp = 4 + Math.random() * 5; sparks.push({ x: cx, y: cy, vx: Math.cos(an) * sp, vy: Math.sin(an) * sp, life: 1, c: col }); }
+        if (fwN % 2) SFX.fire({ vol: 0.7, vary: 0.08 });
+      }
+      if (sparks.length) {
+        g.globalCompositeOperation = 'lighter'; g.lineWidth = 4; g.lineCap = 'round';
+        for (j = sparks.length - 1; j >= 0; j--) {
+          b = sparks[j]; b.x += b.vx * dt; b.y += b.vy * dt; b.vy += 0.09 * dt; b.vx *= 0.985; b.life -= 0.016 * dt;
+          if (b.life <= 0) { sparks.splice(j, 1); continue; }
+          g.globalAlpha = b.life; g.strokeStyle = b.c; g.beginPath(); g.moveTo(b.x - b.vx * 3, b.y - b.vy * 3); g.lineTo(b.x, b.y); g.stroke();
+        }
+        g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+      }
+    })();
+  }
+
+  function quit() { var cb = onExit; window.GAMES_QUIZ.stop(); if (cb) cb(); }
+
+  window.GAMES_QUIZ = {
+    title: 'Telly Trivia',
+    blurb: 'The big Saturday-night quiz show, hosted by Dex. Buzz in, pinch points, dodge the bomb. Endless fresh questions.',
+    players: '1 – 4 players',
+    // what phone controllers show: four big answer buttons during the show
+    phone: function () { return st && st.screen === 'play' && st.phase !== 'final' && !st.paused ? { mode: 'quiz' } : { A: 'OK' }; },
+    debug: function () { return st; },
+    _speed: function (s) { SPD = s || 1; },   // tests only: run the show faster
+    start: function (rootEl, exitCb, context) {
+      var A = AR(); if (A && A.soundPack) A.soundPack('qz');
+      if (A && A.play) for (var i = 0; i < NEWSND.length; i++) try { A.play(NEWSND[i], { vol: 0 }); } catch (e) { }   // warm up the show pack
+      root = rootEl; onExit = exitCb; ctx = context || null; st = null; curMusic = null; recent = []; lobby();
+    },
+    input: function (ev) {
+      if (!root || !st || !ev) return;
+      if (st.screen === 'lobby') lobbyInput(ev); else playInput(ev);
+      fxFlags();
+    },
+    stop: function () {
+      clearTimers(); hush(); clearTimeout(sayT); clearTimeout(countT); if (raf) (window.cancelAnimationFrame || clearTimeout)(raf); raf = null;
+      var A = AR(); if (A && A.musicStop) try { A.musicStop(); } catch (e) { }
+      if (root) root.innerHTML = ''; root = null; st = null; onExit = null; curMusic = null;
+    }
+  };
+})();
