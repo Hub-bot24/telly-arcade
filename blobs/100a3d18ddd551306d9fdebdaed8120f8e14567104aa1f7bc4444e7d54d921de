@@ -1,0 +1,2096 @@
+/*
+ * Ambient dashboard for Samsung (Tizen) TVs.
+ * Written in plain ES5 on purpose: 2017-2018 Samsung TVs run old browsers.
+ * All data comes from free services that need no sign-up:
+ *   Open-Meteo (weather, surf), TheSportsDB (NRL and international rugby),
+ *   CelesTrak (ISS orbit), LRCLIB (lyrics). Spotify needs your own sign-in.
+ * Times assume the TV's clock is set to Brisbane time.
+ */
+(function () {
+  'use strict';
+
+  var S = window.DASH_SETTINGS || {};
+  var DEMO = !!window.DASH_DEMO;
+  var DATA = { footy: {} }, CAL_MAX = 19;
+  var TZ = 'Australia%2FBrisbane';
+  var DAY = 86400000, HOUR = 3600000, MIN = 60000;
+  var DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  var DAYS3 = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+  // ---------- helpers ----------
+  function $(id) { return document.getElementById(id); }
+  function pad(n) { return n < 10 ? '0' + n : '' + n; }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+    });
+  }
+  function hm(str) { var p = String(str).split(':'); return (+p[0]) * 60 + (+(p[1] || 0)); }
+  function inRange(m, from, to) { return from <= to ? (m >= from && m < to) : (m >= from || m < to); }
+  function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+  function startOfDay(d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
+  function fmtTime(d, short) {
+    var h = d.getHours(), m = d.getMinutes();
+    if (S.clock24h) return pad(h) + ':' + pad(m);
+    var ap = h < 12 ? 'am' : 'pm';
+    h = h % 12 || 12;
+    if (short && m === 0) return h + ap;
+    return h + ':' + pad(m) + ap;
+  }
+  function dayLabel(d, now) {
+    var diff = Math.round((startOfDay(d) - startOfDay(now)) / DAY);
+    if (diff === 0) return 'Today';
+    if (diff === 1) return 'Tomorrow';
+    if (diff === -1) return 'Yesterday';
+    if (diff > 1 && diff < 7) return DAYS[d.getDay()];
+    return DAYS3[d.getDay()] + ' ' + d.getDate() + ' ' + MONTHS[d.getMonth()].slice(0, 3);
+  }
+  // "2026-11-25T14:00" -> local Date (old browsers disagree on how to read these)
+  function parseLocal(s) {
+    var m = String(s).match(/(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?/);
+    if (!m) return new Date(NaN);
+    return new Date(+m[1], m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
+  }
+  function compass(deg) {
+    var p = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
+    return p[Math.round(((deg % 360) + 360) % 360 / 22.5) % 16];
+  }
+  function angDiff(a, b) { var d = Math.abs(((a - b) % 360 + 360) % 360); return d > 180 ? 360 - d : d; }
+  function store(key, val) {
+    try {
+      if (val === undefined) return window.localStorage.getItem(key);
+      window.localStorage.setItem(key, val);
+    } catch (e) { return null; }
+  }
+
+  // ---------- network ----------
+  function request(url, asText, cb) {
+    if (DEMO && window.DASH_SAMPLE) {
+      setTimeout(function () {
+        var r = window.DASH_SAMPLE(url);
+        if (r == null) cb(new Error('no sample')); else cb(null, r);
+      }, 150);
+      return;
+    }
+    var xhr = new XMLHttpRequest(), done = false;
+    function finish(err, data) { if (!done) { done = true; cb(err, data); } }
+    try {
+      xhr.open('GET', url, true);
+      xhr.timeout = 25000;
+    } catch (e) { return finish(e); }
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState !== 4) return;
+      if (xhr.status >= 200 && xhr.status < 300) {
+        if (asText) return finish(null, xhr.responseText);
+        try { finish(null, JSON.parse(xhr.responseText)); } catch (e) { finish(e); }
+      } else finish(new Error('HTTP ' + xhr.status));
+    };
+    xhr.ontimeout = function () { finish(new Error('timeout')); };
+    xhr.onerror = function () { finish(new Error('network')); };
+    xhr.send();
+  }
+
+  // Runs a loader now and again on a timer; retries sooner after a failure.
+  var lastOk = {};
+  // Runs a loader now and on a timer. Returns a function that runs it once more right away.
+  // quietMs: the slower pace while nobody needs the data (night clock, TV app in the background, games open).
+  // Failures back off (2, 4, 8... minutes) instead of hammering a service that is down.
+  function schedule(name, fn, everyMs, quietMs) {
+    var fails = 0;
+    function once(again) {
+      fn(function (ok, nextMs) {
+        if (ok) { lastOk[name] = new Date(); stamp(name); fails = 0; } else fails++;
+        var next = ok ? (nextMs || everyMs) : Math.min(everyMs, 2 * MIN * Math.pow(2, Math.min(fails - 1, 4)));
+        if (ok && quietMs && quiet()) next = Math.max(next, quietMs);
+        if (again) setTimeout(function () { once(true); }, next);
+      });
+    }
+    once(true);
+    return function () { once(false); };
+  }
+  // Nobody is looking: the night clock (or black screen) is up, the TV app is in the background, or the games are open.
+  function quiet() {
+    if (DEMO) return false;
+    if (document.hidden) return true;
+    if (window.ARCADE && ARCADE.isOpen && ARCADE.isOpen()) return true;
+    return mode(new Date()) === 'night';
+  }
+  // GET with a cache kept in localStorage, so a restart (or the 4am refresh) doesn't download it all again.
+  // ttl: a number, or a function returning one (checked each time, so it can depend on the hour or a live game).
+  // slim: optional function that keeps only the fields the app uses, so the saved copy stays small.
+  var netCache = {};
+  function cachedRequest(url, ttl, asText, slim, cb) {
+    var key = 'dash.nc:' + url, c = netCache[key], now = Date.now();
+    if (!c) { try { c = JSON.parse(store(key) || 'null'); } catch (e) { c = null; } if (c) netCache[key] = c; }
+    var max = typeof ttl === 'function' ? ttl() : ttl;
+    if (c && now - c.at < max && now >= c.at) return cb(null, c.d, true);
+    request(url, asText, function (err, d) {
+      if (err) return c && now - c.at < DAY ? cb(null, c.d, true) : cb(err);   // offline: yesterday's copy beats nothing
+      var keep = d; try { if (slim) keep = slim(d); } catch (e) { keep = d; }
+      netCache[key] = { at: Date.now(), d: keep };
+      var s = ''; try { s = JSON.stringify(netCache[key]); } catch (e2) { }
+      if (s && s.length < 60000) store(key, s);
+      cb(null, keep, false);
+    });
+  }
+  function stamp(name) {
+    var el = $(name + '-stamp');
+    if (!el) return;
+    var t = lastOk[name];
+    if (!t) { el.textContent = ''; return; }
+    var stale = new Date() - t > 90 * MIN;
+    el.className = 'stamp' + (stale ? ' stale' : '');
+    el.textContent = stale ? 'offline since ' + fmtTime(t) : '';
+  }
+
+  // ---------- icons ----------
+  // Rich, filled weather symbols (gradients live in one shared <defs>, see iconDefs).
+  // Parts carry wi-* classes so CSS can animate them: rays turn, clouds drift, rain falls, lightning flickers.
+  var SUN = '#ffc233', RAIN = '#4fb0ff';
+  function svg(inner) { return '<svg viewBox="0 0 64 64" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">' + inner + '</svg>'; }
+  function iconDefs() {
+    if ($('wi-defs')) return;
+    var d = document.createElement('div');
+    d.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden';
+    d.innerHTML = '<svg id="wi-defs" width="0" height="0" aria-hidden="true"><defs>' +
+      '<radialGradient id="wiSun" cx="42%" cy="38%" r="70%"><stop offset="0" stop-color="#fff3b8"/><stop offset=".45" stop-color="#ffcf3f"/><stop offset="1" stop-color="#ff9a1f"/></radialGradient>' +
+      '<radialGradient id="wiGlow" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#ffc233" stop-opacity=".45"/><stop offset="1" stop-color="#ffc233" stop-opacity="0"/></radialGradient>' +
+      '<linearGradient id="wiCloud" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#b4c2d0"/></linearGradient>' +
+      '<linearGradient id="wiCloudB" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#c9d3de"/><stop offset="1" stop-color="#7f8d9c"/></linearGradient>' +
+      '<linearGradient id="wiStorm" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a9b3c2"/><stop offset="1" stop-color="#58637a"/></linearGradient>' +
+      '<linearGradient id="wiMoon" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fbf7e8"/><stop offset="1" stop-color="#c7cde0"/></linearGradient>' +
+      '<linearGradient id="wiBolt" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff1a8"/><stop offset="1" stop-color="#ffb21f"/></linearGradient>' +
+      '</defs></svg>';
+    document.body.appendChild(d);
+  }
+  function sunShape(cx, cy, r) {
+    var o = 'style="transform-origin:' + cx + 'px ' + cy + 'px"', rays = '';
+    for (var i = 0; i < 8; i++) {
+      var a = i * Math.PI / 4, r1 = r + 4.5, r2 = r + 9.5;
+      rays += '<line x1="' + (cx + r1 * Math.cos(a)).toFixed(1) + '" y1="' + (cy + r1 * Math.sin(a)).toFixed(1) +
+        '" x2="' + (cx + r2 * Math.cos(a)).toFixed(1) + '" y2="' + (cy + r2 * Math.sin(a)).toFixed(1) + '"/>';
+    }
+    return '<circle class="wi-glow" ' + o + ' cx="' + cx + '" cy="' + cy + '" r="' + (r * 2.1).toFixed(1) + '" fill="url(#wiGlow)"/>' +
+      '<g class="wi-rays" ' + o + ' stroke="' + SUN + '" stroke-width="3.4">' + rays + '</g>' +
+      '<circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="url(#wiSun)"/>';
+  }
+  var MOON = '<g class="wi-moon"><path d="M40 13a19 19 0 1 0 13 31A16 16 0 0 1 40 13z" fill="url(#wiMoon)"/></g>';
+  var CLOUDD = 'M19 50h28a10 10 0 0 0 1-20 15 15 0 0 0-29-3 11.5 11.5 0 0 0 0 23z';
+  function cloudAt(dy, fill, back) {
+    return '<g transform="translate(0,' + dy + ')">' +
+      (back ? '<g class="wi-cloud2"><path d="' + CLOUDD + '" transform="translate(11,-9) scale(.72)" fill="url(#wiCloudB)"/></g>' : '') +
+      '<g class="wi-cloud"><path d="' + CLOUDD + '" fill="url(#' + (fill || 'wiCloud') + ')"/></g></g>';
+  }
+  function weatherIcon(code, isDay) {
+    code = +code;
+    var night = isDay === 0;
+    if (code === 0 || code === 1) return svg(night ? MOON : sunShape(32, 32, 12));
+    if (code === 2) return svg((night ? '<g transform="translate(-10,-8) scale(.8)">' + MOON + '</g>' : sunShape(24, 22, 9)) + cloudAt(4));
+    if (code === 3) return svg(cloudAt(2, 'wiCloud', true));
+    if (code === 45 || code === 48) return svg('<g class="wi-fog" stroke="#c3cdd8" stroke-width="3.5"><line x1="10" y1="24" x2="54" y2="24"/><line class="wi-fog2" x1="14" y1="34" x2="50" y2="34"/><line x1="10" y1="44" x2="54" y2="44"/></g>');
+    if (code >= 95) return svg(cloudAt(-8, 'wiStorm', true) + '<path class="wi-bolt" d="M35 40l-9 12h8l-4 10 11-14h-8l4-8z" fill="url(#wiBolt)"/>');
+    if (code >= 71 && code <= 77) return svg(cloudAt(-8) + '<g fill="#eef3f8"><circle class="wi-drop" cx="24" cy="52" r="2.4"/><circle class="wi-drop d2" cx="34" cy="56" r="2.4"/><circle class="wi-drop d3" cx="44" cy="52" r="2.4"/></g>');
+    if (code >= 51) {
+      var heavy = code === 65 || code === 82 || code === 67;
+      var drops = '<g stroke="' + RAIN + '" stroke-width="3.4"><line class="wi-drop" x1="24" y1="48" x2="21" y2="56"/><line class="wi-drop d2" x1="34" y1="48" x2="31" y2="56"/><line class="wi-drop d3" x1="44" y1="48" x2="41" y2="56"/>' +
+        (heavy ? '<line class="wi-drop d3" x1="29" y1="56" x2="27" y2="62"/><line class="wi-drop" x1="39" y1="56" x2="37" y2="62"/>' : '') + '</g>';
+      var showers = code >= 80;
+      return svg((showers && !night ? sunShape(22, 16, 7) : '') + cloudAt(-8, heavy ? 'wiCloudB' : 'wiCloud') + drops);
+    }
+    return svg(cloudAt(0));
+  }
+  function wmo(code) {
+    code = +code;
+    var t = {
+      0: 'Clear', 1: 'Mostly clear', 2: 'Partly cloudy', 3: 'Cloudy', 45: 'Fog', 48: 'Fog',
+      51: 'Light drizzle', 53: 'Drizzle', 55: 'Heavy drizzle', 56: 'Drizzle', 57: 'Drizzle',
+      61: 'Light rain', 63: 'Rain', 65: 'Heavy rain', 66: 'Rain', 67: 'Heavy rain',
+      71: 'Light snow', 73: 'Snow', 75: 'Heavy snow', 77: 'Snow',
+      80: 'Showers', 81: 'Showers', 82: 'Heavy showers', 85: 'Snow showers', 86: 'Snow showers',
+      95: 'Thunderstorms', 96: 'Storms, hail', 99: 'Storms, hail'
+    };
+    return t[code] || '';
+  }
+  function uvWord(uv) {
+    if (uv >= 11) return 'Extreme';
+    if (uv >= 8) return 'Very high';
+    if (uv >= 6) return 'High';
+    if (uv >= 3) return 'Moderate';
+    return 'Low';
+  }
+
+  // ---------- clock ----------
+  // The big clock: when the minute turns, only the digits that changed drop softly into place.
+  var clockShown = '';
+  function setClock(str) {
+    if (str === clockShown) return;
+    var el = $('clock-time'), html = '', i;
+    if (!F.motion) el.textContent = str;
+    else {
+      for (i = 0; i < str.length; i++) {
+        var ch = str.charAt(i), same = clockShown.length === str.length && clockShown.charAt(i) === ch;
+        html += '<span class="dg' + (same || !clockShown ? '' : ' roll') + (ch === ':' ? ' colon' : '') + '">' + ch + '</span>';
+      }
+      el.innerHTML = html;
+    }
+    clockShown = str;
+  }
+  function tickClock() {
+    var now = new Date();
+    var h = now.getHours(), m = now.getMinutes();
+    if (S.clock24h) {
+      setClock(pad(h) + ':' + pad(m));
+      $('clock-ampm').textContent = '';
+    } else {
+      setClock((h % 12 || 12) + ':' + pad(m));
+      $('clock-ampm').textContent = h < 12 ? 'am' : 'pm';
+    }
+    $('clock-date').textContent = DAYS[now.getDay()] + ' ' + now.getDate() + ' ' + MONTHS[now.getMonth()];
+    $('nightclock').textContent = fmtTime(now);
+    $('corner-time').textContent = fmtTime(now);
+    if (DATA.wx && DATA.wx.current) $('corner-wx').textContent = Math.round(DATA.wx.current.temperature_2m) + '° ' + wmo(DATA.wx.current.weather_code).toLowerCase();
+    var bar = $('sec-bar');
+    if (bar) {
+      var sec = now.getSeconds();
+      bar.style.webkitTransition = sec === 0 ? 'none' : ''; bar.style.transition = sec === 0 ? 'none' : '';
+      bar.style.width = (sec / 59 * 100).toFixed(1) + '%';
+    }
+  }
+
+  // ---------- weather ----------
+  function loadWeather(done) {
+    var w = S.weather || { lat: -27.8167, lon: 153.2833, name: 'Pimpama' };
+    $('wx-name').textContent = w.name || 'Weather';
+    var url = 'https://api.open-meteo.com/v1/forecast?latitude=' + w.lat + '&longitude=' + w.lon +
+      '&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m,is_day' +
+      '&hourly=temperature_2m,precipitation_probability,weather_code,is_day&forecast_hours=26' +
+      '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,uv_index_max,sunrise,sunset' +
+      '&timezone=' + TZ + '&forecast_days=6';
+    request(url, false, function (err, d) {
+      if (err || !d || !d.current) return done(false);
+      try { renderWeather(d); } catch (e) { return done(false); }
+      done(true);
+    });
+  }
+  // colour for a temperature, cold blue to hot red (for the 5-day range bars)
+  function tempColor(t) {
+    var stops = [[10, [90, 170, 255]], [17, [40, 214, 230]], [22, [120, 230, 160]], [26, [255, 214, 74]], [31, [255, 140, 40]], [37, [255, 70, 50]]];
+    if (t <= stops[0][0]) return 'rgb(' + stops[0][1].join(',') + ')';
+    for (var i = 1; i < stops.length; i++) if (t <= stops[i][0]) {
+      var a = stops[i - 1], b = stops[i], f = (t - a[0]) / (b[0] - a[0]), c = [];
+      for (var k = 0; k < 3; k++) c.push(Math.round(a[1][k] + (b[1][k] - a[1][k]) * f));
+      return 'rgb(' + c.join(',') + ')';
+    }
+    return 'rgb(' + stops[stops.length - 1][1].join(',') + ')';
+  }
+  function hourLabel(t) { var hr = t.getHours(); return S.clock24h ? pad(hr) + ':00' : (hr % 12 || 12) + (hr < 12 ? 'am' : 'pm'); }
+  // the classic strip: six columns, every two hours
+  function hourlyColumns(d) {
+    var hh = d.hourly, now = new Date(), ht = [], hs = '', n = 0, i;
+    for (i = 0; i < hh.time.length; i++) ht.push(parseLocal(hh.time[i]));
+    var k0 = nowIndex(ht, now) + 1;
+    for (i = k0; i < ht.length && n < 6; i += 2, n++) {
+      var hp = hh.precipitation_probability ? hh.precipitation_probability[i] || 0 : 0;
+      hs += '<div class="hr"><div class="dn">' + (n === 0 ? 'Next' : hourLabel(ht[i])) + '</div>' + weatherIcon(hh.weather_code[i], hh.is_day ? hh.is_day[i] : 1) +
+        '<div class="t">' + Math.round(hh.temperature_2m[i]) + '°</div><div class="rp">' + (hp >= 20 ? hp + '%' : '') + '</div></div>';
+    }
+    return hs;
+  }
+  // The next 12 hours as one smooth temperature line, coloured by temperature, over a soft blue
+  // rain-chance band. Times, symbols and temperatures every two hours. Plain SVG, drawn once per update.
+  function smoothPath(xs, ys) {
+    var n = xs.length, p = 'M' + xs[0].toFixed(1) + ' ' + ys[0].toFixed(1);
+    for (var i = 0; i < n - 1; i++) {   // Catmull-Rom through the points, as cubic Beziers
+      var xa = xs[Math.max(0, i - 1)], ya = ys[Math.max(0, i - 1)], xb = xs[i], yb = ys[i], xc = xs[i + 1], yc = ys[i + 1], xd = xs[Math.min(n - 1, i + 2)], yd = ys[Math.min(n - 1, i + 2)];
+      p += ' C' + (xb + (xc - xa) / 6).toFixed(1) + ' ' + (yb + (yc - ya) / 6).toFixed(1) + ' ' + (xc - (xd - xb) / 6).toFixed(1) + ' ' + (yc - (yd - yb) / 6).toFixed(1) + ' ' + xc.toFixed(1) + ' ' + yc.toFixed(1);
+    }
+    return p;
+  }
+  function hourlyCurve(d) {
+    var hh = d.hourly, now = new Date(), ht = [], i, W = 740, H = 176, PAD = 44;
+    for (i = 0; i < hh.time.length; i++) ht.push(parseLocal(hh.time[i]));
+    var k = nowIndex(ht, now), n = Math.min(13, ht.length - k);
+    if (n < 3) return hourlyColumns(d);
+    var v = [], rp = [], xs = [], ys = [], ry = [], lo = 99, hi = -99, wet = 0;
+    for (i = 0; i < n; i++) {
+      v.push(i === 0 && d.current ? d.current.temperature_2m : hh.temperature_2m[k + i]);
+      rp.push(hh.precipitation_probability ? hh.precipitation_probability[k + i] || 0 : 0);
+      lo = Math.min(lo, v[i]); hi = Math.max(hi, v[i]); wet = Math.max(wet, rp[i]);
+    }
+    var y0 = 110, y1 = 140, span = Math.max(4, hi - lo), mid = (hi + lo) / 2, RB = H - 1, RT = 150;
+    for (i = 0; i < n; i++) {
+      xs.push(PAD + i * (W - 2 * PAD) / (n - 1));
+      ys.push(y0 + (y1 - y0) * (0.5 - (v[i] - mid) / span));
+      ry.push(RB - (RB - RT) * rp[i] / 100);
+    }
+    var line = smoothPath(xs, ys), area = line + ' L' + xs[n - 1].toFixed(1) + ' ' + RB + ' L' + xs[0].toFixed(1) + ' ' + RB + ' Z';
+    var rain = wet >= 10 ? smoothPath(xs, ry) : '', stops = '', marks = '', labels = '';
+    for (i = 0; i < n; i++) stops += '<stop offset="' + (i / (n - 1)).toFixed(3) + '" stop-color="' + tempColor(v[i]) + '"/>';
+    for (i = 0; i < n; i += 2) {
+      var x = xs[i].toFixed(1), isNow = i === 0 && d.current;
+      labels += '<text class="tc-time' + (i === 0 ? ' tc-nowl' : '') + '" x="' + x + '" y="17">' + (i === 0 ? 'Now' : hourLabel(ht[k + i])) + '</text>' +
+        '<svg class="tc-ic" x="' + (xs[i] - 21).toFixed(1) + '" y="24" width="42" height="42" viewBox="0 0 64 64" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" overflow="visible">' +
+        weatherIcon(isNow ? d.current.weather_code : hh.weather_code[k + i], isNow ? d.current.is_day : (hh.is_day ? hh.is_day[k + i] : 1)).replace(/^<svg[^>]*>|<\/svg>$/g, '') + '</svg>' +
+        '<text class="tc-temp" x="' + x + '" y="98">' + Math.round(v[i]) + '°</text>' +
+        (rp[i] >= 20 ? '<text class="tc-rp" x="' + x + '" y="' + (RB - 4) + '">' + rp[i] + '%</text>' : '');
+      marks += '<circle cx="' + x + '" cy="' + ys[i].toFixed(1) + '" r="' + (i === 0 ? 6 : 4.5) + '" fill="' + tempColor(v[i]) + '" stroke="#0b1118" stroke-width="2.5"/>';
+    }
+    return '<svg class="tc" viewBox="0 0 ' + W + ' ' + H + '" width="100%" height="' + H + '">' +
+      '<defs><linearGradient id="tcStroke" gradientUnits="userSpaceOnUse" x1="' + xs[0].toFixed(1) + '" y1="0" x2="' + xs[n - 1].toFixed(1) + '" y2="0">' + stops + '</linearGradient>' +
+      '<linearGradient id="tcFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity=".12"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></linearGradient>' +
+      '<linearGradient id="tcRain" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4fb0ff" stop-opacity=".55"/><stop offset="1" stop-color="#4fb0ff" stop-opacity=".08"/></linearGradient></defs>' +
+      '<path class="tc-area" d="' + area + '" fill="url(#tcFill)"/>' +
+      (rain ? '<path class="tc-rain" d="' + rain + ' L' + xs[n - 1].toFixed(1) + ' ' + RB + ' L' + xs[0].toFixed(1) + ' ' + RB + ' Z" fill="url(#tcRain)"/>' +
+        '<path class="tc-rain" d="' + rain + '" stroke="#4fb0ff" stroke-opacity=".7" stroke-width="2" fill="none"/>' : '') +
+      '<line x1="' + xs[0].toFixed(1) + '" y1="' + RB + '" x2="' + xs[n - 1].toFixed(1) + '" y2="' + RB + '" stroke="rgba(160,185,210,0.16)" stroke-width="1.5"/>' +
+      '<path class="tc-glow" d="' + line + '" stroke="url(#tcStroke)" stroke-width="12" stroke-opacity=".16" fill="none" stroke-linecap="round"/>' +
+      '<path class="tc-line" d="' + line + '" pathLength="1" stroke="url(#tcStroke)" stroke-width="4" fill="none" stroke-linecap="round"/>' +
+      '<circle class="tc-pulse" cx="' + xs[0].toFixed(1) + '" cy="' + ys[0].toFixed(1) + '" r="6" fill="none" stroke="' + tempColor(v[0]) + '" stroke-width="2"/>' +
+      marks + labels + '</svg>';
+  }
+  function renderWeather(d) {
+    DATA.wx = d;
+    var c = d.current, dl = d.daily, i;
+    $('wx-icon').innerHTML = weatherIcon(c.weather_code, c.is_day);
+    $('wx-temp').innerHTML = Math.round(c.temperature_2m) + '<span class="deg">°</span>';
+    $('wx-desc').textContent = wmo(c.weather_code);
+    $('wx-feels').innerHTML = 'Feels like ' + Math.round(c.apparent_temperature) + '° · Humidity ' + Math.round(c.relative_humidity_2m) + '%<br>' +
+      'Wind ' + Math.round(c.wind_speed_10m) + ' km/h ' + compass(c.wind_direction_10m);
+    // after sunset, today's top, rain and UV are over: show tonight's rain and tomorrow's top and UV instead
+    var eve = dl.sunset && dl.time.length > 1 && Date.now() > parseLocal(dl.sunset[0]).getTime();
+    var di = eve ? 1 : 0, uv = Math.round(dl.uv_index_max[di]), r0 = dl.precipitation_probability_max[0] || 0;
+    if (eve && d.hourly) {   // rain chance over the next 10 hours
+      r0 = 0;
+      for (i = 0; i < d.hourly.time.length; i++) {
+        var ht = parseLocal(d.hourly.time[i]).getTime() - Date.now();
+        if (ht > -3600000 && ht < 10 * 3600000) r0 = Math.max(r0, d.hourly.precipitation_probability[i] || 0);
+      }
+    }
+    $('wx-today').innerHTML =
+      '<span class="pill"><em>' + (eve ? 'Tomorrow' : 'Today') + '</em><b>' + Math.round(dl.temperature_2m_max[di]) + '°</b><i>' + Math.round(dl.temperature_2m_min[di]) + '°</i></span>' +
+      '<span class="pill' + (r0 >= 50 ? ' p-rain' : '') + '">Rain ' + (eve ? 'tonight ' : '') + r0 + '%</span>' +
+      '<span class="pill' + (uv >= 11 ? ' p-hot' : uv >= 8 ? ' p-warm' : '') + '">UV ' + (eve ? 'tomorrow ' + uv : uv + ' ' + uvWord(uv)) + '</span>' +
+      (F.almanac ? '' : '<span class="pill">Sunset ' + fmtTime(parseLocal(dl.sunset[0])) + '</span>');
+    var lo = 99, hi = -99, last = Math.min(dl.time.length - 1, 5), html = '';
+    for (i = 1; i <= last; i++) { lo = Math.min(lo, dl.temperature_2m_min[i]); hi = Math.max(hi, dl.temperature_2m_max[i]); }
+    var span = Math.max(1, hi - lo);
+    for (i = 1; i <= last; i++) {
+      var dt = parseLocal(dl.time[i]), rp = dl.precipitation_probability_max[i] || 0;
+      var mn = dl.temperature_2m_min[i], mx = dl.temperature_2m_max[i];
+      var l = (mn - lo) / span * 100, w = Math.max(6, (mx - mn) / span * 100);
+      html += '<div class="day"><div class="dn">' + DAYS3[dt.getDay()] + '</div>' +
+        '<div class="di">' + weatherIcon(dl.weather_code[i], 1) + '</div>' +
+        '<div class="rp">' + (rp >= 20 ? rp + '%' : '') + '</div>' +
+        '<div class="lo">' + Math.round(mn) + '°</div>' +
+        '<div class="bar"><i style="left:' + l.toFixed(1) + '%;width:' + w.toFixed(1) + '%;background:linear-gradient(90deg,' + tempColor(mn) + ',' + tempColor(mx) + ')"></i></div>' +
+        '<div class="hi">' + Math.round(mx) + '°</div></div>';
+    }
+    $('wx-days').innerHTML = html;
+    if (d.hourly) $('wx-hours').innerHTML = F.tempCurve ? hourlyCurve(d) : hourlyColumns(d);
+    cls($('wx-hours'), 'curve', !!F.tempCurve);
+    renderAlmanac();
+    renderRain();   // heat pop-up follows the latest temperature
+    if (window.SKY) window.SKY.set({
+      code: c.weather_code, cloud: c.cloud_cover, windFrom: c.wind_direction_10m, windSpd: c.wind_speed_10m,
+      sunrise: parseLocal(dl.sunrise[0]), sunset: parseLocal(dl.sunset[0])
+    });
+  }
+
+  // ---------- surf & tide (optional panel) ----------
+  function nowIndex(times, now) {
+    var best = 0;
+    for (var i = 0; i < times.length; i++) { if (times[i] <= now) best = i; else break; }
+    return best;
+  }
+  function loadSurf(done) {
+    if (!F.surf) return done(true, 5 * MIN);
+    var s = S.surf || { name: 'Burleigh Heads', lat: -28.0886, lon: 153.4545, beachFacing: 90 };
+    $('surf-name').textContent = s.name || 'Surf';
+    var marineUrl = 'https://marine-api.open-meteo.com/v1/marine?latitude=' + s.lat + '&longitude=' + s.lon +
+      '&hourly=wave_height,wave_period,wave_direction,swell_wave_height,swell_wave_period,swell_wave_direction,sea_level_height_msl,sea_surface_temperature' +
+      '&timezone=' + TZ + '&past_days=1&forecast_days=2&cell_selection=sea';
+    var windUrl = 'https://api.open-meteo.com/v1/forecast?latitude=' + s.lat + '&longitude=' + s.lon +
+      '&current=wind_speed_10m,wind_direction_10m,wind_gusts_10m&timezone=' + TZ;
+    var marine = null, wind = null, left = 2, failed = false;
+    function part() {
+      if (--left > 0) return;
+      if (!marine || failed) return done(false);
+      try { renderSurf(marine, wind, s); } catch (e) { return done(false); }
+      done(true, HOUR);   // the marine forecast is hourly
+    }
+    request(marineUrl, false, function (err, d) { if (err || !d || !d.hourly) failed = true; else marine = d; part(); });
+    request(windUrl, false, function (err, d) { if (!err && d && d.current) wind = d.current; part(); });
+  }
+  function renderSurf(m, wind, s) {
+    var now = new Date(), H = m.hourly, times = [], i;
+    for (i = 0; i < H.time.length; i++) times.push(parseLocal(H.time[i]));
+    var k = nowIndex(times, now);
+    var wave = H.wave_height[k], per = H.wave_period[k];
+    var sw = H.swell_wave_height[k], swp = H.swell_wave_period[k], swd = H.swell_wave_direction[k];
+    var sst = H.sea_surface_temperature ? H.sea_surface_temperature[k] : null;
+    var size = wave == null ? '' : wave < 0.4 ? 'Tiny' : wave < 0.8 ? 'Small' : wave < 1.4 ? 'Fun size' : wave < 2.2 ? 'Solid' : wave < 3 ? 'Big' : 'Huge';
+    var windTxt = '', feel = '';
+    if (wind) {
+      var spd = Math.round(wind.wind_speed_10m), from = wind.wind_direction_10m, facing = s.beachFacing == null ? 90 : s.beachFacing, kind;
+      if (spd < 6) { kind = '<span class="off">glassy</span>'; feel = 'glassy'; }
+      else if (angDiff(from, facing + 180) <= 60) { kind = '<span class="off">offshore</span>'; feel = spd > 30 ? 'strong offshore' : 'clean'; }
+      else if (angDiff(from, facing) <= 60) { kind = '<span class="on">onshore</span>'; feel = spd > 18 ? 'blown out' : 'choppy'; }
+      else { kind = 'cross-shore'; feel = spd > 20 ? 'messy' : 'a bit bumpy'; }
+      windTxt = spd + ' km/h ' + compass(from) + ' · ' + kind;
+    }
+    $('surf-verdict').textContent = size + (feel ? ' and ' + feel : '');
+    if (wave != null) {
+      var lo = Math.max(1, Math.floor(wave * 3.28));
+      $('surf-m').textContent = wave.toFixed(1) + ' m';
+      $('surf-ft').textContent = lo + '–' + (lo + 1) + ' ft';
+    }
+    var rows = '';
+    if (sw != null) rows += '<div class="row"><b>Swell</b><span>' + sw.toFixed(1) + ' m ' + compass(swd) + ' · ' + Math.round(swp) + 's</span></div>';
+    if (windTxt) rows += '<div class="row"><b>Wind</b><span>' + windTxt + '</span></div>';
+    if (sst != null) rows += '<div class="row"><b>Water</b><span>' + sst.toFixed(1) + '°</span></div>';
+    $('surf-rows').innerHTML = rows;
+    DATA.surf = { verdict: $('surf-verdict').textContent, wave: wave };
+    renderTide(times, H.sea_level_height_msl, now);
+    if (window.SKY && wave != null) window.SKY.set({ wave: wave, period: per || 9 });
+  }
+  function tideEvents(times, h) {
+    var ev = [];
+    for (var i = 1; i < h.length - 1; i++) {
+      var a = h[i - 1], b = h[i], c = h[i + 1];
+      if (a == null || b == null || c == null) continue;
+      var hi = b > a && b >= c, lo = b < a && b <= c;
+      if (!hi && !lo) continue;
+      var den = a - 2 * b + c, off = den !== 0 ? 0.5 * (a - c) / den : 0;
+      if (off > 1 || off < -1) off = 0;
+      ev.push({ high: hi, t: new Date(times[i].getTime() + off * HOUR), h: b - 0.25 * (a - c) * off });
+    }
+    return ev;
+  }
+  function renderTide(times, h, now) {
+    if (!h) { $('tide-chart').innerHTML = ''; $('tide-list').innerHTML = ''; return; }
+    var ev = tideEvents(times, h), i;
+    var t0 = now.getTime() - 4 * HOUR, t1 = now.getTime() + 20 * HOUR;
+    var W = $('tide-chart').offsetWidth || 430, Ht = 120, top = 30, bot = 96;
+    var pts = [], mn = Infinity, mx = -Infinity;
+    for (i = 0; i < times.length; i++) {
+      var t = times[i].getTime();
+      if (t < t0 - HOUR || t > t1 + HOUR || h[i] == null) continue;
+      pts.push([t, h[i]]); if (h[i] < mn) mn = h[i]; if (h[i] > mx) mx = h[i];
+    }
+    if (pts.length < 3) return;
+    var span = (mx - mn) || 1;
+    function X(t) { return (t - t0) / (t1 - t0) * W; }
+    function Y(v) { return bot - (v - mn) / span * (bot - top); }
+    var P = [];
+    for (i = 0; i < pts.length; i++) P.push([X(pts[i][0]), Y(pts[i][1])]);
+    var d = 'M' + P[0][0].toFixed(1) + ' ' + P[0][1].toFixed(1);
+    for (i = 0; i < P.length - 1; i++) {
+      var p0 = P[i - 1] || P[i], p1 = P[i], p2 = P[i + 1], p3 = P[i + 2] || p2;
+      d += ' C' + (p1[0] + (p2[0] - p0[0]) / 6).toFixed(1) + ' ' + (p1[1] + (p2[1] - p0[1]) / 6).toFixed(1) + ' ' +
+        (p2[0] - (p3[0] - p1[0]) / 6).toFixed(1) + ' ' + (p2[1] - (p3[1] - p1[1]) / 6).toFixed(1) + ' ' + p2[0].toFixed(1) + ' ' + p2[1].toFixed(1);
+    }
+    var area = d + ' L' + P[P.length - 1][0].toFixed(1) + ' ' + Ht + ' L' + P[0][0].toFixed(1) + ' ' + Ht + ' Z';
+    var nx = X(now.getTime()), k = nowIndex(times, now), lvl = h[k];
+    if (times[k + 1] && h[k + 1] != null) lvl = h[k] + (h[k + 1] - h[k]) * ((now - times[k]) / HOUR);
+    var s = '<svg viewBox="0 0 ' + W + ' ' + Ht + '" width="' + W + '" height="' + Ht + '"><defs><clipPath id="tc"><rect x="0" y="0" width="' + W + '" height="' + Ht + '"/></clipPath></defs>' +
+      '<g clip-path="url(#tc)"><path d="' + area + '" fill="#12e2d0" fill-opacity="0.10"/><path d="' + d + '" stroke="#12e2d0" stroke-opacity="0.8" stroke-width="2.5" fill="none"/></g>' +
+      '<line x1="' + nx.toFixed(1) + '" y1="10" x2="' + nx.toFixed(1) + '" y2="' + Ht + '" stroke="#53606a" stroke-dasharray="3 5" stroke-width="2"/>' +
+      '<circle cx="' + nx.toFixed(1) + '" cy="' + Y(lvl).toFixed(1) + '" r="7" fill="#35f0de"/>';
+    for (i = 0; i < ev.length; i++) {
+      var ex = X(ev[i].t.getTime());
+      if (ex < 30 || ex > W - 30) continue;
+      var ey = Y(ev[i].h);
+      s += '<text x="' + ex.toFixed(1) + '" y="' + (ev[i].high ? ey - 10 : ey + 26).toFixed(1) + '" fill="#7d8a94" font-size="20" text-anchor="middle" font-family="Manrope, Arial, sans-serif">' + fmtTime(ev[i].t, true) + '</text>';
+    }
+    $('tide-chart').innerHTML = s + '</svg>';
+    var next = [], rising = h[k + 1] != null ? h[k + 1] > h[k] : null;
+    for (i = 0; i < ev.length && next.length < 3; i++) if (ev[i].t > now) next.push(ev[i]);
+    var list = '';
+    for (i = 0; i < next.length; i++) {
+      list += '<div class="tide"><div class="k">' + (next[i].high ? 'High' : 'Low') + '</div><div class="v">' + fmtTime(next[i].t) + '</div>' +
+        '<div class="d">' + (startOfDay(next[i].t).getTime() === startOfDay(now).getTime() ? (rising === null || i ? '' : (rising ? 'rising' : 'falling')) : dayLabel(next[i].t, now)) + '</div></div>';
+    }
+    $('tide-list').innerHTML = list;
+    if (next.length) DATA.tide = next[0];
+  }
+
+  // ---------- rain alert: "Rain in about 15 minutes" ----------
+  // Open-Meteo's 15-minute forecast (free, no key) checked every 5 minutes, every 3 while rain is near.
+  var rainState = null, rainShoutUntil = 0, rainNowSince = 0, rainRadarUntil = 0;
+  function isWet(code) { code = +code; return (code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code >= 95; }
+  function loadRain(done) {
+    if (!F.rainAlert) { DATA.rain = null; renderRain(); return done(true, 5 * MIN); }
+    var w = S.weather || { lat: -27.8167, lon: 153.2833 };
+    var url = 'https://api.open-meteo.com/v1/forecast?latitude=' + w.lat + '&longitude=' + w.lon +
+      '&current=precipitation,weather_code&minutely_15=precipitation,weather_code&forecast_minutely_15=12&past_minutely_15=1&timezone=' + TZ;
+    request(url, false, function (err, d) {
+      if (err || !d) return done(false);
+      try { DATA.rain = rainVerdict(d, new Date()); } catch (e) { return done(false); }
+      renderRain();
+      done(true, DATA.rain ? 3 * MIN : 5 * MIN);
+    });
+  }
+  function rainVerdict(d, now) {
+    var c = d.current || {}, m = d.minutely_15, i, place = (S.weather || {}).name || 'home';
+    if ((c.precipitation || 0) >= 0.1 || isWet(c.weather_code)) {
+      var st = +c.weather_code >= 95;
+      return { now: true, storm: st, title: (st ? 'Storm' : 'Rain') + ' over ' + place + ' now', sub: '' };
+    }
+    if (m && m.time) for (i = 0; i < m.time.length; i++) {
+      var t = parseLocal(m.time[i]);
+      if (t - now < -15 * MIN) continue;
+      if (t - now > 2 * HOUR) break;
+      if ((m.precipitation[i] || 0) >= 0.2 || (+m.weather_code[i] >= 95)) {
+        var mm = 0, storm = false;
+        for (var k = i; k < m.time.length && k < i + 4; k++) { mm += m.precipitation[k] || 0; if (+m.weather_code[k] >= 95) storm = true; }
+        return rainSoon(Math.max(0, Math.round((t - now) / MIN / 5) * 5), t, storm, mm);
+      }
+    }
+    // backup: the hourly chance of rain
+    var h = DATA.wx && DATA.wx.hourly;
+    if (h) for (i = 0; i < h.time.length && i < 4; i++) {
+      var th = parseLocal(h.time[i]);
+      if (th > now && th - now < 90 * MIN && (h.precipitation_probability[i] >= 70 || +h.weather_code[i] >= 95))
+        return rainSoon(Math.max(5, Math.round((th - now) / MIN / 5) * 5), th, +h.weather_code[i] >= 95, 0, h.precipitation_probability[i]);
+    }
+    return null;
+  }
+  function rainSoon(mins, at, storm, mm, prob) {
+    var what = storm ? 'Storm' : 'Rain';
+    var title = mins <= 5 ? what + ' any minute now' : mins < 60 ? what + ' in about ' + mins + ' minutes' :
+      what + ' in about ' + (mins < 75 ? 'an hour' : (Math.round(mins / 30) / 2) + ' hours');
+    var bits = [];
+    if (mm >= 0.5) bits.push('around ' + (mm < 2 ? Math.round(mm * 2) / 2 : Math.round(mm)) + ' mm');
+    else if (prob) bits.push(prob + '% chance');
+    bits.push(storm ? 'get the car under cover' : 'bring the washing in');
+    return { soon: true, storm: storm, mins: mins, at: at, title: title, sub: bits.join(' · ') };
+  }
+  // Phone alert through the free ntfy app. Skipped if the TV or the cloud checker already sent one in the last 45 min.
+  function pushRain(r) {
+    var topic = (S.rainPush || {}).topic;
+    if (!topic || DEMO) return;
+    var base = 'https://ntfy.sh/' + encodeURIComponent(topic);
+    request(base + '/json?poll=1&since=45m', true, function (e, txt) {
+      if (e || (txt && /"event":"message"/.test(txt))) return;
+      try {
+        var x = new XMLHttpRequest();
+        x.open('POST', base, true);
+        x.setRequestHeader('Title', r.title);
+        x.setRequestHeader('Tags', r.storm ? 'cloud_with_lightning_and_rain' : 'umbrella');
+        x.setRequestHeader('Priority', 'high');
+        x.send(r.sub.charAt(0).toUpperCase() + r.sub.slice(1) + (r.at ? ' (from ' + fmtTime(r.at, true) + ')' : ''));
+      } catch (er) { }
+    });
+  }
+  // ---------- alert chimes: a soft sound per kind of alert, silent in quiet hours ----------
+  var chimeCtx = null, lastChime = {};
+  function chime(kind) {
+    var C = S.chimes || {}, h = new Date().getHours(), q0 = C.quietFrom == null ? 22 : C.quietFrom, q1 = C.quietTo == null ? 6 : C.quietTo;
+    if (!F.chimes) return;
+    if (q0 > q1 ? (h >= q0 || h < q1) : (h >= q0 && h < q1)) return;           // quiet hours
+    if (lastChime[kind] && Date.now() - lastChime[kind] < 2 * MIN) return;      // never nag
+    lastChime[kind] = Date.now();
+    var vol = (C.volume == null ? 0.5 : C.volume) * 0.22;
+    // notes: [frequency, start, length]
+    var tunes = {
+      rain: [[1568, 0, 0.5], [1318, 0.16, 0.5], [1046, 0.32, 0.7], [784, 0.5, 1.1]],                    // falling droplets
+      storm: [[392, 0, 0.9], [311, 0.25, 0.9], [262, 0.5, 1.4]],                                      // low and serious
+      parcel: [[880, 0, 0.6], [1318, 0.2, 1.1]],                                                     // ding-dong
+      delivered: [[784, 0, 0.4], [988, 0.14, 0.4], [1318, 0.28, 1.0]],                               // happy little rise
+      battery: [[659, 0, 0.45], [523, 0.22, 0.8]],                                                   // gentle "uh-oh"
+      heat: [[988, 0, 0.5], [784, 0.2, 0.5], [988, 0.4, 0.9]]                                        // two-tone "heads up"
+    }, t = tunes[kind] || tunes.parcel;
+    try {
+      var AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+      if (!chimeCtx) chimeCtx = new AC();
+      if (chimeCtx.resume) chimeCtx.resume();
+      var now = chimeCtx.currentTime + 0.05;
+      for (var i = 0; i < t.length; i++) {
+        // a bell: a sine plus a quieter overtone, fast attack and a long soft tail
+        for (var k = 0; k < 2; k++) {
+          var o = chimeCtx.createOscillator(), g = chimeCtx.createGain(), at = now + t[i][1], len = t[i][2] * (k ? 0.6 : 1);
+          o.type = 'sine'; o.frequency.value = t[i][0] * (k ? 2.76 : 1);
+          g.gain.setValueAtTime(0.0001, at); g.gain.exponentialRampToValueAtTime(vol * (k ? 0.18 : 1), at + 0.015); g.gain.exponentialRampToValueAtTime(0.0001, at + len);
+          o.connect(g); g.connect(chimeCtx.destination); o.start(at); o.stop(at + len + 0.05);
+        }
+      }
+    } catch (e) { }
+  }
+
+  var RAIN_IC = '<svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M18 40h28a10 10 0 0 0 1-20 14 14 0 0 0-27-3A11.5 11.5 0 0 0 18 40z" stroke="#eaf5ff" stroke-width="3.5" fill="rgba(255,255,255,0.12)"/>' +
+    '<g stroke="#8fd0ff" stroke-width="3.5"><line class="dr d1" x1="24" y1="46" x2="21" y2="54"/><line class="dr d2" x1="34" y1="46" x2="31" y2="54"/><line class="dr d3" x1="44" y1="46" x2="41" y2="54"/></g></svg>';
+  var BOLT_IC = '<svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M18 38h28a10 10 0 0 0 1-20 14 14 0 0 0-27-3A11.5 11.5 0 0 0 18 38z" stroke="#fff4d6" stroke-width="3.5" fill="rgba(255,255,255,0.12)"/>' +
+    '<path class="bolt" d="M34 40l-6 10h8l-5 10" stroke="#ffd34a" stroke-width="4"/></svg>';
+  // ---------- heat alert: "It's hot out · 36°" ----------
+  // From the current weather (temperature or feels-like at or above S.heatAlert.feels, default 35).
+  // Shares the rain banner; rain wins if both. Pops up big when it turns hot, again every 2 hours while it stays hot.
+  var heatOn = false, heatShoutAt = 0, heatShoutUntil = 0;
+  var HEAT_IC = '<svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round"><circle cx="24" cy="24" r="9" stroke="#ffe08a" stroke-width="3.5" fill="rgba(255,210,90,0.25)"/>' +
+    '<g stroke="#ffe08a" stroke-width="3"><line x1="24" y1="6" x2="24" y2="10"/><line x1="24" y1="38" x2="24" y2="42"/><line x1="6" y1="24" x2="10" y2="24"/><line x1="11" y1="11" x2="14" y2="14"/><line x1="11" y1="37" x2="14" y2="34"/><line x1="37" y1="11" x2="34" y2="14"/></g>' +
+    '<path d="M44 14a5 5 0 0 1 10 0v24a9 9 0 1 1-10 0z" stroke="#fff1e6" stroke-width="3.5" fill="rgba(255,255,255,0.12)"/><circle cx="49" cy="45" r="5" fill="#ff5a36"/><line x1="49" y1="22" x2="49" y2="42" stroke="#ff5a36" stroke-width="4"/></svg>';
+  function heatVerdict() {
+    if (!F.heatAlert || !DATA.wx || !DATA.wx.current) { heatOn = false; return null; }
+    var c = DATA.wx.current, H = S.heatAlert || {}, lim = H.feels == null ? 35 : +H.feels;
+    var t = Math.round(c.temperature_2m), fl = Math.round(c.apparent_temperature), hi = Math.max(t, fl);
+    heatOn = heatOn ? hi >= lim - 2 : hi >= lim;   // 2 degrees of slack so it doesn't flicker on and off
+    if (!heatOn) return null;
+    var ex = hi >= lim + 5;
+    return { heat: true, extreme: ex, title: (ex ? 'Extreme heat' : 'It\'s hot out') + ' · ' + t + '°',
+      sub: 'Feels like ' + fl + '° · drink water, keep the blinds shut' + (ex ? ', check on the pets' : '') };
+  }
+  function renderRain() {
+    var r = F.rainAlert ? DATA.rain : null, now = Date.now(), key = r ? (r.now ? 'now' : 'soon') : '';
+    if (key && key !== rainState) {
+      rainShoutUntil = now + 25000;   // a big moment on any screen when it first turns
+      if (key === 'now') rainNowSince = now;
+      rainRadarUntil = now + 60000; setTimeout(decideScene, 300);   // straight to the live radar, banner on top
+      if (key === 'soon') pushRain(r);
+      chime(r.storm ? 'storm' : 'rain');
+    }
+    rainState = key;
+    // once it's raining, the banner bows out after 10 minutes (you'll know by then)
+    var showIt = r && (!r.now || now - rainNowSince < 10 * MIN);
+    var el = $('rain-alert'), hv = showIt ? null : heatVerdict();
+    if (hv && now - heatShoutAt > 2 * HOUR) {
+      heatShoutAt = now; heatShoutUntil = now + 25000; chime('heat');
+      setTimeout(renderRain, 26000);   // let the big pop-up settle back down
+    }
+    if (!hv) heatShoutAt = 0;          // next hot spell pops up again straight away
+    if (el && showIt) el.innerHTML = '<div class="ra-ic">' + (r.storm ? BOLT_IC : RAIN_IC) + '</div><div class="ra-tx"><div class="ra-t">' + esc(r.title) + '</div>' +
+      (r.sub ? '<div class="ra-s">' + esc(r.sub) + '</div>' : '') + '</div>';
+    else if (el && hv) el.innerHTML = '<div class="ra-ic">' + HEAT_IC + '</div><div class="ra-tx"><div class="ra-t">' + esc(hv.title) + '</div><div class="ra-s">' + esc(hv.sub) + '</div></div>';
+    cls(el, 'show', !!(showIt || hv));
+    cls(el, 'storm', !!(r && r.storm));
+    cls(el, 'heat', !!hv);
+    cls(el, 'extreme', !!(hv && hv.extreme));
+    cls(body, 'rain-shout', (!!showIt && now < rainShoutUntil) || (!!hv && now < heatShoutUntil));
+    cls(body, 'rain-soon', !!showIt);
+    var w = $('wx-rain');
+    if (w) w.innerHTML = showIt ? (r.storm ? BOLT_IC : RAIN_IC) + '<b>' + esc(r.title) + '</b>' + (r.at && !r.now ? '<span>from ' + fmtTime(r.at, true) + '</span>' : '') : '';
+  }
+
+  // ---------- Amazon deliveries (from a Google Apps Script on your Gmail, through ntfy.sh) ----------
+  // ---------- ntfy.sh mailboxes (parcels, batteries): read only, and only what's new ----------
+  // The topics are public mailboxes: anyone who guesses a name could post to it. So the TV only reads,
+  // asks just for messages newer than the last one it saw (an empty answer most of the time),
+  // takes at most 40 per check, ignores anything longer than maxLen, and every word is escaped before it's shown.
+  function ntfyPoll(topic, maxLen, cb) {
+    var k = 'dash.ntfy:' + topic, st = null, now = Math.floor(Date.now() / 1000);
+    try { st = JSON.parse(store(k) || 'null'); } catch (e) { st = null; }
+    var since = st && st.t && now - st.t < 11 * 3600 ? String(st.t) : '12h';
+    request('https://ntfy.sh/' + encodeURIComponent(topic) + '/json?poll=1&since=' + since, true, function (e, txt) {
+      if (e) return cb(e);
+      var lines = String(txt || '').slice(0, 200000).split('\n'), out = [], seen = (st && st.ids) || [], t = st ? st.t : 0, ids = [];
+      for (var i = 0; i < lines.length && out.length < 40; i++) {
+        var j; try { j = JSON.parse(lines[i]); } catch (er) { continue; }
+        if (!j || j.event !== 'message' || typeof j.message !== 'string' || typeof j.time !== 'number') continue;
+        if (seen.indexOf(j.id) >= 0) continue;   // "since" a time includes that second again
+        if (j.time > t) { t = j.time; ids = []; }
+        if (j.time === t) ids.push(j.id);
+        if (j.message.length > maxLen) continue;
+        out.push(j);
+      }
+      if (t) store(k, JSON.stringify({ t: t, ids: ids.length ? ids : seen }));
+      cb(null, out);
+    });
+  }
+  var parcelsAt = 0, PSTATES = { ordered: 1, shipped: 1, out: 1, delivered: 1 };
+  try { var pSaved = JSON.parse(store('dash.parcels') || 'null'); if (pSaved && pSaved.list && Date.now() - pSaved.t < 13 * HOUR) { DATA.parcels = pSaved.list; parcelsAt = pSaved.t; } } catch (e) { }
+  // a parcel from the mailbox, checked field by field (anything odd is dropped or cut short)
+  function cleanParcel(p) {
+    if (!p || typeof p !== 'object') return null;
+    return { s: PSTATES[p.s] ? p.s : 'shipped', e: typeof p.e === 'string' ? p.e.slice(0, 25) : '', i: String(p.i == null ? '' : p.i).slice(0, 80),
+      m: Math.max(0, Math.min(99, parseInt(p.m, 10) || 0)), l: p.l ? 1 : 0 };
+  }
+  function loadParcels(done) {
+    var P = S.parcels || {};
+    if (!F.parcels || !P.topic) { DATA.parcels = null; renderParcels(); return done(true, 10 * MIN); }
+    ntfyPoll(P.topic, 8000, function (e, msgs) {
+      if (e) return done(false);
+      var best = null;
+      for (var i = 0; i < msgs.length; i++) { var p; try { p = JSON.parse(msgs[i].message); } catch (er2) { continue; } if (p && p.parcels && p.parcels.length != null && (!best || +p.t > +best.t)) best = p; }
+      if (best && +best.t >= parcelsAt) {
+        var list = [];
+        for (var k = 0; k < best.parcels.length && list.length < 20; k++) { var c = cleanParcel(best.parcels[k]); if (c) list.push(c); }
+        DATA.parcels = list; parcelsAt = +best.t || Date.now();
+        store('dash.parcels', JSON.stringify({ t: parcelsAt, list: list }));
+      }
+      else if (!DATA.parcels) DATA.parcels = [];
+      renderParcels(); done(true, 10 * MIN);   // the Gmail script posts every 15 minutes at most
+    });
+  }
+  function parcelWhen(p, now) {
+    var today = startOfDay(now), d = p.e ? parseLocal(p.e) : null, diff = d ? Math.round((startOfDay(d) - today) / DAY) : null;
+    if (p.s === 'delivered') return { t: 'Delivered', c: 'pc-done' };
+    if (p.s === 'out') return { t: p.l ? 'Out again' : 'Out for delivery', c: 'pc-out' };
+    if (p.l) return { t: 'Running late', c: 'pc-late' };
+    if (diff === 0) return { t: 'Arriving today', c: 'pc-today' };
+    if (diff === 1) return { t: 'Tomorrow', c: 'pc-soon' };
+    if (diff != null && diff > 1 && diff < 7) return { t: DAYS[d.getDay()], c: '' };
+    if (diff != null && diff >= 7) return { t: d.getDate() + ' ' + MONTHS[d.getMonth()].slice(0, 3), c: '' };
+    return { t: p.s === 'ordered' ? 'Ordered' : 'On the way', c: '' };
+  }
+  var BOX_IC = '<svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round"><path d="M10 20l22-10 22 10v26L32 56 10 46z"/><path d="M10 20l22 10 22-10M32 30v26M21 15l22 10v9"/></svg>';
+  function renderParcels() {
+    var el = $('parcels'), list = F.parcels ? (DATA.parcels || []) : [], now = new Date(), html = '', i;
+    var had = !!$('blk-parcels').getAttribute('data-on'), has = list.length > 0;
+    var showItems = (S.parcels || {}).showItems !== false;
+    for (i = 0; i < list.length && i < 4; i++) {
+      var p = list[i], w = parcelWhen(p, now);
+      html += '<div class="pc ' + w.c + '"><div class="pc-ic">' + (p.s === 'delivered' ? '<svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M16 33l11 11 22-24"/></svg>' : BOX_IC) + '</div>' +
+        '<div class="pc-tx"><div class="pc-w">' + esc(w.t) + '</div><div class="pc-i">' + (showItems ? esc(p.i) + (p.m ? ' <span>+' + (parseInt(p.m, 10) || 0) + ' more</span>' : '') : (p.m ? ((parseInt(p.m, 10) || 0) + 1) + ' items' : '1 parcel')) + '</div></div></div>';
+    }
+    if (list.length > 4) html += '<div class="pc-more">and ' + (list.length - 4) + ' more on the way</div>';
+    if (el) el.innerHTML = html;
+    // chime when a parcel goes out for delivery or lands (remembered, so a restart doesn't ding again)
+    var seen = {}; try { seen = JSON.parse(store('dash.pcs') || '{}') || {}; } catch (e) { }
+    var ding = null, nowSeen = {};
+    for (i = 0; i < list.length; i++) {
+      var pk = list[i].i || ('p' + i); nowSeen[pk] = list[i].s;
+      if (seen[pk] !== list[i].s && seen.__init) { if (list[i].s === 'delivered') ding = 'delivered'; else if (list[i].s === 'out' && ding !== 'delivered') ding = 'parcel'; }
+    }
+    nowSeen.__init = 1; store('dash.pcs', JSON.stringify(nowSeen));
+    if (ding) chime(ding);
+    var cnt = 0; for (i = 0; i < list.length; i++) if (list[i].s !== 'delivered') cnt++;
+    var c = $('parcels-count'); if (c) c.textContent = cnt ? cnt + ' coming' : '';
+    if (had !== has) { if (has) $('blk-parcels').setAttribute('data-on', '1'); else $('blk-parcels').removeAttribute('data-on'); layoutColumns(); }
+  }
+
+  // ---------- footy ----------
+  var footyLive = false;
+  function loadFooty(done) {
+    var leagues = (S.footy || []).slice(0, 3), out = [], left = leagues.length, anyOk = false;
+    if (!left) { $('footy').innerHTML = '<div class="quiet">No leagues chosen in settings.</div>'; return done(true); }
+    footyLive = false;
+    for (var i = 0; i < leagues.length; i++) (function (cfg, idx) {
+      var getter = cfg.source === 'squiggle' ? footySquiggle : cfg.source === 'international' ? footyIntl : footySportsDb;
+      getter(cfg, function (games) {
+        if (games) anyOk = true;
+        out[idx] = { cfg: cfg, games: games };
+        if (--left === 0) {
+          var html = '';
+          for (var j = 0; j < out.length; j++) html += out[j].cfg.source === 'international' ? renderIntl(out[j].cfg, out[j].games) : renderLeague(out[j].cfg, out[j].games);
+          $('footy').innerHTML = html;
+          pageFooty(false);
+          var onNow = footyLive;
+          for (var mk in footyMeta) if (footyMeta.hasOwnProperty(mk) && footyMeta[mk].live) onNow = true;
+          done(anyOk, onNow ? 2 * MIN : 15 * MIN);   // most of these runs are answered from the cache (see ttl in footySportsDb)
+        }
+      });
+    })(leagues[i], i);
+  }
+  function short(name) {
+    return String(name || '')
+      .replace(/^(Brisbane|Melbourne|Sydney|Canberra|Canterbury-Bankstown|Canterbury|Cronulla-Sutherland|Cronulla|Gold Coast|Manly Warringah|Manly-Warringah|Manly|Newcastle|North Queensland|Parramatta|Penrith|South Sydney|St\.? George Illawarra|Wests|New Zealand|Dolphins|The) /, '')
+      .replace(/^Sea Eagles$/, 'Manly');
+  }
+  // Test teams: TheSportsDB says "Wales Rugby Union", "New Zealand Rugby League"... show what people call them.
+  var NICK = {
+    league: { 'Australia': 'Kangaroos', 'New Zealand': 'Kiwis', 'Queensland': 'Maroons', 'New South Wales': 'Blues', 'Papua New Guinea': 'PNG', 'Great Britain': 'GB Lions', 'Cook Islands': 'Cook Is.' },
+    union: { 'Australia': 'Wallabies', 'New Zealand': 'All Blacks', 'South Africa': 'Springboks', 'Argentina': 'Pumas', 'Papua New Guinea': 'PNG', 'United States': 'USA', 'British and Irish Lions': 'Lions', 'British & Irish Lions': 'Lions' }
+  };
+  function teamName(name, g) {
+    if (!g || !g.intl) return short(name);
+    var n = String(name || '').replace(/\s+(national\s+)?(rugby\s+union|rugby\s+league|rugby|RU|RL|XV|XIII)(\s+(national\s+)?team)?$/i, '').replace(/^\s+|\s+$/g, '');
+    var sport = /league|origin|pacific/i.test(g.comp || '') ? 'league' : 'union';
+    return NICK[sport][n] || n;
+  }
+  // shrink any team name that still doesn't fit, rather than cutting it off
+  function fitText(list, min) {
+    for (var i = 0; i < list.length; i++) {
+      var el = list[i]; el.style.fontSize = '';
+      var fs = parseFloat(window.getComputedStyle(el).fontSize) || 30;
+      while (el.scrollWidth > el.clientWidth + 1 && fs > min) { fs -= 1; el.style.fontSize = fs + 'px'; }
+    }
+  }
+  // More than one league with games and not much room: show one league at a time, turning every 12 seconds
+  var footyPage = 0;
+  function pageFooty(step) {
+    var f = $('footy'), card = $('col-b');
+    if (!f || !card) return;
+    var full = [], i, kids = f.children;
+    for (i = 0; i < kids.length; i++) if (/\bleague\b/.test(kids[i].className) && !/\bthin\b/.test(kids[i].className)) full.push(kids[i]);
+    var paged = full.length > 1 && !/\bwide\b/.test(card.className), dots = '';
+    if (step && !paged) return;
+    function apply() {
+      if (step) footyPage++;
+      for (i = 0; i < full.length; i++) {
+        cls(full[i], 'pg-off', paged && i !== footyPage % full.length);
+        if (paged) dots += '<i' + (i === footyPage % full.length ? ' class="cur"' : '') + '></i>';
+      }
+      var d = $('footy-dots'); if (d) d.innerHTML = dots;
+      fitFooty(); trimFooty(); cls(f, 'turning', false);
+    }
+    if (step) { cls(f, 'turning', true); setTimeout(apply, 600); } else apply();
+  }
+  // if the card is still too full, drop the oldest results (then the venue line) so nothing is cut off at the bottom
+  function trimFooty() {
+    var f = $('footy'), card = $('col-b'), i;
+    if (!f || !card || !card.offsetHeight) return;
+    var hid = f.querySelectorAll('.cut');
+    for (i = 0; i < hid.length; i++) cls(hid[i], 'cut', false);
+    var avail = card.clientHeight - f.offsetTop - 26, guard = 0;
+    while (f.scrollHeight > avail && guard++ < 8) {
+      var games = [], all = f.querySelectorAll('.league .game');
+      for (i = 0; i < all.length; i++) if (!/\bcut\b/.test(all[i].className) && all[i].offsetHeight) games.push(all[i]);
+      var nv = f.querySelector('.next .nv:not(.cut)');
+      if (games.length > 1) cls(games[games.length - 1], 'cut', true);
+      else if (nv) cls(nv, 'cut', true);
+      else break;
+    }
+  }
+  function fitFooty() {
+    var f = $('footy');
+    if (f && f.offsetWidth) { fitText(f.querySelectorAll('.tm'), 19); fitText(f.querySelectorAll('.nm'), 22); }
+  }
+  function footySportsDb(cfg, cb) {
+    var key = cfg.apiKey || '123', base = 'https://www.thesportsdb.com/api/v1/json/' + key + '/';
+    var past = null, next = null, left = 2;
+    function norm(e) {
+      var ts = e.strTimestamp || (e.dateEvent + 'T' + (e.strTime || '00:00:00'));
+      if (!/[zZ]|[+-]\d\d:?\d\d$/.test(ts)) ts += 'Z';
+      var d = new Date(ts);
+      if (isNaN(d)) d = parseLocal(e.dateEvent);
+      var has = e.intHomeScore != null && e.intHomeScore !== '';
+      var status = String(e.strStatus || '');
+      var finished = /finish|^ft$|aet|aot|full|^ended?$/i.test(status) || (has && new Date() - d > 4 * HOUR);
+      return {
+        home: e.strHomeTeam, away: e.strAwayTeam, hs: has ? +e.intHomeScore : null, as: has ? +e.intAwayScore : null,
+        date: d, done: has && finished, live: has && !finished && !/^ns$|not started|postp|cancel/i.test(status),
+        round: e.intRound, venue: e.strVenue, comp: cfg.compName || e.strLeague
+      };
+    }
+    function fin() {
+      if (--left > 0) return;
+      if (!past && !next) return cb(null);
+      var g = [], i, now = Date.now(), soon = Infinity, live = false;
+      for (i = 0; past && i < past.length; i++) g.push(norm(past[i]));
+      for (i = 0; next && i < next.length; i++) g.push(norm(next[i]));
+      for (i = 0; i < g.length; i++) {
+        var t = g[i].date.getTime();
+        if (g[i].live || (!g[i].done && t <= now && now - t < 150 * MIN)) live = true;   // on now (scores can lag)
+        else if (t > now && t < soon) soon = t;
+      }
+      footyMeta[cfg.leagueId] = { live: live, soon: soon };
+      cb(g);
+    }
+    // Fixtures and results barely change: fetch a league again after an hour (NRL) or three (internationals),
+    // every 2 minutes while one of its games is on, and just after the next kick-off.
+    function ttl() {
+      var m = footyMeta[cfg.leagueId];
+      if (m && m.live) return 2 * MIN;
+      var base = quiet() ? 6 * HOUR : cfg.compName ? 3 * HOUR : HOUR;
+      if (m && m.soon < Infinity) base = Math.min(base, Math.max(2 * MIN, m.soon - Date.now() + MIN));
+      return base;
+    }
+    function slim(d) {   // keep only the fields norm() reads: about 5% of what the service sends
+      var ev = (d && d.events) || [], out = [], F2 = ['strTimestamp', 'dateEvent', 'strTime', 'intHomeScore', 'intAwayScore', 'strStatus', 'strHomeTeam', 'strAwayTeam', 'intRound', 'strVenue', 'strLeague'];
+      for (var i = 0; i < ev.length && i < 30; i++) { var o = {}; for (var k = 0; k < F2.length; k++) if (ev[i][F2[k]] != null) o[F2[k]] = ev[i][F2[k]]; out.push(o); }
+      return { events: out };
+    }
+    cachedRequest(base + 'eventspastleague.php?id=' + cfg.leagueId, ttl, false, slim, function (err, d) { if (!err && d) past = d.events || []; fin(); });
+    cachedRequest(base + 'eventsnextleague.php?id=' + cfg.leagueId, ttl, false, slim, function (err, d) { if (!err && d) next = d.events || []; fin(); });
+  }
+  var footyMeta = {};
+  // Internationals: several competitions merged (tests, World Cups, Origin...). Only what's on now shows.
+  function footyIntl(cfg, cb) {
+    var L = cfg.leagues || [], left = L.length, all = [], ok = false;
+    if (!left) return cb(null);
+    for (var i = 0; i < L.length; i++) (function (lg) {
+      footySportsDb({ leagueId: lg.id, apiKey: cfg.apiKey, compName: lg.name }, function (g) {
+        if (g) { ok = true; for (var k = 0; k < g.length; k++) if (!/women|wmn|\bw\b/i.test(g[k].home + ' ' + g[k].away)) { g[k].intl = true; all.push(g[k]); } }
+        if (--left === 0) cb(ok ? all : null);
+      });
+    })(L[i]);
+  }
+  function renderIntl(cfg, games) {
+    if (!games) return '<div class="league thin"><div class="lg-head">' + esc(cfg.league) + '</div><div class="quiet">Scores unavailable right now.</div></div>';
+    var now = new Date(), fav = cfg.favourite, live = [], done = [], todo = [], i, seen = {};
+    for (i = 0; i < games.length; i++) {
+      var g = games[i], id = g.home + g.away + Math.round(g.date / 3600000);
+      if (seen[id]) continue; seen[id] = 1;
+      if (g.live) live.push(g); else if (g.done) { if (now - g.date < 14 * DAY) done.push(g); } else if (g.date > now - 3 * HOUR && g.date - now < 60 * DAY) todo.push(g);
+    }
+    if (live.length) footyLive = true;
+    done.sort(function (a, b) { return (isFav(b, fav) ? 1 : 0) - (isFav(a, fav) ? 1 : 0) || b.date - a.date; });
+    todo.sort(function (a, b) { return a.date - b.date; });
+    var nextFav = null;
+    for (i = 0; i < todo.length; i++) if (isFav(todo[i], fav)) { nextFav = todo[i]; break; }
+    var n = nextFav || todo[0] || null, body = '', rows = live.concat(done).slice(0, n ? 2 : 3);
+    for (i = 0; i < rows.length; i++) body += gameRow(rows[i], fav, esc(rows[i].comp || '') + (rows[i].live ? '' : ' · ' + dayLabel(rows[i].date, now)));
+    if (n) body += nextBox(n, now, n.comp);
+    var thin = !body;
+    if (!body) body = '<div class="quiet">No tests on right now.</div>';
+    DATA.footy[cfg.league] = { live: live[0] || null, next: n };
+    return '<div class="league' + (thin ? ' thin' : '') + '"><div class="lg-head">' + esc(cfg.league) + (live.length ? '<span class="chip live-chip">Live now</span>' : '') + '</div>' + body + '</div>';
+  }
+  function nextBox(n, now, comp) {
+    return '<div class="next"><div class="nk">Next · ' + whenText(n.date, now) + '</div><div class="nm">' + esc(teamName(n.home, n)) + ' <span>v</span> ' + esc(teamName(n.away, n)) + '</div>' +
+      ((comp || n.venue) ? '<div class="nv">' + esc([comp, n.venue].filter(function (x) { return !!x; }).join(' · ')) + '</div>' : '') + '</div>';
+  }
+  function footySquiggle(cfg, cb) {
+    var year = new Date().getFullYear();
+    function norm(g) {
+      var d = g.unixtime ? new Date(g.unixtime * 1000) : parseLocal(g.date);
+      return {
+        home: g.hteam, away: g.ateam, hs: g.complete > 0 ? g.hscore : null, as: g.complete > 0 ? g.ascore : null,
+        date: d, done: g.complete === 100, live: g.complete > 0 && g.complete < 100, round: g.roundname || g.round, venue: g.venue
+      };
+    }
+    request('https://api.squiggle.com.au/?q=games;year=' + year, false, function (err, d) {
+      if (err || !d || !d.games) return cb(null);
+      var games = [], i, upcoming = false;
+      for (i = 0; i < d.games.length; i++) { var n = norm(d.games[i]); games.push(n); if (!n.done) upcoming = true; }
+      if (upcoming) return cb(games);
+      // season over: look for next year's fixture
+      request('https://api.squiggle.com.au/?q=games;year=' + (year + 1), false, function (err2, d2) {
+        if (!err2 && d2 && d2.games) for (i = 0; i < d2.games.length; i++) games.push(norm(d2.games[i]));
+        cb(games);
+      });
+    });
+  }
+  function isFav(g, fav) {
+    if (!fav) return false;
+    if (fav.join) { for (var i = 0; i < fav.length; i++) if (isFav(g, fav[i])) return true; return false; }
+    fav = fav.toLowerCase();
+    return String(g.home).toLowerCase().indexOf(fav) >= 0 || String(g.away).toLowerCase().indexOf(fav) >= 0;
+  }
+  function gameRow(g, fav, meta) {
+    var has = g.hs != null && g.as != null, hw = has && g.hs > g.as, aw = has && g.as > g.hs, done = g.done;
+    var live = g.live ? '<span class="live">LIVE</span>' : '';
+    return '<div class="game' + (isFav(g, fav) ? ' fav' : '') + '">' +
+      (meta ? '<div class="gmeta">' + meta + live + '</div>' : '') +
+      '<div class="gl"><span class="tm' + (done && aw ? ' lost' : '') + '">' + esc(teamName(g.home, g)) + '</span>' +
+      '<span class="score"><span class="sc' + (done && aw ? ' lost' : '') + '">' + (has ? g.hs : '') + '</span>' +
+      '<span class="sep">' + (has ? '–' : 'v') + '</span>' +
+      '<span class="sc sc2' + (done && hw ? ' lost' : '') + '">' + (has ? g.as : '') + '</span></span>' +
+      '<span class="tm tm2' + (done && hw ? ' lost' : '') + '">' + esc(teamName(g.away, g)) + '</span>' +
+      (meta ? '' : live) + '</div></div>';
+  }
+  function whenText(d, now) {
+    return dayLabel(d, now) + ' ' + fmtTime(d, true);
+  }
+  function renderLeague(cfg, games) {
+    if (!games) return '<div class="league thin"><div class="lg-head">' + esc(cfg.league) + '</div><div class="quiet">Scores unavailable right now.</div></div>';
+    var now = new Date(), fav = cfg.favourite, i;
+    var live = [], done = [], todo = [];
+    for (i = 0; i < games.length; i++) {
+      var g = games[i];
+      if (g.live) live.push(g); else if (g.done) done.push(g); else if (g.date > now - 3 * HOUR) todo.push(g);
+    }
+    done.sort(function (a, b) { return b.date - a.date; });
+    todo.sort(function (a, b) { return a.date - b.date; });
+    if (live.length) footyLive = true;
+
+    var lastRound = done.length ? done[0].round : null;
+    var recent = [];
+    for (i = 0; i < done.length && recent.length < 9; i++) if (done[i].round === lastRound && now - done[i].date < 10 * DAY) recent.push(done[i]);
+    recent.sort(function (a, b) { return (isFav(b, fav) ? 1 : 0) - (isFav(a, fav) ? 1 : 0) || b.date - a.date; });
+
+    var nextFav = null;
+    for (i = 0; i < todo.length; i++) if (isFav(todo[i], fav)) { nextFav = todo[i]; break; }
+    var nextAny = todo[0] || null;
+    var lastPlayed = done.length ? done[0].date : null;
+    var offSeason = !live.length && (!lastPlayed || now - lastPlayed > 21 * DAY) && (!nextAny || nextAny.date - now > 14 * DAY);
+
+    var right = live.length ? 'Live now' : offSeason ? 'Off-season' : (lastRound != null && recent.length ? (/^\d+$/.test(String(lastRound)) ? 'Round ' + lastRound : lastRound) : '');
+    var body = '';
+    var maxG = (S.footy || []).length > 1 ? 3 : 5;
+    for (i = 0; i < live.length && i < maxG; i++) body += gameRow(live[i], fav);
+    for (i = 0; i < recent.length && i + live.length < maxG; i++) body += gameRow(recent[i], fav);
+
+    if (offSeason) {
+      var favLast = null, q = [];
+      for (i = 0; i < done.length; i++) if (isFav(done[i], fav)) { favLast = done[i]; break; }
+      if (nextAny) q.push('Kicks off <b>' + dayLabel(nextAny.date, now) + '</b>');
+      else if (favLast && now - favLast.date < 200 * DAY) q.push('Last: ' + esc(short(favLast.home)) + ' ' + favLast.hs + '–' + favLast.as + ' ' + esc(short(favLast.away)));
+      else q.push('Back in March');
+      body = '<div class="quiet">' + q.join('<br>') + '</div>';
+    } else {
+      var n = nextFav || nextAny;
+      if (n && n.date - now < 45 * DAY) body += nextBox(n, now, '');
+    }
+    if (!body) body = '<div class="quiet">No games this week.</div>';
+    DATA.footy[cfg.league] = { live: live[0] && isFav(live[0], fav) ? live[0] : (live[0] || null), next: nextFav || nextAny };
+    return '<div class="league' + (offSeason ? ' thin' : '') + '"><div class="lg-head">' + esc(cfg.league) + (right ? '<span class="chip' + (live.length ? ' live-chip' : '') + '">' + esc(right) + '</span>' : '') + '</div>' + body + '</div>';
+  }
+
+  // ---------- calendar (iCal) ----------
+  function unescapeICS(v) { return v.replace(/\\n/gi, ' ').replace(/\\([,;\\])/g, '$1'); }
+  function parseICSDate(val, params) {
+    var m = String(val).match(/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})?(Z)?)?/);
+    if (!m) return null;
+    if (!m[4] || (params && params.VALUE === 'DATE')) return { date: new Date(+m[1], m[2] - 1, +m[3]), allDay: true };
+    if (m[7]) return { date: new Date(Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0))), allDay: false };
+    // Floating or TZID time: treated as TV-local (fine for Brisbane calendars).
+    return { date: new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0)), allDay: false };
+  }
+  function parseICS(text) {
+    var lines = text.replace(/\r?\n[ \t]/g, '').split(/\r?\n/), events = [], cur = null;
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i];
+      if (line === 'BEGIN:VEVENT') { cur = { exdates: [] }; continue; }
+      if (line === 'END:VEVENT') { if (cur && cur.start) events.push(cur); cur = null; continue; }
+      if (!cur) continue;
+      var idx = line.indexOf(':');
+      if (idx < 0) continue;
+      var left = line.slice(0, idx), val = line.slice(idx + 1), parts = left.split(';'), name = parts[0].toUpperCase(), params = {};
+      for (var j = 1; j < parts.length; j++) { var kv = parts[j].split('='); params[kv[0].toUpperCase()] = kv[1]; }
+      var r;
+      if (name === 'SUMMARY') cur.summary = unescapeICS(val);
+      else if (name === 'DTSTART') { r = parseICSDate(val, params); if (r) { cur.start = r.date; cur.allDay = r.allDay; } }
+      else if (name === 'DTEND') { r = parseICSDate(val, params); if (r) cur.end = r.date; }
+      else if (name === 'RRULE') {
+        cur.rrule = {};
+        var rp = val.split(';');
+        for (j = 0; j < rp.length; j++) { var q = rp[j].split('='); cur.rrule[q[0].toUpperCase()] = q[1]; }
+      }
+      else if (name === 'EXDATE') {
+        var xs = val.split(',');
+        for (j = 0; j < xs.length; j++) { r = parseICSDate(xs[j], params); if (r) cur.exdates.push(r.date.getTime()); }
+      }
+      else if (name === 'RECURRENCE-ID') { r = parseICSDate(val, params); if (r) cur.recurrenceId = r.date.getTime(); }
+      else if (name === 'UID') cur.uid = val;
+      else if (name === 'STATUS') cur.status = val.toUpperCase();
+    }
+    // moved/edited single occurrences replace the original one
+    var byUid = {};
+    for (i = 0; i < events.length; i++) if (events[i].rrule && events[i].uid) byUid[events[i].uid] = events[i];
+    for (i = 0; i < events.length; i++) {
+      var e = events[i];
+      if (e.recurrenceId != null && byUid[e.uid]) byUid[e.uid].exdates.push(e.recurrenceId);
+    }
+    return events;
+  }
+  var WD = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
+  function occurrences(ev, from, to) {
+    var s = ev.start, dur = ev.end ? ev.end - s : (ev.allDay ? DAY : 0), out = [];
+    if (!ev.rrule) {
+      if (s < to && s.getTime() + Math.max(dur, 1) > from) out.push(s);
+      return out;
+    }
+    var r = ev.rrule, freq = r.FREQ, interval = +(r.INTERVAL || 1), count = r.COUNT ? +r.COUNT : Infinity;
+    var until = r.UNTIL ? parseICSDate(r.UNTIL, {}) : null;
+    until = until ? until.date : null;
+    if (until && until.getHours() === 0 && until.getMinutes() === 0 && r.UNTIL.length === 8) until = new Date(until.getTime() + DAY - 1);
+    var byday = r.BYDAY ? r.BYDAY.split(',') : null;
+    var bymd = r.BYMONTHDAY ? r.BYMONTHDAY.split(',') : null;
+    var d0 = startOfDay(s), mondayOff = (d0.getDay() + 6) % 7, n = 0;
+    for (var i = 0; i < 40000; i++) {
+      var day = new Date(d0.getFullYear(), d0.getMonth(), d0.getDate() + i);
+      var occ = new Date(day.getFullYear(), day.getMonth(), day.getDate(), s.getHours(), s.getMinutes(), s.getSeconds());
+      if (occ >= to) break;
+      if (until && occ > until) break;
+      var dd = Math.round((day - d0) / DAY), ok = false, wd = WD[day.getDay()], j;
+      if (freq === 'DAILY') ok = dd % interval === 0 && (!byday || byday.indexOf(wd) >= 0);
+      else if (freq === 'WEEKLY') ok = Math.floor((dd + mondayOff) / 7) % interval === 0 && (byday ? byday.indexOf(wd) >= 0 : day.getDay() === d0.getDay());
+      else if (freq === 'MONTHLY') {
+        var months = (day.getFullYear() - d0.getFullYear()) * 12 + day.getMonth() - d0.getMonth();
+        if (months % interval === 0) {
+          if (byday) {
+            var dim = new Date(day.getFullYear(), day.getMonth() + 1, 0).getDate();
+            for (j = 0; j < byday.length; j++) {
+              var mm = byday[j].match(/^([+-]?\d+)?([A-Z]{2})$/);
+              if (!mm || mm[2] !== wd) continue;
+              var nth = mm[1] ? +mm[1] : 0;
+              if (!nth || (nth > 0 && Math.ceil(day.getDate() / 7) === nth) || (nth < 0 && Math.ceil((dim - day.getDate() + 1) / 7) === -nth)) ok = true;
+            }
+          } else if (bymd) ok = bymd.indexOf(String(day.getDate())) >= 0;
+          else ok = day.getDate() === d0.getDate();
+        }
+      } else if (freq === 'YEARLY') {
+        ok = (day.getFullYear() - d0.getFullYear()) % interval === 0 && day.getMonth() === d0.getMonth() && day.getDate() === d0.getDate();
+      }
+      if (!ok) continue;
+      if (++n > count) break;
+      if (occ.getTime() + Math.max(dur, 1) > from && ev.exdates.indexOf(occ.getTime()) < 0) out.push(occ);
+    }
+    return out;
+  }
+  function loadCalendar(done) {
+    var c = S.calendar || {}, urls = (c.icsUrls || []).slice();
+    if (DEMO && !urls.length && !window.DASH_DEMO_NOCAL) urls = ['demo:calendar'];
+    if (!urls.length) { $('cal').innerHTML = ''; return done(true, 60 * MIN); }   // card stays hidden until a link is added
+    var all = [], left = urls.length, anyOk = false;
+    for (var i = 0; i < urls.length; i++) (function (u) {
+      var url = (c.corsProxy && u.indexOf('demo:') !== 0) ? c.corsProxy + encodeURIComponent(u) : u;
+      url = url.replace(/^webcal:/i, 'https:');
+      request(url, true, function (err, text) {
+        if (!err && text && text.indexOf('BEGIN:VCALENDAR') >= 0) { anyOk = true; all = all.concat(parseICS(text)); }
+        if (--left === 0) {
+          if (!anyOk) { if (!lastOk.cal) $('cal').innerHTML = '<div class="empty">Couldn’t reach your calendar.</div>'; return done(false); }
+          renderCalendar(all, c.days || 7);
+          done(true);
+        }
+      });
+    })(urls[i]);
+  }
+  var calEvents = null;
+  function renderCalendar(events, days) {
+    if (events) calEvents = { list: events, days: days };
+    if (!calEvents) return;
+    var now = new Date(), from = startOfDay(now).getTime(), to = from + calEvents.days * DAY, items = [], i, j;
+    for (i = 0; i < calEvents.list.length; i++) {
+      var e = calEvents.list[i];
+      if (e.status === 'CANCELLED') continue;
+      var occ = occurrences(e, from, to), dur = e.end ? e.end - e.start : 0;
+      for (j = 0; j < occ.length; j++) {
+        var end = occ[j].getTime() + dur;
+        if (!e.allDay && end < now.getTime() - 30 * MIN) continue; // finished
+        // multi-day all-day events: show from today
+        var start = occ[j];
+        if (e.allDay && start.getTime() < from) start = new Date(from);
+        items.push({ start: start, allDay: e.allDay, title: e.summary || 'Busy', past: !e.allDay && occ[j] < now });
+      }
+    }
+    items.sort(function (a, b) { return a.start - b.start || (b.allDay ? 1 : 0) - (a.allDay ? 1 : 0); });
+    DATA.cal = items;
+    var html = '', lastDay = '', lines = 0, MAXL = CAL_MAX;
+    for (i = 0; i < items.length && lines < MAXL; i++) {
+      var lbl = dayLabel(items[i].start, now);
+      if (lbl !== lastDay) {
+        if (lines + 2 > MAXL) break;
+        html += '<div class="cday">' + lbl + '</div>'; lastDay = lbl; lines++;
+      }
+      html += '<div class="ev' + (items[i].past ? ' past' : '') + '"><span class="et">' + (items[i].allDay ? 'All day' : fmtTime(items[i].start, true)) + '</span><span class="en">' + esc(items[i].title) + '</span></div>';
+      lines++;
+    }
+    var cal = $('cal');
+    cal.innerHTML = html || '<div class="quiet">Nothing on this week.</div>';
+    // never show half a line: drop whole events from the end until it all fits (and no lonely day heading)
+    var guard = 30;
+    while (guard-- > 0 && cal.children.length > 1 && cal.scrollHeight > cal.clientHeight + 2) {
+      cal.removeChild(cal.lastChild);
+      if (cal.lastChild && / cday/.test(' ' + cal.lastChild.className)) cal.removeChild(cal.lastChild);
+    }
+  }
+
+  // =====================================================================
+  //  Features you can switch on and off from the remote (OK = settings)
+  // =====================================================================
+  var FEATURES = [
+    ['clock', 'Clock'], ['headlines', 'Headlines'], ['weather', 'Weather'], ['footy', 'Footy scores'],
+    ['calendar', 'Calendar'], ['almanac', 'Sun and moon card'], ['surf', 'Surf and tide'], ['music', 'Now playing (Spotify)'], ['photos', 'Photo wall'],
+    ['nightSky', 'Real night sky and ISS'], ['livingSky', 'Living sky background'], ['sea', 'Sea along the bottom'],
+    ['earth', 'Live Earth from space'], ['wind', 'Wind map'], ['gallery', 'Gallery of paintings'], ['skyScene', 'Night sky with star names'],
+    ['rotation', 'Rotate through scenes'], ['planes', 'Planes over the house'], ['radar', 'Rain radar when rain is near'], ['rainAlert', 'Rain alert (TV and phone)'], ['heatAlert', 'Hot weather pop-up'],['parcels', 'Amazon deliveries'], ['chimes', 'Alert sounds (quiet 10pm to 6am)'], ['hqVisuals', 'High-power visuals (Fire TV Cube)'], ['glass', 'Frosted glass cards (Fire TV)'], ['sunbeams', 'Sunbeams through clouds (Fire TV)'],
+    ['tempCurve', 'Hourly temperature curve'], ['animIcons', 'Animated weather icons'], ['motion', 'Smooth card and clock animations'], ['skyMoments', 'Sunset and sunrise moments'], ['shootingStars', 'Shooting stars at night'],
+    ['brief', 'Morning brief'], ['commute', 'Leave-now traffic alerts'], ['fuel', 'Cheapest fuel nearby'], ['family', 'Family board (shopping and notes)'],
+    ['door', 'Front door camera'], ['power', 'Power use'],
+    ['battery', 'Low battery alerts (iPad)'], ['batteryTile', 'Battery levels on the dashboard (phone, iPad)'], ['netWatch', 'Internet dropout watch (tiny data)'], ['netAuto', 'Twice-daily speed checks (about 10 MB a day)'], ['nightMode', 'Night mode (dim clock overnight)'], ['swapSides', 'Swap sides every hour'], ['games', 'Games arcade'], ['worldquiz', 'Passport Quest (world map game)'], ['mathquest', 'Hatchling Heroes (maths and spelling game)']
+  ];
+  var F = {};
+  (function () {
+    var def = S.features || {}, saved = {};
+    try { saved = JSON.parse(store('dash.features') || '{}') || {}; } catch (e) { saved = {}; }
+    for (var i = 0; i < FEATURES.length; i++) {
+      var k = FEATURES[i][0];
+      F[k] = saved.hasOwnProperty(k) ? !!saved[k] : (def.hasOwnProperty(k) ? !!def[k] : (k !== 'surf' && k !== 'netAuto'));
+    }
+  })();
+  function saveFeatures() { store('dash.features', JSON.stringify(F)); }
+
+  function cls(el, name, on) {
+    if (!el) return;
+    var c = ' ' + el.className + ' ', has = c.indexOf(' ' + name + ' ') >= 0;
+    if (on && !has) el.className = (el.className + ' ' + name).replace(/^\s+/, '');
+    if (!on && has) el.className = c.replace(' ' + name + ' ', ' ').replace(/^\s+|\s+$/g, '');
+  }
+  function show(id, on) { var el = $(id); if (el) el.style.display = on ? '' : 'none'; }
+
+  // ---------- layout: a hero row on top, cards along the bottom that share the width ----------
+  // Cards with nothing to show (calendar with no link yet) stay hidden instead of showing setup text.
+  var flipped = false, calConfigured = (DEMO && !window.DASH_DEMO_NOCAL) || !!((S.calendar || {}).icsUrls || []).length;
+  function layoutColumns() {
+    var heroOn = F.clock || F.headlines;
+    show('col-a', heroOn); show('blk-wx', F.weather);
+    show('blk-clock', F.clock); show('headline', F.headlines);
+    var ids = ['blk-days', 'col-b', 'blk-parcels', 'blk-cal', 'blk-sky', 'blk-surf'];
+    var parcelsOn = F.parcels && DATA.parcels && DATA.parcels.length > 0;
+    var on = { 'blk-days': F.weather, 'col-b': F.footy, 'blk-parcels': parcelsOn, 'blk-cal': F.calendar && calConfigured, 'blk-sky': F.almanac, 'blk-surf': F.surf }, n = 0, i;
+    for (i = 0; i < ids.length; i++) if (on[ids[i]]) n++;
+    if (n >= 4 && on['blk-sky']) { on['blk-sky'] = false; n--; }   // sun and moon only when there's room for it
+    if (n >= 5 && on['blk-surf']) { on['blk-surf'] = false; n--; }
+    for (i = 0; i < ids.length; i++) show(ids[i], on[ids[i]]);
+    show('row-cards', n > 0);
+    var L = $('layout');
+    cls(L, 'flip', flipped); cls(L, 'no-cards', !n); cls(L, 'no-top', !heroOn && !F.weather);
+    cls(L, 'solo-hero', heroOn && !F.weather); cls(L, 'cards-' + n, true);
+    for (i = 0; i <= 6; i++) if (i !== n) cls(L, 'cards-' + i, false);
+    cls($('col-b'), 'wide', $('col-b').offsetWidth > 760);
+    CAL_MAX = 9;
+    renderCalendar(); pageFooty(false); renderAlmanac();
+  }
+
+  // ---------- sun and moon card ----------
+  function moonSvg(frac, waxing, south, bare) {
+    var r = 40, k = Math.abs(1 - 2 * frac) * r, sweep = frac < 0.5 ? 0 : 1;
+    var lit = frac < 0.02 ? '' : frac > 0.98 ? '<circle cx="0" cy="0" r="' + r + '" fill="url(#mg)"/>' :
+      '<path d="M0 ' + (-r) + ' A' + r + ' ' + r + ' 0 0 1 0 ' + r + ' A' + k.toFixed(2) + ' ' + r + ' 0 0 ' + sweep + ' 0 ' + (-r) + ' Z" fill="url(#mg)"' +
+      ((waxing ? south : !south) ? ' transform="scale(-1,1)"' : '') + '/>';
+    var inner = '<circle cx="0" cy="0" r="' + r + '" fill="#2a323d"/>' + lit;
+    if (bare) return inner.replace(/url\(#mg\)/g, '#f6f0da');
+    return '<svg viewBox="-48 -48 96 96" width="96" height="96"><defs><radialGradient id="mg" cx="40%" cy="35%" r="75%"><stop offset="0" stop-color="#fffbea"/><stop offset="1" stop-color="#d9d2b8"/></radialGradient></defs>' + inner + '</svg>';
+  }
+  // when the moon rises and sets around now (sampled every 10 minutes, cached for 10 minutes)
+  var moonCache = null;
+  function moonTimes(now) {
+    if (!window.ASTRO) return null;
+    if (moonCache && Math.abs(now - moonCache.at) < 10 * MIN) return moonCache;
+    var w = S.weather || {}, lat = w.lat || -27.8, lon = w.lon || 153.3, step = 10 * MIN, t0 = now.getTime() - 16 * HOUR, pts = [], i;
+    function alt(t) { var m = ASTRO.moon(new Date(t)); return ASTRO.altaz(m.ra, m.dec, new Date(t), lat, lon).alt; }
+    for (i = 0; i <= 44 * 6; i++) pts.push([t0 + i * step, alt(t0 + i * step)]);
+    function cross(a, b) { return a[0] + (b[0] - a[0]) * (a[1] / (a[1] - b[1])); }
+    var k = 16 * 6, up = pts[k][1] > 0, rise = null, set = null;
+    if (up) {
+      for (i = k; i > 0; i--) if (pts[i - 1][1] <= 0 && pts[i][1] > 0) { rise = cross(pts[i - 1], pts[i]); break; }
+      for (i = k; i < pts.length - 1; i++) if (pts[i][1] > 0 && pts[i + 1][1] <= 0) { set = cross(pts[i], pts[i + 1]); break; }
+    } else {
+      for (i = k; i < pts.length - 1; i++) if (pts[i][1] <= 0 && pts[i + 1][1] > 0) { rise = cross(pts[i], pts[i + 1]); break; }
+      for (i = i + 1; rise && i < pts.length - 1; i++) if (pts[i][1] > 0 && pts[i + 1][1] <= 0) { set = cross(pts[i], pts[i + 1]); break; }
+    }
+    moonCache = { at: now.getTime(), up: up, rise: rise ? new Date(rise) : null, set: set ? new Date(set) : null };
+    return moonCache;
+  }
+  function hoursLeft(ms) {
+    var m = Math.max(0, Math.round(ms / MIN)), h = Math.floor(m / 60);
+    return h ? h + 'h ' + (m % 60) + 'm' : m + ' min';
+  }
+  // Day: the sun travels the arch from sunrise (left) to sunset (right).
+  // Night: the moon, in its real phase, travels it from moonrise to moonset.
+  function renderAlmanac() {
+    var el = $('almanac');
+    if (!el || !F.almanac) return;
+    var now = new Date(), d = DATA.wx, html = '';
+    var south = ((S.weather || {}).lat || -27) < 0, mp = window.ASTRO ? ASTRO.moonPhase(now) : null;
+    var rise = null, set = null, riseT = null;
+    if (d && d.daily) {
+      rise = parseLocal(d.daily.sunrise[0]); set = parseLocal(d.daily.sunset[0]);
+      riseT = d.daily.sunrise[1] ? parseLocal(d.daily.sunrise[1]) : null;
+    }
+    var day = rise && now >= rise && now < set, mt = day ? null : moonTimes(now);
+    var W = 360, base = 128, cx = W / 2, r = 150, p = 0, from = null, to = null, kind = day ? 'sun' : 'moon', body = '', caption = '';
+    if (day) { from = rise; to = set; p = (now - rise) / (set - rise); caption = '<span>Daylight left</span><b>' + hoursLeft(set - now) + '</b>'; }
+    else if (mt && mt.rise && mt.set) {
+      from = mt.rise; to = mt.set;
+      p = mt.up ? (now - mt.rise) / (mt.set - mt.rise) : 0;
+      var mname = mp ? mp.name.replace(/ moon$/i, '').toLowerCase() : '';
+      caption = (mname ? '<span>' + esc(mname) + ' moon</span>' : '') + (mt.up ? 'Up until <b>' + fmtTime(mt.set) + '</b>' : 'Rises <b>' + fmtTime(mt.rise) + '</b>');
+    }
+    p = Math.max(0, Math.min(1, p));
+    var arc = 'M' + (cx - r) + ' ' + base + ' A' + r + ' ' + (base - 10) + ' 0 0 1 ' + (cx + r) + ' ' + base;
+    var ang = Math.PI * (1 - p), sx = cx + r * Math.cos(ang), sy = base - (base - 10) * Math.sin(ang), len = Math.round(p * 100);
+    var moving = day || (mt && mt.up);
+    if (day) body = '<circle cx="' + sx.toFixed(1) + '" cy="' + sy.toFixed(1) + '" r="20" fill="#ffb21f" fill-opacity="0.22"/><circle cx="' + sx.toFixed(1) + '" cy="' + sy.toFixed(1) + '" r="11" fill="#ffd25a"/>';
+    else if (mp && from) body = '<g transform="translate(' + sx.toFixed(1) + ' ' + (moving ? sy : base - 4).toFixed(1) + ') scale(0.32)"' + (moving ? '' : ' opacity="0.45"') + '>' +
+      '<circle r="64" fill="#fff8e0" fill-opacity="0.10"/>' + moonSvg(mp.frac, mp.waxing, south, true) + '</g>';
+    var stroke = day ? 'url(#sg)' : '#cfd8e6';
+    html += '<div class="sunarc"><svg viewBox="0 0 ' + W + ' 136" width="100%" height="136">' +
+      '<defs><linearGradient id="sg" x1="0" x2="1"><stop offset="0" stop-color="#ffb21f"/><stop offset="1" stop-color="#ff6a3d"/></linearGradient></defs>' +
+      '<line x1="0" y1="' + base + '" x2="' + W + '" y2="' + base + '" stroke="rgba(160,180,200,0.22)" stroke-width="2"/>' +
+      '<path d="' + arc + '" fill="none" stroke="rgba(160,180,200,0.25)" stroke-width="3" stroke-dasharray="2 9" stroke-linecap="round"/>' +
+      (moving ? '<path d="' + arc + '" fill="none" stroke="' + stroke + '" stroke-opacity="' + (day ? 1 : 0.55) + '" stroke-width="4" stroke-linecap="round" pathLength="100" stroke-dasharray="' + len + ' 200"/>' : '') +
+      body + '</svg>' + (caption ? '<div class="arc-cap">' + caption + '</div>' : '') + '</div>';
+    if (from) html += '<div class="sunrow"><div><div class="k">' + (day ? 'Sunrise' : 'Moonrise') + '</div><div class="v">' + fmtTime(from) + '</div></div>' +
+      '<div class="r"><div class="k">' + (day ? 'Sunset' : 'Moonset') + '</div><div class="v">' + fmtTime(to) + '</div></div></div>';
+    // the other body, underneath
+    if (day && mp) {
+      var mt2 = moonTimes(now);
+      html += '<div class="moon">' + moonSvg(mp.frac, mp.waxing, south) + '<div><div class="v">' + esc(mp.name) + '</div><div class="k2">' + Math.round(mp.frac * 100) + '% lit' +
+        (mt2 && mt2.rise && !mt2.up ? ' · rises ' + fmtTime(mt2.rise) : '') + '</div></div></div>';
+    } else if (!day) {
+      var nextRise = rise && now < rise ? rise : (riseT || (rise ? new Date(rise.getTime() + DAY) : null));
+      if (nextRise) html += '<div class="moon"><svg class="sunico" viewBox="0 0 84 84"><defs><radialGradient id="sr" cx="50%" cy="60%" r="60%"><stop offset="0" stop-color="#ffd25a"/><stop offset="1" stop-color="#ff9a2a"/></radialGradient></defs>' +
+        '<path d="M14 60 A28 28 0 0 1 70 60 Z" fill="url(#sr)"/><g stroke="#ffb21f" stroke-width="3" stroke-linecap="round"><line x1="42" y1="16" x2="42" y2="24"/><line x1="16" y1="34" x2="22" y2="38"/><line x1="68" y1="34" x2="62" y2="38"/></g>' +
+        '<line x1="4" y1="60" x2="80" y2="60" stroke="rgba(160,180,200,0.4)" stroke-width="2"/></svg><div><div class="v">Sunrise ' + fmtTime(nextRise) + '</div><div class="k2">' + (startOfDay(nextRise) - startOfDay(now) >= DAY / 2 ? 'Tomorrow' : 'This morning') + '</div></div></div>';
+    }
+    var np = F.nightSky ? nextPass(now) : null;
+    if (np && np.start - now < 36 * HOUR) html += '<div class="iss"><span>ISS overhead</span><b>' + dayLabel(np.start, now) + ' ' + fmtTime(np.start) + '</b> · look ' + compass(np.startAz) + '</div>';
+    el.innerHTML = html;
+  }
+
+  // =====================================================================
+  //  Scenes: dashboard, now playing, photo wall. Cinematic cross-fades.
+  // =====================================================================
+  var scene = 'dash', SCENE_EL = { dash: 'layout', music: 'music', photo: 'photo' }, sceneSince = Date.now(), dashSince = Date.now();
+  function sceneEl(n) { return $(SCENE_EL[n] || ('sc-' + n)); }
+  function setScene(name) {
+    if (name === scene) return;
+    var SC = window.SCENES || {};
+    if (SC[scene]) try { SC[scene].exit(); } catch (e) { }
+    cls(sceneEl(scene), 'on', false);
+    cls(sceneEl(name), 'on', true);
+    cls(body, 'scene-' + scene, false);
+    scene = name; sceneSince = Date.now();
+    if (name === 'dash') dashSince = sceneSince;
+    cls(body, 'scene-' + scene, true);
+    cls(body, 'not-dash', name !== 'dash');
+    show('sky', F.livingSky || name === 'sky' || name === 'golden');
+    if (SC[name]) try { SC[name].enter(); } catch (e) { }
+    if (name === 'dash' && F.motion && F.tempCurve && DATA.wx && DATA.wx.hourly) $('wx-hours').innerHTML = hourlyCurve(DATA.wx);   // the line draws itself again
+    applyMode();
+  }
+  // The scene director. Takeovers first (music, a plane overhead, rain close),
+  // then a gentle rotation: the dashboard for a few minutes, then one scene for about a minute.
+  var dismissedTrack = null, dismissedScene = {}, radarShownAt = 0, demoScene = null, demoSceneUntil = 0, rotIdx = 0;
+  var ROT = ['earth', 'fuel', 'wind', 'family', 'gallery', 'power', 'sky'], ROT_F = { earth: 'earth', wind: 'wind', gallery: 'gallery', sky: 'skyScene', fuel: 'fuel', family: 'family', power: 'power' };
+  var momentDone = {}, momentFrom = 0;
+  function skyMoment(t) {
+    var d = DATA.wx;
+    if (!d || !d.daily || !d.daily.sunset) return null;
+    var ss = parseLocal(d.daily.sunset[0]).getTime(), sr = parseLocal(d.daily.sunrise[0]).getTime();
+    if (t > ss - 8 * MIN && t < ss + 4 * MIN) return { kind: 'sunset', at: ss };
+    if (t > sr - 4 * MIN && t < sr + 8 * MIN) return { kind: 'sunrise', at: sr };
+    return null;
+  }
+  function rotSettings() { var r = S.rotation || {}; return { dash: (r.dashMinutes || 4) * MIN, each: (r.sceneSeconds || 60) * 1000 }; }
+  function decideScene() {
+    var now = Date.now(), SC = window.SCENES || {}, night = mode(new Date()) === 'night' && peekUntil < now;
+    if (demoScene && demoSceneUntil > now) return setScene(demoScene);
+    demoScene = null;
+    // the front door beats everything, even night mode
+    if (F.door && SC.door && SC.door.takeover() && !(dismissedScene.door > now)) { if (night || mode(new Date()) === 'night') peekUntil = now + 3 * MIN; return setScene('door'); }
+    // rain just turned up: straight to the live radar for a minute, over anything but the front door
+    if (!night && F.radar && SC.radar && rainRadarUntil > now && !(dismissedScene.radar > now)) { if (scene !== 'radar') radarShownAt = now; return setScene('radar'); }
+    if (F.music && track && track.id !== dismissedTrack && (track.playing || now - lastPlayingAt < 30000)) return setScene('music');
+    var TAKE = ['brief', 'commute', 'family'];
+    for (var ti = 0; ti < TAKE.length; ti++) { var tk = TAKE[ti]; if (!night && F[tk] && SC[tk] && SC[tk].takeover() && !(dismissedScene[tk] > now)) return setScene(tk); }
+    if (!night && F.planes && SC.planes && SC.planes.takeover() && !(dismissedScene.planes > now)) return setScene('planes');
+    // sunset (and sunrise): the dashboard steps aside for two and a half minutes so the sky can have the screen
+    if (!night && F.skyMoments && SC.golden && !(dismissedScene.golden > now)) {
+      var gm = skyMoment(now);
+      if (gm && !momentDone[gm.at]) {
+        if (scene !== 'golden') momentFrom = now;
+        if (now - momentFrom < 150000) return setScene('golden');
+        momentDone[gm.at] = true;
+      }
+    }
+    if (!night && F.radar && SC.radar && !(dismissedScene.radar > now)) {
+      if (scene === 'radar' && now - sceneSince < 60000) return;
+      if (now - radarShownAt > 12 * MIN && SC.radar.takeover()) { radarShownAt = now; return setScene('radar'); }
+    }
+    if (F.photos && photoUntil > now) return setScene('photo');
+    var rs = rotSettings();
+    if (!night && F.rotation && SC.earth) {
+      if (ROT_F[scene] && now - sceneSince < rs.each) return;
+      if ((scene === 'dash' || ROT_F[scene]) && now - dashSince >= rs.dash && !ROT_F[scene]) {
+        for (var i = 0; i < ROT.length; i++) {
+          var n = ROT[(rotIdx + i) % ROT.length];
+          if (F[ROT_F[n]] && SC[n] && SC[n].ready()) { rotIdx = (rotIdx + i + 1) % ROT.length; return setScene(n); }
+        }
+        dashSince = now; // nothing ready: try again later
+      }
+    }
+    setScene('dash');
+  }
+  function demoShow(name, secs) { demoScene = name; demoSceneUntil = Date.now() + (secs || 60) * 1000; peekUntil = Date.now() + 3 * MIN; decideScene(); }
+
+  // ---------- now playing ----------
+  var track = null, lastPlayingAt = 0, lyr = null, lyrIdx = -2, artImg = null, bgCtx = null, bgT = 0;
+  function pollMusic() {
+    if (!F.music || !window.MEDIA || !MEDIA.spotifyReady()) { track = null; decideScene(); return setTimeout(pollMusic, 30000); }
+    MEDIA.nowPlaying(function (e, t) {
+      if (!e) {
+        var changed = !!t && (!track || t.id !== track.id);
+        track = t;
+        if (t && t.playing) lastPlayingAt = Date.now();
+        if (changed) loadTrack(t);
+      }
+      decideScene();
+      // playing: check again when the song ends, or every 10 s for pauses and skips (the lyrics run on the clock in between);
+      // nothing playing: every 30 s, or every 2 minutes while nobody's watching
+      var nextM = quiet() && !(track && track.playing) ? 120000 : 30000;
+      if (track && track.playing) nextM = Math.max(3000, Math.min(10000, (track.durationMs || 0) - track.progressMs + 1500));
+      setTimeout(pollMusic, nextM);
+    });
+  }
+  function loadTrack(t) {
+    dismissedTrack = null;
+    $('mu-title').textContent = t.title;
+    $('mu-artist').textContent = t.artist;
+    $('mu-album').textContent = t.album || '';
+    var img = new Image();
+    if (!/^data:/.test(t.art || '')) img.crossOrigin = 'anonymous';
+    img.onload = function () { artImg = img; paintMusicBg(true); };
+    img.onerror = function () { artImg = null; };
+    if (t.art) img.src = t.art;
+    var a = $('mu-img'), b = $('mu-img2');
+    b.src = t.art || ''; cls(b, 'show', true);
+    setTimeout(function () { a.src = t.art || ''; cls(b, 'show', false); }, 1600);
+    lyr = null; lyrIdx = -2;
+    $('mu-lines').innerHTML = '<div class="ly near">…</div>';
+    if (window.MEDIA) MEDIA.lyrics(t, function (e, L) { if (!track || track.id !== t.id) return; lyr = L; buildLyrics(); });
+  }
+  // "Liquid" background: the album art squashed tiny and stretched huge (a free blur), slowly drifting.
+  function paintMusicBg(reset) {
+    var c = $('mu-bg');
+    if (!c || !artImg) return;
+    if (!bgCtx) bgCtx = c.getContext('2d');
+    if (reset) bgT = 0;
+    bgT += 0.016;
+    var g = bgCtx, W2 = c.width, H2 = c.height;
+    g.globalAlpha = 1; g.fillStyle = '#05070a'; g.fillRect(0, 0, W2, H2);
+    try {
+      for (var i = 0; i < 3; i++) {
+        var s = 1.6 + 0.5 * Math.sin(bgT * (0.6 + i * 0.25) + i * 2);
+        var x = W2 / 2 + Math.cos(bgT * (0.4 + i * 0.17) + i) * W2 * 0.25 - (W2 * s) / 2;
+        var y = H2 / 2 + Math.sin(bgT * (0.35 + i * 0.21) + i * 1.7) * H2 * 0.25 - (H2 * s) / 2;
+        g.globalAlpha = i ? 0.5 : 1;
+        g.drawImage(artImg, x, y, W2 * s, H2 * s);
+      }
+    } catch (e) { }
+    g.globalAlpha = 0.5; g.fillStyle = '#05070a'; g.fillRect(0, 0, W2, H2);
+    g.globalAlpha = 1;
+  }
+  function buildLyrics() {
+    var html = '';
+    if (lyr && lyr.synced && lyr.synced.length) {
+      for (var i = 0; i < lyr.synced.length; i++) html += '<div class="ly">' + (esc(lyr.synced[i].text) || '♪') + '</div>';
+    } else if (lyr && lyr.instrumental) html = '<div class="ly cur">Instrumental</div>';
+    else html = '';
+    $('mu-lines').innerHTML = html;
+    cls($('music'), 'nolyrics', !(lyr && (lyr.synced || lyr.instrumental)));
+    lyrIdx = -2;
+  }
+  function msTxt(ms) { var s = Math.max(0, Math.floor(ms / 1000)); return Math.floor(s / 60) + ':' + pad(s % 60); }
+  function tickMusic() {
+    if (scene !== 'music' || !track) return;
+    var p = track.progressMs + (track.playing ? Date.now() - track.at : 0);
+    p = Math.min(p, track.durationMs || p);
+    $('mu-bar').style.width = (track.durationMs ? p / track.durationMs * 100 : 0).toFixed(2) + '%';
+    $('mu-t0').textContent = msTxt(p);
+    $('mu-t1').textContent = track.durationMs ? '-' + msTxt(track.durationMs - p) : '';
+    if (lyr && lyr.synced) {
+      var L = lyr.synced, idx = -1;
+      for (var i = 0; i < L.length; i++) { if (L[i].t <= p + 250) idx = i; else break; }
+      if (idx !== lyrIdx) {
+        lyrIdx = idx;
+        var kids = $('mu-lines').children;
+        for (i = 0; i < kids.length; i++) kids[i].className = 'ly' + (i === idx ? ' cur' : (i === idx + 1 || i === idx + 2 ? ' near' : (i < idx ? ' past' : '')));
+        var cur = kids[Math.max(0, idx)];
+        if (cur) { var ty = 'translateY(' + (-cur.offsetTop + 150) + 'px)'; $('mu-lines').style.webkitTransform = ty; $('mu-lines').style.transform = ty; }
+      }
+    }
+  }
+
+  // ---------- photo wall ----------
+  var photos = [], photoUntil = 0, nextPhotoAt = Date.now() + 2 * MIN, lastPhotoAt = 0, photoLayer = 0, photoIdx = 0;
+  function loadPhotos() {
+    if (window.MEDIA && F.photos) MEDIA.photoList(function (e, list) { if (list && list.length) photos = list; });
+    setTimeout(loadPhotos, 6 * HOUR);
+  }
+  function photoTick() {
+    var P = S.photos || {}, now = Date.now();
+    if (!F.photos || !photos.length) { photoUntil = 0; decideScene(); return; }
+    if (!photoUntil && now >= nextPhotoAt && scene === 'dash' && mode(new Date()) !== 'night') {
+      photoUntil = now + (P.showSeconds || 48) * 1000;
+      nextPhotoAt = photoUntil + (P.everyMinutes || 10) * MIN;
+      showPhoto();
+    } else if (photoUntil && now > photoUntil) photoUntil = 0;
+    else if (photoUntil && now - lastPhotoAt > (P.secondsEach || 16) * 1000) showPhoto();
+    decideScene();
+  }
+  function showPhoto() {
+    if (!photos.length) return;
+    lastPhotoAt = Date.now();
+    var src = photos[photoIdx++ % photos.length];
+    photoLayer = 1 - photoLayer;
+    var el = $('ph-' + photoLayer), other = $('ph-' + (1 - photoLayer));
+    var img = new Image();
+    img.onload = function () {
+      el.style.backgroundImage = 'url("' + src + '")';
+      // Ken Burns: start somewhere, drift somewhere else, slowly
+      var z0 = 1.04 + Math.random() * 0.05, z1 = 1.12 + Math.random() * 0.08;
+      var x0 = (Math.random() * 4 - 2).toFixed(2), y0 = (Math.random() * 3 - 1.5).toFixed(2), x1 = (Math.random() * 4 - 2).toFixed(2), y1 = (Math.random() * 3 - 1.5).toFixed(2);
+      var t0 = 'scale(' + z0 + ') translate(' + x0 + '%,' + y0 + '%)', t1 = 'scale(' + z1 + ') translate(' + x1 + '%,' + y1 + '%)';
+      el.style.webkitTransition = 'none'; el.style.transition = 'none';
+      el.style.webkitTransform = t0; el.style.transform = t0;
+      void el.offsetWidth;
+      el.style.webkitTransition = ''; el.style.transition = '';
+      el.style.webkitTransform = t1; el.style.transform = t1;
+      cls(el, 'show', true); cls(other, 'show', false);
+    };
+    img.src = src;
+  }
+  function photosNow() { if (F.photos && photos.length) { nextPhotoAt = 0; photoUntil = 0; photoTick(); } }
+
+  // ---------- ISS ----------
+  var issPasses = [];
+  function loadISS(done) {
+    if (!F.nightSky) return done(true, HOUR);
+    var lat = (S.weather || {}).lat || -27.47, lon = (S.weather || {}).lon || 153.03;
+    if (DEMO) {
+      var t = new Date(); t.setHours(19, 42, 0, 0);
+      if (t < new Date()) t = new Date(t.getTime() + DAY);
+      issPasses = [{ start: t, maxAt: new Date(t.getTime() + 3 * MIN), max: 64, startAz: 315, endAz: 125, end: new Date(t.getTime() + 6 * MIN) }];
+      return done(true, 6 * HOUR);
+    }
+    request('https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=TLE', true, function (e, txt) {
+      if (e || !txt) return done(false);
+      var ls = txt.split(/\r?\n/), l1 = null, l2 = null;
+      for (var i = 0; i < ls.length; i++) { if (/^1 25544/.test(ls[i])) l1 = ls[i]; if (/^2 25544/.test(ls[i])) l2 = ls[i]; }
+      if (!l1 || !l2 || !window.ASTRO) return done(false);
+      var tle = ASTRO.parseTLE(l1, l2);
+      if (window.SKY) SKY.set({ tle: tle });
+      issPasses = ASTRO.passes(tle, new Date(), 30, lat, lon);
+      done(true, 12 * HOUR);   // the orbit is good for days; passes are worked out on the TV
+    });
+  }
+  function nextPass(now) {
+    for (var i = 0; i < issPasses.length; i++) if (issPasses[i].end > now) return issPasses[i];
+    return null;
+  }
+
+  // =====================================================================
+  //  Headlines: one line at a time, written from the live data
+  // =====================================================================
+  var heads = [], headIdx = 0;
+  function buildHeadlines() {
+    var out = [], now = new Date(), h = now.getHours(), i;
+    var greet = h < 5 ? 'Up late' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
+    out.push(greet + (S.name ? ', ' + S.name : ''));
+    var d = DATA.wx;
+    if (d && d.daily) {
+      var mx = Math.round(d.daily.temperature_2m_max[0]), uv = Math.round(d.daily.uv_index_max[0]);
+      if (h < 16) {
+        if (mx >= 34) out.push('A scorcher today, ' + mx + '°');
+        else if (mx >= 30) out.push('Hot one today, top of ' + mx + '°');
+        if (uv >= 11) out.push('UV is extreme today. Slip, slop, slap');
+      }
+      if (d.hourly) {
+        for (i = 0; i < d.hourly.time.length && i < 14; i++) {
+          var tt = parseLocal(d.hourly.time[i]);
+          if (tt < now) continue;
+          var c = d.hourly.weather_code[i], pp = d.hourly.precipitation_probability ? d.hourly.precipitation_probability[i] : 0;
+          if (c >= 95 && pp >= 30) { out.push('Storms possible from ' + fmtTime(tt, true)); break; }
+          if (pp >= 50) { out.push('Rain likely from ' + fmtTime(tt, true)); break; }
+        }
+      }
+      if (h >= 17 && d.daily.time.length > 1) out.push('Tomorrow: ' + Math.round(d.daily.temperature_2m_max[1]) + '° and ' + wmo(d.daily.weather_code[1]).toLowerCase());
+      var ss = parseLocal(d.daily.sunset[0]);
+      if (ss > now && ss - now < 2 * HOUR) out.push('Sunset at ' + fmtTime(ss));
+    }
+    for (var lg in DATA.footy) {
+      if (!DATA.footy.hasOwnProperty(lg)) continue;
+      var f = DATA.footy[lg];
+      if (f.live) out.push('Live: ' + short(f.live.home) + ' ' + f.live.hs + '–' + f.live.as + ' ' + short(f.live.away));
+      else if (f.next && f.next.date - now < 7 * DAY && f.next.date > now) out.push(short(f.next.home) + ' v ' + short(f.next.away) + ', ' + dayLabel(f.next.date, now) + ' ' + fmtTime(f.next.date, true));
+    }
+    if (DATA.cal) {
+      for (i = 0; i < DATA.cal.length; i++) {
+        var ev = DATA.cal[i];
+        if (ev.allDay || ev.start < now || ev.start - now > 30 * HOUR) continue;
+        var mins = Math.round((ev.start - now) / MIN);
+        out.push(mins < 90 ? ev.title + ' in ' + mins + ' min' : 'Next up: ' + ev.title + ', ' + dayLabel(ev.start, now).toLowerCase() + ' ' + fmtTime(ev.start, true));
+        break;
+      }
+    }
+    if (F.rainAlert && DATA.rain && DATA.rain.soon) out.unshift(DATA.rain.title + '. ' + DATA.rain.sub.charAt(0).toUpperCase() + DATA.rain.sub.slice(1));
+    if (F.parcels && DATA.parcels) {
+      var outN = 0, todayN = 0;
+      for (i = 0; i < DATA.parcels.length; i++) { var pw = parcelWhen(DATA.parcels[i], now); if (pw.c === 'pc-out') outN++; else if (pw.c === 'pc-today') todayN++; }
+      if (outN) out.push(outN === 1 ? 'Amazon parcel out for delivery today' : outN + ' Amazon parcels out for delivery today');
+      else if (todayN && h < 20) out.push(todayN === 1 ? 'Amazon parcel arriving today' : todayN + ' Amazon parcels arriving today');
+    }
+    if (F.surf && DATA.surf && DATA.surf.verdict && h < 18) out.push('Surf: ' + DATA.surf.verdict.toLowerCase());
+    if (window.LIFE && LIFE.headlines) out = out.concat(LIFE.headlines(F));
+    if (F.nightSky && window.ASTRO) {
+      var mp = ASTRO.moonPhase(now);
+      if (h >= 16 || h < 4) out.push(mp.name === 'Full moon' || mp.name === 'New moon' ? mp.name + ' tonight' : 'Moon: ' + mp.name.toLowerCase() + ', ' + Math.round(mp.frac * 100) + '% lit');
+      var np = nextPass(now);
+      if (np) {
+        var m2 = Math.round((np.start - now) / MIN);
+        if (m2 <= 0) out.unshift('The ISS is overhead right now. Look ' + compass(np.endAz));
+        else if (m2 < 20) out.unshift('ISS overhead in ' + m2 + ' min. Look ' + compass(np.startAz));
+        else if (np.start - now < 20 * HOUR) out.push('ISS flies over ' + dayLabel(np.start, now).toLowerCase() + ' at ' + fmtTime(np.start) + ', from the ' + compass(np.startAz));
+      }
+    }
+    if (track && track.playing && scene !== 'music') out.push('Playing: ' + track.title + ' · ' + track.artist);
+    if (window.NETCHECK) { var nh = NETCHECK.headline(); if (nh) out.splice(1, 0, nh); }
+    heads = out;
+  }
+  function rotateHeadline() {
+    if (!F.headlines) return;
+    buildHeadlines();
+    if (!heads.length) return;
+    var el = $('headline');
+    headIdx = (headIdx + 1) % heads.length;
+    cls(el, 'out', true);
+    setTimeout(function () { el.textContent = heads[headIdx] || ''; fitHeadline(); cls(el, 'out', false); }, 800);
+  }
+
+  // =====================================================================
+  //  Screen care: drift, side swap, dimming, night
+  // =====================================================================
+  var body = document.body, scenesEl, userBright = parseFloat(store('dash.bright')) || 1, peekUntil = 0, forced = null;
+  function drift() {
+    var px = (S.burnIn && S.burnIn.driftPixels != null) ? S.burnIn.driftPixels : 18;
+    var x = Math.round((Math.random() * 2 - 1) * px), y = Math.round((Math.random() * 2 - 1) * px);
+    var t = 'translate(' + x + 'px,' + y + 'px)';
+    scenesEl.style.webkitTransform = t; scenesEl.style.transform = t;
+  }
+  function swapSides(force) {
+    if (!F.swapSides && !force) return;
+    cls($('layout'), 'fading', true);
+    setTimeout(function () { flipped = !flipped; layoutColumns(); cls($('layout'), 'fading', false); }, 2600);
+  }
+  function mode(now) {
+    if (forced) return forced;
+    var m = now.getHours() * 60 + now.getMinutes(), n = S.night, ev = S.evening;
+    if (F.nightMode && n && inRange(m, hm(n.from), hm(n.to))) return now.getTime() < peekUntil ? 'evening' : 'night';
+    if (ev && inRange(m, hm(ev.from), n ? hm(n.from) : 24 * 60)) return 'evening';
+    return 'day';
+  }
+  // day, dusk or night by the real sun, so the glass and accents can warm up at golden hour
+  function applyTod() {
+    if (!window.ASTRO) return;
+    var now = new Date(), w = S.weather || {};
+    if (window.SKY && SKY.state && SKY.state.forceHour != null) now = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, Math.round(SKY.state.forceHour * 60));
+    var sp = ASTRO.sun(now), alt = ASTRO.altaz(sp.ra, sp.dec, now, w.lat || -27.8, w.lon || 153.3).alt;
+    var t = alt > 9 ? 'day' : alt > -9 ? 'dusk' : 'night', K = ['day', 'dusk', 'night'];
+    for (var i = 0; i < K.length; i++) cls(body, 'tod-' + K[i], K[i] === t);
+  }
+  function applyMode() {
+    applyTod();
+    var md = mode(new Date());
+    var base = md === 'evening' ? ((S.evening && S.evening.brightness) || 0.7) : 1;
+    $('dim').style.opacity = (1 - clamp(base * userBright, 0.2, 1)).toFixed(2);
+    var night = md === 'night' && scene !== 'music';
+    cls(body, 'night', night);
+    cls(body, 'blackout', night && S.night && S.night.style === 'black');
+    if (window.SKY) SKY.set({ night: night });
+  }
+  function moveNightClock() {
+    var el = $('nightclock');
+    el.style.opacity = 0;
+    setTimeout(function () {
+      el.style.left = Math.round(120 + Math.random() * 1250) + 'px';
+      el.style.top = Math.round(80 + Math.random() * 640) + 'px';
+      el.style.opacity = 1;
+    }, 3200);
+  }
+
+  // =====================================================================
+  //  Settings screen (OK on the remote)
+  // =====================================================================
+  var menuOpen = false, menuIdx = 0, ITEMS = [];
+  (function () {
+    ITEMS.push({ key: '_games', label: 'Play games' }); // games/arcade.js
+    ITEMS.push({ key: '_net', label: 'Internet check (speed test and fixes)' }); // js/netcheck.js
+    ITEMS.push({ key: '_place', label: 'Home suburb' }); ITEMS.push({ key: '_team', label: 'NRL team' });
+    for (var i = 0; i < FEATURES.length; i++) ITEMS.push({ key: FEATURES[i][0], label: FEATURES[i][1] });
+    ITEMS.push({ key: '_bright', label: 'Brightness' });
+    ITEMS.push({ key: '_swap', label: 'Swap sides now' });
+    ITEMS.push({ key: '_close', label: 'Done' });
+  })();
+  function renderMenu() {
+    var html = '<div class="mn-head"><div class="mn-title">Settings</div><div class="mn-sub">Up and Down to move · OK to switch · Back to close</div></div><div class="mn-list">';
+    for (var i = 0; i < ITEMS.length; i++) {
+      var it = ITEMS[i], right = '';
+      if (F.hasOwnProperty(it.key)) right = '<span class="sw' + (F[it.key] ? ' on' : '') + '"><i></i></span>';
+      else if (it.key === '_bright') right = '<span class="mn-v">‹ ' + Math.round(userBright * 100) + '% ›</span>';
+      else if (it.key === '_place') right = '<span class="mn-v">‹ ' + esc(pendingPlace || (S.weather || {}).name || '') + ' ›</span>';
+      else if (it.key === '_team') right = '<span class="mn-v">‹ ' + esc(pendingTeam || nrlFav()) + ' ›</span>';
+      else right = '<span class="mn-v">OK</span>';
+      var note = '';
+      if (it.key === 'music' && window.MEDIA && !MEDIA.spotifyReady()) note = '<span class="mn-note">not connected yet</span>';
+      if (it.key === '_games' && !F.games) note = '<span class="mn-note">switched off below</span>';
+      if (it.key === 'photos' && !photos.length) note = '<span class="mn-note">no photos added yet</span>';
+      if (window.SCENES && SCENES[it.key] && SCENES[it.key].needs && SCENES[it.key].needs()) note = '<span class="mn-note">' + esc(SCENES[it.key].needs()) + '</span>';
+      html += '<div class="mi' + (i === menuIdx ? ' sel' : '') + (it.key.charAt(0) === '_' ? ' act' : '') + '" data-i="' + i + '"><span class="mn-l">' + esc(it.label) + note + '</span>' + right + '</div>';
+    }
+    var f = function (n) { return lastOk[n] ? fmtTime(lastOk[n]) : '–'; };
+    html += '</div><div class="mn-foot">Updated: weather ' + f('wx') + ' · footy ' + f('footy') + ' · calendar ' + f('cal') + (F.surf ? ' · surf ' + f('surf') : '') + '</div>';
+    $('menu').innerHTML = html;
+    var sel = $('menu').querySelector('.mi.sel'), list = $('menu').querySelector('.mn-list');
+    if (sel && list) list.scrollTop = Math.max(0, sel.offsetTop - list.clientHeight / 2);
+  }
+  function openMenu() { menuOpen = true; menuIdx = 0; renderMenu(); cls($('menu'), 'open', true); }
+  function closeMenu() { menuOpen = false; cls($('menu'), 'open', false); }
+  // Home suburb and NRL team are picked right here with Left/Right; the app restarts a moment later to use them.
+  var pendingPlace = null, pendingTeam = null, pickTimer = null;
+  function nrlFav() { var f = S.footy || []; for (var i = 0; i < f.length; i++) if (f[i].leagueId === 4416) return f[i].favourite || ''; return ''; }
+  function pick(key, dir) {
+    var list = key === '_place' ? (window.DASH_PLACES || []).map(function (p) { return p[0]; }) : (window.DASH_TEAMS || []);
+    if (!list.length) return;
+    var cur = key === '_place' ? (pendingPlace || (S.weather || {}).name) : (pendingTeam || nrlFav()), idx = -1;
+    for (var i = 0; i < list.length; i++) if (list[i] === cur) idx = i;
+    var nxt = list[(idx + dir + list.length) % list.length];
+    if (key === '_place') pendingPlace = nxt; else pendingTeam = nxt;
+    clearTimeout(pickTimer);
+    pickTimer = setTimeout(function () {
+      if (pendingPlace) store('dash.place', pendingPlace);
+      if (pendingTeam) store('dash.team', pendingTeam);
+      toast('Setting up for <b>' + esc(pendingPlace || pendingTeam) + '</b>…');
+      setTimeout(function () { location.reload(); }, 1400);
+    }, 2500);
+  }
+  function activate(i, dir) {
+    var it = ITEMS[i];
+    if (F.hasOwnProperty(it.key)) {
+      F[it.key] = dir == null ? !F[it.key] : dir > 0;
+      saveFeatures(); applyFeatures(it.key);
+    } else if (it.key === '_bright') setBright(dir == null ? (userBright >= 1 ? 0.3 : userBright + 0.1) : userBright + dir * 0.1);
+    else if (it.key === '_place' || it.key === '_team') pick(it.key, dir == null ? 1 : dir);
+    else if (it.key === '_swap') swapSides(true);
+    else if (it.key === '_close') closeMenu();
+    else if (it.key === '_games' && F.games && window.ARCADE) { closeMenu(); ARCADE.open(); }
+    else if (it.key === '_net' && window.NETCHECK) { closeMenu(); NETCHECK.open(); }
+  }
+  function setBright(v) {
+    userBright = clamp(Math.round(v * 10) / 10, 0.3, 1);
+    store('dash.bright', String(userBright));
+    $('dim').style.webkitTransition = 'none'; $('dim').style.transition = 'none';
+    applyMode();
+    setTimeout(function () { $('dim').style.webkitTransition = ''; $('dim').style.transition = ''; }, 50);
+  }
+  var runners = {};
+  function applyFeatures(changed) {
+    if (changed === 'hqVisuals') { setTimeout(function () { location.reload(); }, 400); return; }   // the sky is rebuilt from scratch
+    layoutColumns();
+    cls(body, 'motion', F.motion); cls(body, 'anim-icons', F.animIcons); cls(body, 'glass', F.glass);
+    if (changed === 'motion') clockShown = '';
+    if ((changed === 'tempCurve' || changed === 'animIcons' || changed === 'motion') && DATA.wx) try { renderWeather(DATA.wx); } catch (e) { }
+    if (window.SKY) SKY.set({ realSky: F.nightSky, sea: F.sea, shootingStars: F.shootingStars, sunbeams: F.sunbeams ? 1 : 0 });
+    show('sky', F.livingSky);
+    if (changed === 'surf' && F.surf && runners.surf) runners.surf();
+    if (changed === 'nightSky' && F.nightSky && runners.iss) runners.iss();
+    if (changed === 'photos' && F.photos) loadPhotosOnce();
+    if (changed === 'headlines' && F.headlines) rotateHeadline();
+    if (changed === 'battery' || changed === 'batteryTile') { devsSig = ''; loadBattery(); }
+    if (changed === 'rainAlert' && runners.rain) runners.rain();
+    if (changed === 'parcels' && runners.parcels) runners.parcels();
+    if (window.SCENES && SCENES.door) { SCENES.door.start(F.door); SCENES.power.start(F.power); }
+    if (window.SCENES && SCENES.planes) SCENES.planes.start(F.planes);
+    decideScene(); applyMode();
+  }
+  var photosRequested = false;
+  function loadPhotosOnce() { if (!photosRequested) { photosRequested = true; loadPhotos(); } }
+
+  // =====================================================================
+  //  Battery alerts: an iOS Shortcut posts "iPad 15" (or "iPad charging") to a private ntfy.sh topic
+  // =====================================================================
+  var batt = {}, battShown = null, battSeeded = false, battFetchAt = 0;
+  function loadBattery() {
+    var B = S.battery || {};
+    if (!(F.battery || F.batteryTile) || (!B.topic && !DEMO)) { renderBattery(); return; }
+    if (DEMO) {
+      if (window.DASH_SAMPLE_BATT && !battSeeded) { battSeeded = true; for (var s0 = 0; s0 < DASH_SAMPLE_BATT.length; s0++) takeBattery(DASH_SAMPLE_BATT[s0][0], Date.now() - DASH_SAMPLE_BATT[s0][1] * MIN); }
+      renderBattery(); return;
+    }
+    // ask the mailbox every 2 minutes (every 10 while nobody's watching); in between just freshen the "min ago" lines
+    var nowB = Date.now();
+    if (nowB - battFetchAt < (quiet() ? 10 : 2) * MIN - 5000) { renderBattery(); return; }
+    battFetchAt = nowB;
+    ntfyPoll(B.topic, 80, function (e, msgs) {
+      if (e) { renderBattery(); return; }
+      for (var i = 0; i < msgs.length; i++) takeBattery(msgs[i].message, msgs[i].time * 1000);
+      renderBattery();
+    });
+  }
+  // "Joel's iPhone 64", "iPad charging", "iPad 48 charging", "iPad full", "iPad unplugged", "iPad 100".
+  // No charging word? A level higher than the last one means it's on the charger, a lower one means it isn't.
+  function takeBattery(msg, at) {
+    var m = String(msg || '').replace(/^\s+|\s+$/g, ''), name, lvl = null;
+    var off = /not charging|discharg|unplug|off (the )?charg|disconnect|on battery/i.test(m), on = !off && /charg|plugged in|on power|connected/i.test(m);
+    var nums = m.match(/(^|\s)(\d{1,3})\s*%?(?=\s|$)/g), last = nums ? nums[nums.length - 1] : null;   // the level is the last plain number ("iPad Pro 11 80")
+    if (last) lvl = Math.min(100, parseInt(last.replace(/\D/g, ''), 10));
+    if (/\bfull\b/i.test(m)) lvl = 100;
+    if (last) { var cut = m.lastIndexOf(last.replace(/^\s+/, '')); m = m.slice(0, cut) + m.slice(cut + last.replace(/^\s+/, '').length); }
+    name = m.replace(/on battery|not charging|discharging|unplugged|disconnected|connected|off (the )?charger|charging|plugged in|on power|battery|full|\bis\b|\bat\b|[:|,\-]/gi, ' ')
+      .replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '') || 'iPad';
+    if (lvl == null && !on && !off) return;   // not a battery message at all
+    name = name.replace(/[<>"&{}\[\]\\]/g, '').replace(/^\s+|\s+$/g, '').slice(0, 30) || 'iPad';
+    var key = name.toLowerCase(), old = batt[key];
+    if (old && at < old.at) return;
+    if (!old) {   // never more than 8 devices: a new one pushes out the one heard from longest ago
+      var ks = [], kk; for (kk in batt) if (batt.hasOwnProperty(kk)) ks.push(kk);
+      if (ks.length >= 8) { ks.sort(function (x, y) { return batt[x].at - batt[y].at; }); delete batt[ks[0]]; }
+    }
+    var chg = on ? true : false;   // only show charging when the device says so (a plain "iPhone 64" means on battery)
+    batt[key] = { name: name, lvl: lvl == null && old ? old.lvl : lvl, charging: chg, at: at };
+  }
+  try { batt = JSON.parse(store('dash.batt') || '{}') || {}; } catch (e) { batt = {}; }
+  // ---------- Batteries: a ring per device under the headline, always on ----------
+  function devKind(name) {
+    if (/ipad|tablet|\btab\b/i.test(name)) return 'tablet';
+    if (/watch/i.test(name)) return 'watch';
+    if (/mac|laptop|book/i.test(name)) return 'laptop';
+    return 'phone';
+  }
+  function devIcon(kind) {
+    if (kind === 'tablet') return '<rect x="-11" y="-14" width="22" height="28" rx="3.5"/><line x1="-2.5" y1="10" x2="2.5" y2="10"/>';
+    if (kind === 'watch') return '<rect x="-8" y="-9" width="16" height="18" rx="4.5"/><path d="M-5 -9 l1.5 -5 h7 l1.5 5 M-5 9 l1.5 5 h7 l1.5 -5"/>';
+    if (kind === 'laptop') return '<rect x="-11" y="-9" width="22" height="15" rx="2"/><path d="M-15 10 h30"/>';
+    return '<rect x="-8" y="-14" width="16" height="28" rx="4"/><line x1="-2.5" y1="-10" x2="2.5" y2="-10"/>';
+  }
+  function agoText(ms) {
+    var m = Math.round(ms / MIN);
+    if (m < 2) return 'just now';
+    if (m < 60) return m + ' min ago';
+    var h = Math.round(m / 60);
+    return h + (h === 1 ? ' hour ago' : ' hours ago');
+  }
+  var devsSig = '';
+  function renderDevices(now, below) {
+    var el = $('hero-devs');
+    if (!el) return;
+    var list = [], k, i;
+    if (F.batteryTile) for (k in batt) if (batt.hasOwnProperty(k)) {
+      var b = batt[k];
+      if (now - b.at > 24 * HOUR || b.lvl == null) continue;
+      list.push(b);
+    }
+    list.sort(function (x, y) { return x.name < y.name ? -1 : 1; });
+    list = list.slice(0, 4);
+    var html = '', R = 30, C = 2 * Math.PI * R;
+    for (i = 0; i < list.length; i++) {
+      var d = list[i], lv = d.lvl, full = lv >= 100;
+      var tone = d.charging || full ? 'ok' : lv <= 10 ? 'crit' : lv <= Math.max(below, 25) ? 'low' : 'ok';
+      var age = now - d.at, stale = age > 6 * HOUR;
+      var state = full ? (d.charging ? 'Full · on charge' : 'Full') : d.charging ? 'Charging' : agoText(age);
+      if (d.charging && age > 3 * HOUR) state = 'Charging · ' + agoText(age);
+      html += '<div class="dev dev-' + tone + (d.charging ? ' dev-chg' : '') + (stale ? ' dev-stale' : '') + '">' +
+        '<svg class="dev-ring" viewBox="-40 -40 80 80" width="68" height="68">' +
+        '<circle r="' + R + '" class="dev-track"/>' +
+        '<circle r="' + R + '" class="dev-arc" transform="rotate(-90)" stroke-dasharray="' + (C * lv / 100).toFixed(1) + ' ' + C.toFixed(1) + '"' +
+        ' style="--len:' + (C * lv / 100).toFixed(1) + '"/>' +
+        '<g class="dev-ic">' + devIcon(devKind(d.name)) + '</g>' +
+        (d.charging ? '<g class="dev-boltg" transform="translate(25 -24)"><circle r="12" class="dev-boltbg"/><path class="dev-bolt" d="M2 -10 l-7 11 h5.5 l-3 9 l9 -12 h-5.5 l3 -8 z"/></g>' : '') +
+        '</svg><div class="dev-tx"><div class="dev-n">' + esc(d.name.length > 14 ? d.name.replace(/^\S+['\u2019]s\s+/, '') : d.name) + '</div><div class="dev-p">' + lv + '<span>%</span></div><div class="dev-s">' + state + '</div></div></div>';
+    }
+    cls(el, 'many', list.length > 2);
+    var sig = '';
+    for (i = 0; i < list.length; i++) sig += list[i].name + '|' + list[i].lvl + '|' + list[i].charging + '|' + (now - list[i].at > 6 * HOUR) + ';';
+    if (sig !== devsSig) { el.innerHTML = html; devsSig = sig; if (html) {
+      var ns = el.querySelectorAll('.dev-n');
+      fitText(ns, 12);
+      for (i = 0; i < ns.length; i++) {   // still too long even small: drop trailing words ("Samsung Galaxy S24" -> "Samsung Galaxy") rather than cut letters
+        var w = ns[i].textContent.split(' ');
+        while (w.length > 1 && ns[i].scrollWidth > ns[i].clientWidth + 1) { w.pop(); ns[i].textContent = w.join(' '); }
+      }
+    } }   // rebuild (and replay the ring fill) only when a level changes
+    else {   // otherwise just freshen the "40 min ago" lines
+      var tmp = document.createElement('div'); tmp.innerHTML = html;
+      var nw = tmp.querySelectorAll('.dev-s'), cur = el.querySelectorAll('.dev-s');
+      for (i = 0; i < cur.length && i < nw.length; i++) if (cur[i].textContent !== nw[i].textContent) cur[i].textContent = nw[i].textContent;
+    }
+    el.style.display = html ? '' : 'none';
+    cls($('col-a'), 'has-devs', !!html);
+    fitHeadline();
+  }
+  // with the battery rings under it, the headline keeps to one line (it shrinks a little if it has to)
+  function fitHeadline() {
+    var h = $('headline');
+    if (!h) return;
+    h.style.fontSize = '';
+    if (!(' ' + $('col-a').className + ' ').match(/ has-devs /) || !h.offsetHeight) return;
+    cls($('col-a'), 'squeeze', false);
+    var fs = 40;
+    while (h.scrollHeight > 56 && fs > 28) { fs -= 2; h.style.fontSize = fs + 'px'; }
+    // a very long headline: give it its two lines back and rest the rings until the next one
+    if (h.scrollHeight > 56) { h.style.fontSize = ''; cls($('col-a'), 'squeeze', true); }
+  }
+  function renderBattery() {
+    var B = S.battery || {}, below = B.plugInBelow || 20, now = Date.now(), worst = null;
+    store('dash.batt', JSON.stringify(batt));
+    // always-on chip under the date: each device's last known level (from the last 24 hours)
+    var chip = '';
+    if (F.battery && !F.batteryTile) for (var d in batt) if (batt.hasOwnProperty(d)) {
+      var bd = batt[d];
+      if (now - bd.at > 24 * HOUR || (bd.lvl == null && !bd.charging)) continue;
+      var lv = bd.lvl == null ? null : bd.lvl, low = lv != null && lv <= below && !bd.charging;
+      chip += '<span class="hb' + (low ? ' hb-low' : '') + (bd.charging ? ' hb-chg' : '') + '"><span class="bt-ic"><i style="width:' + Math.max(8, lv == null ? 100 : lv) + '%"></i></span>' +
+        esc(bd.name) + ' <b>' + (lv == null ? '' : lv + '%') + '</b>' + (bd.charging ? '<em>charging</em>' : '') + '</span>';
+    }
+    var hb = $('hero-batt'); if (hb) { hb.innerHTML = chip; hb.style.display = chip ? '' : 'none'; }
+    renderDevices(now, below);
+    if (F.battery) for (var k in batt) if (batt.hasOwnProperty(k)) {
+      var b = batt[k];
+      if (b.charging || b.lvl == null || b.lvl > below + 5 || now - b.at > 6 * HOUR) continue;
+      if (!worst || b.lvl < worst.lvl) worst = b;
+    }
+    var el = $('batt');
+    if (!worst) { cls(el, 'show', false); cls(el, 'crit', false); battShown = null; return; }
+    $('bt-txt').innerHTML = '<b>' + esc(worst.name) + '</b> at ' + worst.lvl + '% · plug it in';
+    $('bt-lvl').style.width = Math.max(6, worst.lvl) + '%';
+    cls(el, 'crit', worst.lvl <= 10);
+    cls(el, 'show', true);
+    var bkey = worst.name + (worst.lvl <= 10 ? ' crit' : ' low');   // chime when it first goes low, and again if it gets critical
+    if (battShown !== bkey && worst.lvl <= below) chime('battery');
+    battShown = bkey;
+  }
+
+  // ---------- remote control ----------
+  var toastTimer = null;
+  function toast(html) {
+    var el = $('info'); el.innerHTML = html; cls(el, 'show', true);
+    clearTimeout(toastTimer); toastTimer = setTimeout(function () { cls(el, 'show', false); }, 2600);
+  }
+  function exitApp() { try { window.tizen.application.getCurrentApplication().exit(); } catch (e) { } }
+  function onKey(e) {
+    var k = e.keyCode, isBack = k === 10009 || k === 27;
+    if (menuOpen) {
+      if (k === 38) menuIdx = (menuIdx - 1 + ITEMS.length) % ITEMS.length;
+      else if (k === 40) menuIdx = (menuIdx + 1) % ITEMS.length;
+      else if (k === 13) activate(menuIdx);
+      else if (k === 37 || k === 39) activate(menuIdx, k === 39 ? 1 : -1);
+      else if (isBack) closeMenu();
+      if (menuOpen) renderMenu();
+      e.preventDefault(); return;
+    }
+    if (isBack) {
+      if (scene === 'music' && track) { dismissedTrack = track.id; decideScene(); e.preventDefault(); return; }
+      if (scene === 'photo') { photoUntil = 0; decideScene(); e.preventDefault(); return; }
+      if (scene !== 'dash') { dismissedScene[scene] = Date.now() + 15 * MIN; demoScene = null; dashSince = Date.now(); setScene('dash'); e.preventDefault(); return; }
+      if (k === 10009) exitApp();
+      return;
+    }
+    if (mode(new Date()) === 'night' && scene !== 'music') { peekUntil = Date.now() + 3 * MIN; applyMode(); e.preventDefault(); return; }
+    if (k === 13) { openMenu(); e.preventDefault(); return; }
+    if (k === 38 || k === 40) { setBright(userBright + (k === 38 ? 0.1 : -0.1)); toast('Brightness <b>' + Math.round(userBright * 100) + '%</b>'); e.preventDefault(); return; }
+    if (k === 39) { photosNow(); e.preventDefault(); return; }
+    if (k === 37) { photoUntil = 0; if (track) dismissedTrack = track.id; if (scene !== 'dash' && scene !== 'music') dismissedScene[scene] = Date.now() + 15 * MIN; demoScene = null; dashSince = Date.now(); setScene('dash'); decideScene(); e.preventDefault(); }
+  }
+
+  // ---------- TV housekeeping ----------
+  function keepAwake() {
+    try { window.webapis.appcommon.setScreenSaver(window.webapis.appcommon.AppCommonScreenSaverState.SCREEN_SAVER_OFF); } catch (e) { }
+    try { if (navigator.wakeLock) navigator.wakeLock.request('screen')['catch'](function () { }); } catch (e) { }
+  }
+  function registerKeys() {
+    try { window.tizen.tvinputdevice.registerKey('ColorF0Red'); } catch (e) { }
+  }
+  function fit() {
+    var s = Math.min(window.innerWidth / 1920, window.innerHeight / 1080);
+    var st = $('stage'), t = 'scale(' + s + ')';
+    st.style.webkitTransform = t; st.style.transform = t;
+  }
+
+  // Preview helpers (browser only)
+  window.DASH = {
+    rain: function (on) { window.DASH_SAMPLE_RAIN = on; if (runners.rain) runners.rain(); },
+    setMode: function (m) { forced = m; applyMode(); },
+    swap: function () { swapSides(true); },
+    menu: function () { if (menuOpen) closeMenu(); else openMenu(); },
+    music: function () { if (window.MEDIA) { MEDIA.demoPlay(); dismissedTrack = null; track = null; } setTimeout(pollMusic, 50); },
+    photos: function () { F.photos = true; loadPhotosOnce(); setTimeout(photosNow, 400); },
+    dash: function () { photoUntil = 0; demoScene = null; dashSince = Date.now(); if (window.SCENES) { SCENES.radar.demoUntil = 0; SCENES.planes.stopDemo(); if (SCENES.commute) SCENES.commute.stopDemo(); } if (window.MEDIA) MEDIA.demoStop(); track = null; setScene('dash'); decideScene(); },
+    battery: function (lvl) { takeBattery(lvl === 'charging' ? 'iPad charging' : 'iPad ' + (lvl || 14), Date.now()); renderBattery(); },
+    intro: function () { cls(body, 'ready', false); setTimeout(playIntro, 600); },
+    scene: function (n) {
+      var SC = window.SCENES; if (!SC) return;
+      if (window.MEDIA) MEDIA.demoStop(); track = null; photoUntil = 0; dismissedScene = {}; SC.planes.stopDemo(); SC.radar.demoUntil = 0;
+      if (n === 'planes') { F.planes = true; SC.planes.start(true); SC.planes.demo(); demoShow('planes', 40); return; }
+      if (n === 'radar') { SC.radar.demoUntil = Date.now() + 60000; if (scene === 'radar') setScene('dash'); radarShownAt = 0; demoShow('radar', 60); return; }
+      if (n === 'sky' && window.SKY) SKY.set({ forceHour: 21.6, cloud: 5, code: 0 });
+      if (n === 'commute' || n === 'brief' || n === 'family' || n === 'door' || n === 'power' || n === 'fuel') { F[n] = true; if (SC[n].demo) SC[n].demo(); if (n === 'power') SC.power.start(true); demoShow(n, n === 'brief' ? 45 : 40); return; }
+      demoShow(n, n === 'earth' ? 75 : 60);
+    },
+    batteries: function () { var n = Date.now(); takeBattery("Joel's iPhone 64", n - 40 * MIN); takeBattery('iPad 37', n - 3 * MIN); takeBattery('iPad 38', n - MIN); renderBattery(); },
+    batteryMsg: function (m) { takeBattery(m, Date.now()); renderBattery(); },
+    meteor: function () { if (window.SKY) SKY.set({ meteorAt: Date.now() }); },
+    key: function (k) { onKey({ keyCode: k, preventDefault: function () { } }); },
+    clickItem: function (i) { menuIdx = i; activate(i); if (menuOpen) renderMenu(); }
+  };
+
+  // ---------- first launch: true black, the time and sky fade up, one line of welcome, then it assembles ----------
+  function playIntro() {
+    var n = new Date(), h = n.getHours(), part = h < 5 ? 'Good night' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
+    $('in-time').textContent = fmtTime(n);
+    $('in-line').innerHTML = part + ', ' + esc((S.weather || {}).name || 'there') + '<span>Your telly, now alive.</span>';
+    cls(body, 'intro', true);
+    setTimeout(function () { cls(body, 'in-1', true); }, 400);     // time fades up
+    setTimeout(function () { cls(body, 'in-2', true); }, 2200);    // the rule draws, the welcome line arrives
+    setTimeout(function () { cls(body, 'in-3', true); }, 5600);    // it all lifts away
+    setTimeout(function () { cls(body, 'ready', true); }, 6400);   // the sky and the dashboard assemble
+    setTimeout(function () { cls(body, 'intro', false); cls(body, 'in-1', false); cls(body, 'in-2', false); cls(body, 'in-3', false); }, 8400);
+  }
+
+  // A strong box (Fire TV Cube, a PC) gets the WebGL sky, full-resolution Earth and denser wind.
+  // The Samsung keeps the lighter versions. settings.js visuals: 'auto', 'high' or 'standard'.
+  function strongBox() {
+    var v = S.visuals || 'auto', ua = navigator.userAgent || '';
+    if (/[?&]lite\b/.test(location.search)) return false;
+    if (v === 'high') return true;
+    if (v === 'standard') return false;
+    if (window.TELLY_DEVICE) return !!window.TELLY_DEVICE.hifx;   // the Fire TV app says what it can do
+    if (window.tizen || /Tizen|SMART-TV|Web0S/i.test(ua)) return false;
+    return /AFT|Android|Windows|Macintosh|X11|CrOS/.test(ua);
+  }
+
+  // ---------- start ----------
+  function start() {
+    scenesEl = $('scenes');
+    iconDefs();
+    if (window.SKY) {
+      SKY.init($('stage'), { hq: F.hqVisuals && strongBox() });
+      cls(body, 'hq', SKY.hq && SKY.hq());
+      SKY.set({ lat: (S.weather || {}).lat || -27.47, lon: (S.weather || {}).lon || 153.03, facing: (S.nightSky && S.nightSky.facing) || 180 });
+    }
+    fit();
+    window.addEventListener('resize', fit);
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) { keepAwake(); if (F.brief && window.SCENES && SCENES.brief) { SCENES.brief.trigger(); decideScene(); } } });
+    $('menu').addEventListener('click', function (e) {
+      var t = e.target;
+      while (t && t !== this && !(t.getAttribute && t.getAttribute('data-i'))) t = t.parentNode;
+      if (t && t.getAttribute && t.getAttribute('data-i')) window.DASH.clickItem(+t.getAttribute('data-i'));
+    });
+    keepAwake(); registerKeys();
+    if (DEMO) { var b = $('demo-badge'); b.textContent = 'Preview · sample data'; b.style.display = 'block'; }
+
+    window.DASHU = { request: request, cachedRequest: cachedRequest, quiet: quiet, fmtTime: fmtTime, DATA: DATA, parseLocal: parseLocal };
+    if (window.SCENES_mount) SCENES_mount($('scenes'));
+    applyFeatures();
+    cls($('layout'), 'on', true);
+    setInterval(decideScene, 5000);
+    if (window.SCENES && F.gallery) setTimeout(function () { SCENES.gallery.prefetch(); }, 20000);
+    if (window.SCENES && SCENES.brief) {
+      SCENES.commute.start(); SCENES.family.start(); SCENES.door.start(F.door); SCENES.power.start(F.power);
+      SCENES.brief.loadBins(function () { }); setInterval(function () { SCENES.brief.loadBins(function () { }); }, 6 * HOUR);
+      if (F.fuel) setTimeout(function () { SCENES.fuel.prefetch(); }, 15000);
+      if (F.brief) setTimeout(function () { SCENES.brief.trigger(); decideScene(); }, store('dash.welcomed') ? 4000 : 9000);
+    }
+    tickClock();
+    setInterval(tickClock, 1000);
+    var first = !store('dash.welcomed') || /[?&]intro/.test(location.search);
+    if (first) { store('dash.welcomed', '1'); playIntro(); } else setTimeout(function () { cls(body, 'ready', true); }, 200);
+
+    // second number: the slower pace while nobody's watching (night clock, TV in the background, games open)
+    schedule('wx', loadWeather, 15 * MIN, HOUR);
+    schedule('footy', loadFooty, 15 * MIN, HOUR);
+    schedule('cal', loadCalendar, 30 * MIN, 3 * HOUR);
+    runners.surf = schedule('surf', loadSurf, 30 * MIN, 3 * HOUR);
+    runners.iss = schedule('iss', loadISS, 3 * HOUR);
+    runners.rain = schedule('rain', loadRain, 5 * MIN, 15 * MIN);
+    runners.parcels = schedule('parcels', loadParcels, 10 * MIN, 30 * MIN);
+    setInterval(renderRain, 5000);
+    setInterval(loadBattery, MIN); setTimeout(loadBattery, 3000);
+    setInterval(function () { renderCalendar(); renderAlmanac(); stamp('wx'); stamp('footy'); stamp('cal'); stamp('surf'); }, MIN);
+
+    if (F.photos) loadPhotosOnce();
+    setInterval(photoTick, 4000);
+    setTimeout(pollMusic, 1500);
+    setInterval(tickMusic, 200);
+    setInterval(function () { if (scene === 'music') paintMusicBg(false); }, 66);
+
+    buildHeadlines();
+    $('headline').textContent = heads[0] || '';
+    setInterval(rotateHeadline, 9000);
+    setInterval(function () { if (F.footy) pageFooty(true); }, 12000);
+
+    var bi = S.burnIn || {};
+    drift();
+    setInterval(drift, (bi.driftEverySeconds || 90) * 1000);
+    setInterval(function () { swapSides(false); }, (bi.swapSidesEveryMinutes || 60) * MIN);
+    applyMode();
+    setInterval(applyMode, 30 * 1000);
+    moveNightClock();
+    setInterval(moveNightClock, 2 * MIN);
+    setInterval(keepAwake, 10 * MIN);
+    setInterval(function () { var n = new Date(); if (n.getHours() === 4 && n.getMinutes() === 7 && !DEMO) location.reload(); }, MIN);
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
+})();
