@@ -1,0 +1,325 @@
+/* ===== Arcade overlay (Shardfall + Tidewar). Self-contained: everything is under #arcade. ===== */
+#arcade { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; z-index: 50; display: none; overflow: hidden;
+  background: #04050a; color: #eef2f7; font-family: Manrope, Arial, sans-serif; -webkit-font-smoothing: antialiased; }
+#arcade.open { display: block; }
+body.arcade-on #scenes, body.arcade-on #sky, body.arcade-on #corner, body.arcade-on #menu { visibility: hidden; }
+#arcade * { box-sizing: border-box; }
+#ar-bg { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; }
+#ar-cv { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; }
+#ar-ui { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; }
+.ar-scr { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; opacity: 0; visibility: hidden;
+  -webkit-transition: opacity .45s ease, visibility 0s linear .45s; transition: opacity .45s ease, visibility 0s linear .45s; }
+.ar-scr.on { opacity: 1; visibility: visible; -webkit-transition: opacity .45s ease; transition: opacity .45s ease; }
+.ar-h { font-family: 'Bricolage Grotesque', Manrope, sans-serif; letter-spacing: -.02em; }
+.ar-eyebrow { font-size: 22px; letter-spacing: .42em; text-transform: uppercase; color: rgba(220,230,255,.55); font-weight: 600; }
+.ar-hints { position: absolute; left: 0; right: 0; bottom: 46px; text-align: center; font-size: 22px; color: rgba(220,230,255,.5); letter-spacing: .04em; }
+.ar-hints b { color: #fff; font-weight: 600; padding: 3px 12px; border: 1px solid rgba(255,255,255,.25); border-radius: 8px; margin: 0 6px 0 22px; font-size: 19px; }
+
+/* ---------- home ---------- */
+#ar-home .ar-top { position: absolute; left: 0; right: 0; top: 92px; text-align: center; }
+#ar-home .ar-title { font-size: 88px; font-weight: 300; margin-top: 10px; }
+#ar-home .ar-title i { font-style: normal; font-weight: 700; background: -webkit-linear-gradient(0deg, #7af7ff, #b48cff 55%, #ff7ad9); -webkit-background-clip: text; color: transparent; }
+.ar-cards { position: absolute; left: 0; top: 330px; display: -webkit-box; display: -webkit-flex; display: flex; -webkit-transition: -webkit-transform .45s cubic-bezier(.2,.8,.2,1); transition: transform .45s cubic-bezier(.2,.8,.2,1); }
+/* soft edges without a full-screen mask (a mask makes the whole screen redraw through it every frame) */
+#ar-home::before, #ar-home::after { content: ''; position: absolute; top: 0; bottom: 0; width: 90px; z-index: 3; pointer-events: none; }
+#ar-home::before { left: 0; background: linear-gradient(90deg, #04050a, rgba(4,5,10,0)); }
+#ar-home::after { right: 0; background: linear-gradient(270deg, #04050a, rgba(4,5,10,0)); }
+.ar-card { -webkit-flex-shrink: 0; flex-shrink: 0; }
+.ar-card { position: relative; width: 520px; height: 560px; margin: 0 18px; border-radius: 34px; overflow: hidden;
+  background: rgba(255,255,255,.035); border: 1px solid rgba(255,255,255,.09);
+  -webkit-transition: -webkit-transform .35s cubic-bezier(.2,.8,.2,1), border-color .3s, box-shadow .35s; transition: transform .35s cubic-bezier(.2,.8,.2,1), border-color .3s, box-shadow .35s; }
+.ar-card canvas { position: absolute; left: 0; top: 0; width: 520px; height: 560px; }
+.ar-card .ar-cap { position: absolute; left: 40px; right: 40px; bottom: 36px; }
+.ar-card .ar-name { font-size: 58px; font-weight: 700; line-height: 1; }
+.ar-card .ar-desc { font-size: 23px; color: rgba(230,236,255,.66); margin-top: 14px; line-height: 1.35; }
+.ar-card .ar-tag { display: inline-block; margin-top: 18px; font-size: 18px; letter-spacing: .2em; text-transform: uppercase; color: rgba(255,255,255,.8); padding: 7px 14px; border-radius: 999px; background: rgba(255,255,255,.08); }
+.ar-card.sel { -webkit-transform: translateY(-14px) scale(1.04); transform: translateY(-14px) scale(1.04); border-color: rgba(255,255,255,.55); box-shadow: 0 30px 80px rgba(0,0,0,.6), 0 0 0 2px rgba(255,255,255,.12), 0 0 90px var(--glow, rgba(122,247,255,.25)); }
+.ar-card.sm { width: 400px; }
+.ar-card.sm canvas { width: 400px; }
+
+/* ---------- lobbies ---------- */
+.ar-lob-top { position: absolute; left: 0; right: 0; top: 80px; text-align: center; }
+.ar-lob-top .ar-title { font-size: 74px; font-weight: 700; margin-top: 8px; }
+.ar-seats { position: absolute; left: 0; right: 0; top: 300px; display: -webkit-box; display: -webkit-flex; display: flex; -webkit-box-pack: center; -webkit-justify-content: center; justify-content: center; }
+.ar-seat { width: 390px; height: 520px; margin: 0 16px; border-radius: 30px; border: 2px dashed rgba(255,255,255,.14); position: relative; text-align: center;
+  background: rgba(255,255,255,.02); -webkit-transition: all .3s; transition: all .3s; }
+.ar-seat .ar-sn { position: absolute; top: 30px; left: 0; right: 0; font-size: 20px; letter-spacing: .34em; color: rgba(255,255,255,.4); font-weight: 600; }
+.ar-seat .ar-join { position: absolute; top: 210px; left: 20px; right: 20px; font-size: 26px; color: rgba(255,255,255,.42); line-height: 1.5; }
+.ar-seat .ar-av { width: 150px; height: 150px; border-radius: 44px; margin: 92px auto 0; position: relative; display: none;
+  -webkit-transform: rotate(45deg); transform: rotate(45deg); }
+.ar-seat .ar-av span { position: absolute; left: 0; right: 0; top: 50%; margin-top: -40px; font: 700 70px/80px 'Bricolage Grotesque', sans-serif; color: #050608; -webkit-transform: rotate(-45deg); transform: rotate(-45deg); }
+.ar-seat .ar-pn { font: 700 46px/1.1 'Bricolage Grotesque', sans-serif; margin-top: 46px; display: none; }
+.ar-seat .ar-pn em { font-style: normal; color: rgba(255,255,255,.35); font-weight: 300; padding: 0 14px; }
+.ar-seat .ar-ps { font-size: 22px; color: rgba(255,255,255,.55); margin-top: 12px; display: none; }
+.ar-seat .ar-ctl { position: absolute; bottom: 92px; left: 0; right: 0; font-size: 19px; color: rgba(255,255,255,.4); letter-spacing: .1em; display: none; }
+.ar-seat .ar-rd { position: absolute; bottom: 30px; left: 40px; right: 40px; height: 50px; line-height: 50px; border-radius: 999px; font-size: 21px; font-weight: 700; letter-spacing: .25em;
+  background: rgba(255,255,255,.07); color: rgba(255,255,255,.55); display: none; }
+.ar-seat.in { border-style: solid; border-color: var(--pc); background: rgba(255,255,255,.04); box-shadow: 0 0 60px -10px var(--pc) inset; }
+.ar-seat.in .ar-join { display: none; }
+.ar-seat.in .ar-av, .ar-seat.in .ar-pn, .ar-seat.in .ar-ps, .ar-seat.in .ar-ctl, .ar-seat.in .ar-rd { display: block; }
+.ar-seat.ready .ar-rd { background: var(--pc); color: #050608; }
+.ar-seat.ready { -webkit-transform: translateY(-10px); transform: translateY(-10px); }
+.ar-count { position: absolute; left: 0; right: 0; top: 860px; text-align: center; font-size: 30px; color: rgba(255,255,255,.75); }
+.ar-count b { font: 700 46px 'Bricolage Grotesque', sans-serif; color: #fff; padding: 0 10px; }
+
+/* option rows (Tidewar setup, players screen) */
+.ar-opts { position: absolute; left: 560px; width: 800px; top: 300px; }
+.ar-opt { height: 96px; border-radius: 24px; padding: 0 40px; margin-bottom: 16px; display: -webkit-box; display: -webkit-flex; display: flex; -webkit-box-align: center; -webkit-align-items: center; align-items: center;
+  background: rgba(255,255,255,.035); border: 1px solid rgba(255,255,255,.07); font-size: 30px; -webkit-transition: all .25s; transition: all .25s; }
+.ar-opt .ar-ol { -webkit-box-flex: 1; -webkit-flex: 1; flex: 1; color: rgba(255,255,255,.7); }
+.ar-opt .ar-ov { font-weight: 700; font-family: 'Bricolage Grotesque', sans-serif; font-size: 34px; }
+.ar-opt .ar-ov em { font-style: normal; color: rgba(255,255,255,.3); font-weight: 300; padding: 0 12px; }
+.ar-opt.sel { background: rgba(255,255,255,.1); border-color: rgba(255,255,255,.45); -webkit-transform: scale(1.03); transform: scale(1.03); }
+.ar-opt.sel .ar-ol { color: #fff; }
+.ar-opt.go { -webkit-box-pack: center; -webkit-justify-content: center; justify-content: center; font-weight: 700; letter-spacing: .3em; font-size: 26px; background: rgba(90,220,255,.12); }
+.ar-opt.go.sel { background: #7af7ff; color: #041016; }
+
+/* ---------- players & scores ---------- */
+#ar-players .ar-plist { position: absolute; left: 160px; right: 160px; top: 270px; }
+.ar-prow { height: 92px; border-radius: 22px; margin-bottom: 12px; padding: 0 34px; display: -webkit-box; display: -webkit-flex; display: flex; -webkit-box-align: center; -webkit-align-items: center; align-items: center;
+  background: rgba(255,255,255,.03); border: 1px solid rgba(255,255,255,.06); font-size: 26px; -webkit-transition: all .2s; transition: all .2s; }
+.ar-prow.sel { background: rgba(255,255,255,.1); border-color: rgba(255,255,255,.4); }
+.ar-prow .ar-dot { width: 34px; height: 34px; border-radius: 10px; -webkit-transform: rotate(45deg); transform: rotate(45deg); margin-right: 30px; }
+.ar-prow .ar-pnm { width: 380px; font: 700 34px 'Bricolage Grotesque', sans-serif; }
+.ar-prow .ar-st { width: 250px; color: rgba(255,255,255,.55); font-size: 20px; letter-spacing: .06em; }
+.ar-prow .ar-st b { display: block; color: #fff; font: 700 30px 'Bricolage Grotesque', sans-serif; letter-spacing: 0; }
+.ar-prow.add { -webkit-box-pack: center; -webkit-justify-content: center; justify-content: center; color: rgba(255,255,255,.6); letter-spacing: .2em; font-size: 22px; font-weight: 700; }
+.ar-prow.head { background: none; border: none; height: 40px; font-size: 17px; letter-spacing: .25em; color: rgba(255,255,255,.38); text-transform: uppercase; }
+.ar-prow.head .ar-st { color: rgba(255,255,255,.38); font-size: 17px; }
+
+/* ---------- modal (pause, results, rename, handover) ---------- */
+#ar-modal { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; background: rgba(3,4,8,.86); display: none; z-index: 40; }   /* above every game's own layers */
+#ar-modal.on { display: block; }
+.ar-box { position: absolute; left: 50%; top: 50%; width: 900px; margin-left: -450px; -webkit-transform: translateY(-50%); transform: translateY(-50%);
+  padding: 60px 70px; border-radius: 40px; background: rgba(14,16,26,.9); border: 1px solid rgba(255,255,255,.12); text-align: center; box-shadow: 0 40px 140px rgba(0,0,0,.7); }
+.ar-box .ar-title { font: 700 70px/1 'Bricolage Grotesque', sans-serif; margin: 14px 0 28px; }
+.ar-box .ar-sub { font-size: 26px; color: rgba(255,255,255,.62); line-height: 1.5; margin-bottom: 30px; }
+.ar-box .ar-opt { margin-left: 60px; margin-right: 60px; }
+.ar-res { text-align: left; margin: 0 0 34px; }
+.ar-res .ar-rr { display: -webkit-box; display: -webkit-flex; display: flex; -webkit-box-align: center; -webkit-align-items: center; align-items: center; height: 84px; border-bottom: 1px solid rgba(255,255,255,.07); font-size: 28px; }
+.ar-res .ar-rk { width: 70px; font: 700 34px 'Bricolage Grotesque', sans-serif; color: rgba(255,255,255,.4); }
+.ar-res .ar-rn { -webkit-box-flex: 1; -webkit-flex: 1; flex: 1; font: 700 36px 'Bricolage Grotesque', sans-serif; }
+.ar-res .ar-rs { font: 700 38px 'Bricolage Grotesque', sans-serif; }
+.ar-res .ar-nb { font-size: 16px; letter-spacing: .2em; font-weight: 800; color: #050608; background: #ffd66e; border-radius: 8px; padding: 4px 10px; margin-left: 16px; vertical-align: middle; }
+.ar-res .ar-rx { font-size: 19px; color: rgba(255,255,255,.45); width: 260px; text-align: right; }
+.ar-wide { width: 1180px !important; margin-left: -590px !important; }
+
+/* on-screen keyboard */
+.ar-kb-name { font: 700 64px/90px 'Bricolage Grotesque', sans-serif; height: 96px; border-bottom: 2px solid rgba(255,255,255,.3); margin: 0 80px 34px; }
+.ar-kb-name i { display: inline-block; width: 4px; height: 60px; background: #7af7ff; vertical-align: -8px; margin-left: 4px; -webkit-animation: arblink 1s steps(2) infinite; animation: arblink 1s steps(2) infinite; }
+@-webkit-keyframes arblink { 50% { opacity: 0; } } @keyframes arblink { 50% { opacity: 0; } }
+.ar-kb-row { white-space: nowrap; }
+.ar-kb-k { display: inline-block; width: 76px; height: 76px; line-height: 76px; margin: 5px; border-radius: 18px; background: rgba(255,255,255,.06); font: 700 30px 'Bricolage Grotesque', sans-serif; }
+.ar-kb-k.w { width: 250px; font-size: 22px; letter-spacing: .15em; }
+.ar-kb-k.sel { background: #fff; color: #050608; -webkit-transform: scale(1.1); transform: scale(1.1); }
+.ar-sw { display: inline-block; width: 54px; height: 54px; border-radius: 16px; margin: 0 8px; -webkit-transform: rotate(45deg); transform: rotate(45deg); border: 3px solid transparent; }
+.ar-sw.sel { border-color: #fff; -webkit-transform: rotate(45deg) scale(1.25); transform: rotate(45deg) scale(1.25); }
+
+/* toast inside the arcade */
+#ar-toast { position: absolute; z-index: 45; left: 50%; top: 40px; width: 900px; margin-left: -450px; text-align: center; font-size: 24px; color: #fff; opacity: 0;
+  -webkit-transition: opacity .3s; transition: opacity .3s; }
+#ar-toast span { background: rgba(20,24,36,.92); border: 1px solid rgba(255,255,255,.15); padding: 14px 28px; border-radius: 999px; }
+#ar-toast.on { opacity: 1; }
+
+/* photo avatars */
+.ar-seat .ar-av.ph { -webkit-transform: none; transform: none; border-radius: 50%; background-size: cover; background-position: center; border: 5px solid #fff; }
+.ar-prow .ar-dot.ph { width: 60px; height: 60px; border-radius: 50%; -webkit-transform: none; transform: none; background-size: cover; background-position: center; border: 3px solid #fff; margin-right: 22px; margin-left: -12px; }
+#ar-track { position: absolute; right: 50px; top: 40px; max-width: 620px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 20px; color: rgba(255,255,255,.75); opacity: 0; transition: opacity .4s; }
+#ar-track.on { opacity: 1; } #ar-track span { color: rgba(255,255,255,.45); } #ar-track i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: #1ed760; margin-right: 10px; }
+
+/* phones panel on the arcade home */
+#ar-phone { position: absolute; left: 60px; bottom: 30px; display: -webkit-box; display: -webkit-flex; display: flex; -webkit-box-align: center; -webkit-align-items: center; align-items: center; }
+#ar-phone canvas { width: 120px; height: 120px; border-radius: 14px; margin-right: 20px; }
+#ar-phone b { display: block; font-size: 20px; color: #fff; }
+#ar-phone span { display: block; font-size: 17px; color: rgba(255,255,255,.55); margin-top: 4px; }
+#ar-phone em { display: block; font-style: normal; font-size: 15px; letter-spacing: .18em; color: rgba(255,255,255,.4); margin-top: 6px; }
+
+/* Spotify DJ now-playing pill over the games */
+#ar-np { position: absolute; left: 40px; bottom: 26px; z-index: 6; display: none; align-items: center; gap: 12px; max-width: 640px; padding: 10px 20px 10px 14px; border-radius: 999px; background: rgba(8,8,20,.72); border: 1px solid rgba(30,215,96,.35); font: 600 20px/1.2 Manrope, sans-serif; color: #fff; white-space: nowrap; overflow: hidden; }
+#ar-np.on { display: -webkit-flex; display: flex; }
+#ar-np i { width: 14px; height: 14px; border-radius: 50%; background: #1ed760; box-shadow: 0 0 12px #1ed760; -webkit-flex-shrink: 0; flex-shrink: 0; }
+#ar-np.paused i { background: #777; box-shadow: none; }
+#ar-np b { overflow: hidden; text-overflow: ellipsis; }
+#ar-np span { color: rgba(255,255,255,.55); font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
+
+/* High effects: soft bloom over the games (games/arcade.js drawBloom) */
+#ar-bloom { position: absolute; left: 0; top: 0; width: 480px; height: 270px; -webkit-transform-origin: 0 0; transform-origin: 0 0; -webkit-transform: scale(4); transform: scale(4); -webkit-filter: blur(3px); filter: blur(3px); mix-blend-mode: screen; opacity: .75; pointer-events: none; display: none; }
+
+/* Shardfall stage skies on Light effects: a still picture behind the game canvas */
+#ar-sky { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; background-size: 1920px 1080px; opacity: 0; -webkit-transition: opacity 1.2s; transition: opacity 1.2s; pointer-events: none; }
+
+/* while the arcade is open, the dashboard underneath stops drawing (big speed-up on the Samsung) */
+html.ar-open #stage > *:not(#arcade) { visibility: hidden !important; }
+html.ar-open #stage > *:not(#arcade), html.ar-open #stage > *:not(#arcade) * { -webkit-animation-play-state: paused !important; animation-play-state: paused !important; }
+/* Light effects (the Samsung): drop the costly edge mask and big glows */
+html.ar-lite #ar-home { -webkit-mask-image: none; mask-image: none; }
+html.ar-lite .ar-card.sel { box-shadow: 0 0 0 3px rgba(255,255,255,.35); }
+html.ar-lite .ar-box { box-shadow: none; }
+html.ar-lite .ar-seat.in { box-shadow: none; }
+#arcade .ar-backdrop { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; pointer-events: none; }
+#ar-fps { position: absolute; right: 24px; top: 18px; z-index: 50; font: 700 22px Manrope, sans-serif; color: #5effc8; background: rgba(0,0,0,.6); padding: 6px 12px; border-radius: 10px; display: none; pointer-events: none; }
+
+/* ===================================================================== 2026-11-27 motion pass
+   Screens slide in the direction you travel, parts arrive in a stagger, cards tilt toward the focus and catch a shine,
+   panels pop. "Menu motion: Simple" (html.ar-still) and Light effects (html.ar-lite) fall back to plain fades. */
+.ar-scr { -webkit-transition: opacity .42s ease, -webkit-transform .55s cubic-bezier(.2,.85,.25,1), visibility 0s linear .45s; transition: opacity .42s ease, transform .55s cubic-bezier(.2,.85,.25,1), visibility 0s linear .45s; }
+.ar-scr.on { -webkit-transition: opacity .42s ease, -webkit-transform .55s cubic-bezier(.2,.85,.25,1); transition: opacity .42s ease, transform .55s cubic-bezier(.2,.85,.25,1); }
+.ar-scr.from-r { -webkit-transform: translateX(140px) scale(.985); transform: translateX(140px) scale(.985); -webkit-transition: none; transition: none; }
+.ar-scr.from-l { -webkit-transform: translateX(-140px) scale(.985); transform: translateX(-140px) scale(.985); -webkit-transition: none; transition: none; }
+.ar-scr.out-l { -webkit-transform: translateX(-120px) scale(.985); transform: translateX(-120px) scale(.985); }
+.ar-scr.out-r { -webkit-transform: translateX(120px) scale(.985); transform: translateX(120px) scale(.985); }
+@-webkit-keyframes arrise { from { opacity: 0; -webkit-transform: translateY(70px) scale(.94); } to { opacity: 1; -webkit-transform: none; } }
+@keyframes arrise { from { opacity: 0; transform: translateY(70px) scale(.94); } to { opacity: 1; transform: none; } }
+@-webkit-keyframes ardrop { from { opacity: 0; -webkit-transform: translateY(-26px); } to { opacity: 1; -webkit-transform: none; } }
+@keyframes ardrop { from { opacity: 0; transform: translateY(-26px); } to { opacity: 1; transform: none; } }
+.ar-scr.enter .ar-top, .ar-scr.enter .ar-lob-top { -webkit-animation: ardrop .6s cubic-bezier(.2,.85,.25,1) both; animation: ardrop .6s cubic-bezier(.2,.85,.25,1) both; }
+.ar-scr.enter .ar-card { -webkit-animation: arrise .7s cubic-bezier(.2,.85,.25,1) both; animation: arrise .7s cubic-bezier(.2,.85,.25,1) both; }
+.ar-scr.enter .ar-seat, .ar-scr.enter .ar-prow, .ar-scr.enter .ar-opts .ar-opt { -webkit-animation: arrise .6s cubic-bezier(.2,.85,.25,1) both; animation: arrise .6s cubic-bezier(.2,.85,.25,1) both; }
+.ar-scr.enter .ar-seat:nth-child(2), .ar-scr.enter .ar-prow:nth-child(3), .ar-scr.enter .ar-opt:nth-child(2) { -webkit-animation-delay: .06s; animation-delay: .06s; }
+.ar-scr.enter .ar-seat:nth-child(3), .ar-scr.enter .ar-prow:nth-child(4), .ar-scr.enter .ar-opt:nth-child(3) { -webkit-animation-delay: .12s; animation-delay: .12s; }
+.ar-scr.enter .ar-seat:nth-child(4), .ar-scr.enter .ar-prow:nth-child(5), .ar-scr.enter .ar-opt:nth-child(4) { -webkit-animation-delay: .18s; animation-delay: .18s; }
+.ar-scr.enter .ar-prow:nth-child(n+6), .ar-scr.enter .ar-opt:nth-child(n+5) { -webkit-animation-delay: .24s; animation-delay: .24s; }
+.ar-scr.enter .ar-hints { -webkit-animation: arrise .7s .3s both; animation: arrise .7s .3s both; }
+
+/* home: cover-flow focus. The chosen card lifts and glows, neighbours lean in toward it and dim a touch. */
+.ar-cards { -webkit-perspective: 1800px; perspective: 1800px; -webkit-transition: -webkit-transform .55s cubic-bezier(.2,.85,.25,1); transition: transform .55s cubic-bezier(.2,.85,.25,1); }
+.ar-card { -webkit-transition: -webkit-transform .5s cubic-bezier(.2,.85,.25,1), opacity .4s, -webkit-filter .4s, border-color .3s, box-shadow .45s; transition: transform .5s cubic-bezier(.2,.85,.25,1), opacity .4s, filter .4s, border-color .3s, box-shadow .45s; }
+.ar-card.lft { -webkit-transform: rotateY(9deg) scale(.95); transform: rotateY(9deg) scale(.95); opacity: .78; }
+.ar-card.rgt { -webkit-transform: rotateY(-9deg) scale(.95); transform: rotateY(-9deg) scale(.95); opacity: .78; }
+.ar-card.far { opacity: .55; }
+.ar-card.sel { -webkit-transform: translateY(-18px) scale(1.05); transform: translateY(-18px) scale(1.05); }
+.ar-card::after { content: ''; position: absolute; left: -60%; top: -10%; width: 45%; height: 120%; pointer-events: none; opacity: 0;
+  background: linear-gradient(100deg, rgba(255,255,255,0) 0%, rgba(255,255,255,.22) 45%, rgba(255,255,255,.04) 60%, rgba(255,255,255,0) 100%); -webkit-transform: skewX(-12deg); transform: skewX(-12deg); }
+@-webkit-keyframes arshine { 0% { left: -60%; opacity: 1; } 100% { left: 130%; opacity: 1; } }
+@keyframes arshine { 0% { left: -60%; opacity: 1; } 100% { left: 130%; opacity: 1; } }
+.ar-card.sel::after { -webkit-animation: arshine .95s .12s cubic-bezier(.3,.6,.3,1) both; animation: arshine .95s .12s cubic-bezier(.3,.6,.3,1) both; }
+.ar-card::before { content: ''; position: absolute; left: 0; top: 0; right: 0; bottom: 0; border-radius: 34px; pointer-events: none; opacity: 0; box-shadow: inset 0 0 0 2px rgba(255,255,255,.55), inset 0 0 50px var(--glow, rgba(122,247,255,.3)); -webkit-transition: opacity .4s; transition: opacity .4s; }
+@-webkit-keyframes arbreathe { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
+@keyframes arbreathe { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
+.ar-card.sel::before { -webkit-animation: arbreathe 2.4s ease-in-out infinite; animation: arbreathe 2.4s ease-in-out infinite; }
+.ar-card .ar-cap { -webkit-transition: -webkit-transform .5s cubic-bezier(.2,.85,.25,1); transition: transform .5s cubic-bezier(.2,.85,.25,1); }
+.ar-card.sel .ar-cap { -webkit-transform: translateY(-6px); transform: translateY(-6px); }
+@-webkit-keyframes arpress { 0% { -webkit-transform: translateY(-18px) scale(1.05); } 35% { -webkit-transform: translateY(-10px) scale(.98); } 100% { -webkit-transform: translateY(-22px) scale(1.08); } }
+@keyframes arpress { 0% { transform: translateY(-18px) scale(1.05); } 35% { transform: translateY(-10px) scale(.98); } 100% { transform: translateY(-22px) scale(1.08); } }
+.ar-card.sel.press { -webkit-animation: arpress .4s cubic-bezier(.2,.85,.25,1) both; animation: arpress .4s cubic-bezier(.2,.85,.25,1) both; }
+@-webkit-keyframes arshimmer { from { background-position: 0% 50%; } to { background-position: 200% 50%; } }
+@keyframes arshimmer { from { background-position: 0% 50%; } to { background-position: 200% 50%; } }
+#ar-home .ar-title i { background-image: -webkit-linear-gradient(0deg, #7af7ff, #b48cff 25%, #ff7ad9 50%, #b48cff 75%, #7af7ff); background-image: linear-gradient(90deg, #7af7ff, #b48cff 25%, #ff7ad9 50%, #b48cff 75%, #7af7ff); background-size: 200% 100%; -webkit-animation: arshimmer 6s linear infinite; animation: arshimmer 6s linear infinite; }
+
+/* lobby: a seat pops when someone joins, READY stamps down, the countdown number thumps */
+@-webkit-keyframes arseatpop { 0% { -webkit-transform: scale(.86); opacity: .3; } 55% { -webkit-transform: scale(1.04); opacity: 1; } 100% { -webkit-transform: none; } }
+@keyframes arseatpop { 0% { transform: scale(.86); opacity: .3; } 55% { transform: scale(1.04); opacity: 1; } 100% { transform: none; } }
+.ar-seat.pop { -webkit-animation: arseatpop .5s cubic-bezier(.2,.85,.25,1) both; animation: arseatpop .5s cubic-bezier(.2,.85,.25,1) both; }
+@-webkit-keyframes arstamp { 0% { -webkit-transform: scale(1.9) rotate(-6deg); opacity: 0; } 60% { -webkit-transform: scale(.94) rotate(1deg); opacity: 1; } 100% { -webkit-transform: none; } }
+@keyframes arstamp { 0% { transform: scale(1.9) rotate(-6deg); opacity: 0; } 60% { transform: scale(.94) rotate(1deg); opacity: 1; } 100% { transform: none; } }
+.ar-seat.stamp .ar-rd { -webkit-animation: arstamp .42s cubic-bezier(.2,.85,.25,1) both; animation: arstamp .42s cubic-bezier(.2,.85,.25,1) both; }
+.ar-seat.stamp .ar-av { -webkit-animation: arseatpop .45s both; animation: arseatpop .45s both; }
+.ar-seat.ready .ar-rd { box-shadow: 0 0 40px -6px var(--pc); }
+@-webkit-keyframes arthump { 0% { -webkit-transform: scale(2.2); opacity: 0; } 50% { -webkit-transform: scale(.9); opacity: 1; } 100% { -webkit-transform: none; } }
+@keyframes arthump { 0% { transform: scale(2.2); opacity: 0; } 50% { transform: scale(.9); opacity: 1; } 100% { transform: none; } }
+.ar-count .ar-cn { display: inline-block; font-size: 64px; color: #7af7ff; -webkit-animation: arthump .45s cubic-bezier(.2,.85,.25,1) both; animation: arthump .45s cubic-bezier(.2,.85,.25,1) both; }
+
+/* panels: pop in, options slide their highlight; side-by-side option rows for results */
+@-webkit-keyframes arpanel { from { opacity: 0; -webkit-transform: translateY(-50%) scale(.9); } to { opacity: 1; -webkit-transform: translateY(-50%); } }
+@keyframes arpanel { from { opacity: 0; transform: translateY(-50%) scale(.9); } to { opacity: 1; transform: translateY(-50%); } }
+@-webkit-keyframes arfade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes arfade { from { opacity: 0; } to { opacity: 1; } }
+#ar-modal.fresh { -webkit-animation: arfade .3s both; animation: arfade .3s both; }
+#ar-modal.fresh .ar-box { -webkit-animation: arpanel .45s cubic-bezier(.2,.9,.25,1.15) both; animation: arpanel .45s cubic-bezier(.2,.9,.25,1.15) both; }
+#ar-modal.fresh .ar-optlist .ar-opt { -webkit-animation: arrise .5s cubic-bezier(.2,.85,.25,1) both; animation: arrise .5s cubic-bezier(.2,.85,.25,1) both; }
+#ar-modal.fresh .ar-optlist .ar-opt:nth-child(2) { -webkit-animation-delay: .05s; animation-delay: .05s; }
+#ar-modal.fresh .ar-optlist .ar-opt:nth-child(3) { -webkit-animation-delay: .1s; animation-delay: .1s; }
+#ar-modal.fresh .ar-optlist .ar-opt:nth-child(n+4) { -webkit-animation-delay: .15s; animation-delay: .15s; }
+.ar-opt { position: relative; overflow: hidden; }
+.ar-opt::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 6px; border-radius: 6px; background: #7af7ff; -webkit-transform: scaleY(0); transform: scaleY(0); -webkit-transition: -webkit-transform .3s cubic-bezier(.2,.85,.25,1); transition: transform .3s cubic-bezier(.2,.85,.25,1); }
+.ar-opt.sel::before { -webkit-transform: scaleY(.6); transform: scaleY(.6); }
+.ar-opt.go::before { display: none; }
+.ar-opt.sel { box-shadow: 0 10px 40px -12px rgba(122,247,255,.35); }
+.ar-optlist.row { display: -webkit-box; display: -webkit-flex; display: flex; -webkit-box-pack: center; -webkit-justify-content: center; justify-content: center; margin: 0 -10px; }
+.ar-box .ar-optlist.row .ar-opt { -webkit-box-flex: 1; -webkit-flex: 1; flex: 1; margin: 0 10px; -webkit-box-pack: center; -webkit-justify-content: center; justify-content: center; font-size: 28px; }
+.ar-optlist.row .ar-opt .ar-ol { -webkit-box-flex: 0; -webkit-flex: none; flex: none; }
+.ar-xwide { width: 1640px !important; margin-left: -820px !important; padding: 50px 64px !important; }
+
+/* "Simple" menu motion and Light effects: keep the fades, drop the movement */
+html.ar-still .ar-scr, html.ar-lite .ar-scr { -webkit-transform: none !important; transform: none !important; }
+html.ar-still .ar-card, html.ar-lite .ar-card { -webkit-transform: none; transform: none; opacity: 1; }
+html.ar-still .ar-card.sel, html.ar-lite .ar-card.sel { -webkit-transform: translateY(-14px) scale(1.04); transform: translateY(-14px) scale(1.04); }
+html.ar-still .ar-card.lft, html.ar-still .ar-card.rgt, html.ar-lite .ar-card.lft, html.ar-lite .ar-card.rgt { opacity: .8; }
+html.ar-still #arcade *, html.ar-still #arcade *::before, html.ar-still #arcade *::after { -webkit-animation: none !important; animation: none !important; }
+html.ar-lite .ar-card::before, html.ar-lite .ar-card::after { display: none; }
+html.ar-lite #ar-home .ar-title i { -webkit-animation: none; animation: none; }
+html.ar-lite .ar-opt.sel { box-shadow: none; }
+
+/* ===================================================================== Shardfall results + how-to (built by shardfall.js) */
+.sf-results .ar-title, .sf-howto .ar-title { margin: 10px 0 22px; }
+.sf-av { display: inline-block; border-radius: 50%; vertical-align: middle; background-size: cover; background-position: center; color: #050608; font: 800 40px/1 'Bricolage Grotesque', sans-serif; text-align: center; position: relative; }
+.sf-av:not(.ph) { display: inline-flex; display: -webkit-inline-flex; -webkit-align-items: center; align-items: center; -webkit-justify-content: center; justify-content: center; border-radius: 30%; }
+.sf-av.ph { border: 4px solid #fff; }
+.sf-res { position: relative; display: -webkit-flex; display: flex; text-align: left; margin-bottom: 30px; min-height: 520px; }
+.sf-left { -webkit-flex: 1.15; flex: 1.15; padding-right: 50px; border-right: 1px solid rgba(255,255,255,.08); }
+.sf-right { -webkit-flex: 1; flex: 1; padding-left: 50px; }
+.sf-right .ar-rx { width: 300px !important; }
+.sf-who { font: 700 34px 'Bricolage Grotesque', sans-serif; display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center; }
+.sf-who .sf-av { margin-right: 18px; }
+.sf-who em { font: 500 20px Manrope, sans-serif; font-style: normal; color: rgba(255,255,255,.45); margin-left: auto; letter-spacing: .06em; }
+.sf-score { font: 800 132px/1.02 'Bricolage Grotesque', sans-serif; letter-spacing: -.03em; margin-top: 18px; background: -webkit-linear-gradient(90deg, #ffffff, #bff8ff); -webkit-background-clip: text; color: transparent; white-space: nowrap; }
+.sf-res.nb .sf-score { background: -webkit-linear-gradient(90deg, #fff3c4, #ffd66e 55%, #ff9a5c); -webkit-background-clip: text; }
+.sf-score { -webkit-filter: drop-shadow(0 8px 28px rgba(122,247,255,.3)); filter: drop-shadow(0 8px 28px rgba(122,247,255,.3)); }
+.sf-res.nb .sf-score { -webkit-filter: drop-shadow(0 8px 32px rgba(255,170,80,.42)); filter: drop-shadow(0 8px 32px rgba(255,170,80,.42)); }
+html.ar-lite .sf-score { -webkit-filter: none; filter: none; }
+.sf-scl { font-size: 20px; letter-spacing: .3em; color: rgba(255,255,255,.5); font-weight: 700; margin-top: 4px; }
+.sf-nbb { display: inline-block; background: #ffd66e; color: #120a00; padding: 6px 14px; border-radius: 10px; letter-spacing: .24em; }
+.sf-rank { font: 600 24px Manrope, sans-serif; color: #7af7ff; margin-top: 14px; }
+.sf-tiles { display: -webkit-flex; display: flex; -webkit-flex-wrap: wrap; flex-wrap: wrap; margin: 26px -8px 0; }
+.sf-tile { width: calc(25% - 16px); margin: 8px; padding: 16px 18px; border-radius: 18px; background: rgba(255,255,255,.05); background: -webkit-linear-gradient(top, rgba(122,247,255,.08), rgba(255,255,255,.03)); background: linear-gradient(180deg, rgba(122,247,255,.08), rgba(255,255,255,.03)); border: 1px solid rgba(255,255,255,.08); border-top-color: rgba(122,247,255,.4); -webkit-animation: arrise .55s cubic-bezier(.2,.85,.25,1) both; animation: arrise .55s cubic-bezier(.2,.85,.25,1) both; }
+.sf-tile b { display: block; font: 700 38px/1.1 'Bricolage Grotesque', sans-serif; white-space: nowrap; }
+.sf-tile b small { font-size: 20px; opacity: .55; }
+.sf-tile span { display: block; font-size: 16px; letter-spacing: .16em; text-transform: uppercase; color: rgba(255,255,255,.45); margin-top: 4px; white-space: nowrap; }
+@-webkit-keyframes sfpop { 0% { -webkit-transform: scale(1); } 40% { -webkit-transform: scale(1.06); } 100% { -webkit-transform: scale(1); } }
+@keyframes sfpop { 0% { transform: scale(1); } 40% { transform: scale(1.06); } 100% { transform: scale(1); } }
+.sf-res.pop .sf-score { -webkit-animation: sfpop .5s cubic-bezier(.2,.85,.25,1); animation: sfpop .5s cubic-bezier(.2,.85,.25,1); -webkit-transform-origin: 0 60%; transform-origin: 0 60%; }
+/* battle podium: winner in the middle, tallest */
+.sf-pod { position: relative; display: -webkit-flex; display: flex; -webkit-justify-content: center; justify-content: center; -webkit-align-items: flex-end; align-items: flex-end; height: 560px; margin-bottom: 26px; }
+.sf-pc { position: relative; width: 340px; margin: 0 14px; text-align: center; -webkit-animation: arrise .7s cubic-bezier(.2,.85,.25,1) both; animation: arrise .7s cubic-bezier(.2,.85,.25,1) both; }
+.sf-pc.p1 { -webkit-order: 2; order: 2; width: 400px; } .sf-pc.p2 { -webkit-order: 1; order: 1; } .sf-pc.p3 { -webkit-order: 3; order: 3; } .sf-pc.p4 { -webkit-order: 4; order: 4; }
+.sf-pk { font: 800 30px 'Bricolage Grotesque', sans-serif; color: var(--pc); letter-spacing: .04em; margin-bottom: 10px; }
+.sf-pc.p1 .sf-pk { font-size: 40px; color: #ffd66e; }
+.sf-pn { font: 700 34px/1.15 'Bricolage Grotesque', sans-serif; margin-top: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sf-pn i { display: block; font: 800 14px Manrope, sans-serif; font-style: normal; letter-spacing: .24em; color: #120a00; background: #ffd66e; border-radius: 8px; padding: 4px 8px; margin: 6px auto 0; width: 130px; }
+.sf-ps { font: 800 50px/1.1 'Bricolage Grotesque', sans-serif; margin-top: 4px; }
+.sf-pc.p1 .sf-ps { font-size: 64px; }
+.sf-px { font-size: 18px; color: rgba(255,255,255,.55); line-height: 1.5; margin-top: 6px; }
+.sf-base { margin-top: 16px; border-radius: 22px 22px 6px 6px; background: linear-gradient(180deg, var(--pc), rgba(255,255,255,.03)); opacity: .5; height: 60px; }
+.sf-pc.p1 .sf-base { height: 120px; opacity: .8; box-shadow: 0 0 60px -10px var(--pc); }
+.sf-pc.p2 .sf-base { height: 80px; }
+.sf-pod.n4 .sf-pc { width: 300px; } .sf-pod.n4 .sf-pc.p1 { width: 360px; }
+/* confetti (High effects + full menu motion only) */
+.sf-conf { position: absolute; left: 0; right: 0; top: -40px; height: 0; pointer-events: none; }
+.sf-conf i { position: absolute; top: 0; width: 12px; height: 18px; border-radius: 3px; opacity: 0; -webkit-animation: sfconf 2.4s cubic-bezier(.25,.6,.4,1) both; animation: sfconf 2.4s cubic-bezier(.25,.6,.4,1) both; }
+@-webkit-keyframes sfconf { 0% { opacity: 1; -webkit-transform: translate(0, 0) rotate(0); } 100% { opacity: 0; -webkit-transform: translate(var(--dx), 640px) rotate(720deg); } }
+@keyframes sfconf { 0% { opacity: 1; transform: translate(0, 0) rotate(0); } 100% { opacity: 0; transform: translate(var(--dx), 640px) rotate(720deg); } }
+/* how to play */
+.sf-how { display: -webkit-flex; display: flex; margin: 0 -10px 22px; text-align: left; }
+.sf-hc { -webkit-flex: 1; flex: 1; margin: 0 10px; padding: 22px 26px 14px; border-radius: 24px; background: rgba(255,255,255,.035); border: 1px solid rgba(255,255,255,.08); opacity: .72; }
+.sf-hc.on { opacity: 1; background: rgba(122,247,255,.07); border-color: rgba(122,247,255,.45); box-shadow: 0 0 50px -16px rgba(122,247,255,.6); }
+.sf-hc h4 { margin: 0 0 12px; font: 700 26px 'Bricolage Grotesque', sans-serif; }
+.sf-hc h4 em { font: 800 13px Manrope, sans-serif; font-style: normal; letter-spacing: .24em; text-transform: uppercase; color: #041016; background: #7af7ff; border-radius: 8px; padding: 4px 9px; margin-left: 12px; vertical-align: 5px; }
+.sf-hl { display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center; height: 50px; font-size: 22px; color: rgba(255,255,255,.75); }
+.sf-hl span { margin-left: auto; white-space: nowrap; }
+.sf-hl.hot span { color: #ffd66e; font-weight: 800; letter-spacing: .12em; }
+.sf-hl .k { display: inline-block; min-width: 44px; height: 38px; line-height: 36px; padding: 0 10px; margin-right: 8px; border-radius: 10px; border: 1px solid rgba(255,255,255,.3); background: rgba(255,255,255,.07); font: 700 19px Manrope, sans-serif; text-align: center; color: #fff; white-space: nowrap; }
+.sf-hl.hot .k { border-color: #ffd66e; color: #ffd66e; }
+.sf-tips { display: -webkit-flex; display: flex; margin: 0 -10px 26px; text-align: left; }
+.sf-tips div { -webkit-flex: 1; flex: 1; margin: 0 10px; font-size: 20px; line-height: 1.4; color: rgba(255,255,255,.6); }
+.sf-tips b { display: block; font: 700 23px 'Bricolage Grotesque', sans-serif; color: #fff; margin-bottom: 4px; }
+html.ar-lite .sf-hc.on, html.ar-lite .sf-pc.p1 .sf-base { box-shadow: none; }
+/* compact settings lists (Sound & visuals): every row on one line, the whole list fits 1080 */
+.ar-compact { padding: 44px 60px !important; }
+.ar-compact .ar-title { font-size: 56px !important; margin: 8px 0 14px !important; }
+.ar-compact .ar-sub { font-size: 22px !important; margin-bottom: 16px !important; }
+.ar-compact .ar-opt { height: 64px; margin-bottom: 8px; font-size: 25px; }
+.ar-compact .ar-opt .ar-ov { font-size: 27px; }
+.ar-box .ar-ov, .ar-box .ar-ol { white-space: nowrap; }
+.ar-box .ar-ol { overflow: hidden; text-overflow: ellipsis; padding-right: 20px; }
+.ar-box .ar-ov { max-width: 62%; overflow: hidden; text-overflow: ellipsis; }
+.ar-box .ar-opt .ar-ol:not(:last-child) { text-align: left; }
