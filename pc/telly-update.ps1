@@ -32,12 +32,23 @@ try {
   $kp.Modulus = [Convert]::FromBase64String($mod); $kp.Exponent = [Convert]::FromBase64String($exp)
   $rsa.ImportParameters($kp)
   if (-not $rsa.VerifyData([Text.Encoding]::UTF8.GetBytes($signed), 'SHA256', [Convert]::FromBase64String($m.sig))) { throw 'manifest signature is wrong - ignoring it' }
+  # the version names a temp folder: only ever a build stamp (2026.12.03-0412)
+  if ([string]$m.v -notmatch '^\d{4}\.\d{2}\.\d{2}-\d{4}$') { throw 'manifest version looks wrong - ignoring it' }
+  # never step back: an old signed note served again must not bring back an older script or version
+  $seenFile = Join-Path $root '.telly-seen'
+  $seen = if (Test-Path $seenFile) { (Get-Content $seenFile -Raw).Trim() } else { '' }
+  if ($seen -and [string]::CompareOrdinal($m.v, $seen) -lt 0) { throw "older update note ($($m.v)) than one already seen ($seen) - ignoring it" }
+  if ($m.v -ne $seen) { Set-Content $seenFile $m.v }
 
   # this script updates itself first (signed like everything else)
   $me = $MyInvocation.MyCommand.Path
   if ($m.ps1Sha -and (Sha $me) -ne $m.ps1Sha) {
     $b = GetBytes ($base + 'pc/telly-update.ps1')
-    if ((ShaBytes $b) -eq $m.ps1Sha) { [IO.File]::WriteAllBytes($me, $b); Log 'updated telly-update.ps1 itself'; Remove-Item $lock -ErrorAction SilentlyContinue; & powershell -NoProfile -ExecutionPolicy Bypass -File $me; exit 0 }
+    if ((ShaBytes $b) -eq $m.ps1Sha) {
+      [IO.File]::WriteAllBytes($me, $b); Log 'updated telly-update.ps1 itself'; Remove-Item $lock -ErrorAction SilentlyContinue
+      if ($Force) { & powershell -NoProfile -ExecutionPolicy Bypass -File $me -Force } else { & powershell -NoProfile -ExecutionPolicy Bypass -File $me }
+      exit 0
+    }
   }
 
   $verFile = Join-Path $root '.telly-version'
@@ -57,7 +68,9 @@ try {
   $got = 0; $kept = 0
   foreach ($prop in $list.PSObject.Properties) {
     $rel = $prop.Name; $want = $prop.Value
-    if ($rel -match '\.\.' ) { throw "bad path $rel" }
+    # plain relative names only: no '..', no drive or stream (':'), no leading slash, no backslashes
+    if ($rel -match '\.\.' -or $rel -match '[:\\]' -or $rel -match '^/' -or $rel -match '[\x00-\x1f]' -or $rel -eq '') { throw "bad path $rel" }
+    if ([string]$want -notmatch '^[0-9a-f]{64}$') { throw "bad hash for $rel" }
     $dst = Join-Path $stage ($rel -replace '/', '\')
     New-Item -ItemType Directory -Force -Path (Split-Path $dst) | Out-Null
     $cur = Join-Path $root ('app\' + ($rel -replace '/', '\'))
@@ -77,9 +90,13 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'update-tv.ps1 failed (see above)' }
   Set-Content $verFile $m.v
   Remove-Item (Join-Path $root '.telly-waiting') -ErrorAction SilentlyContinue
-  Remove-Item $stage -Recurse -Force; Remove-Item $zip -Force
   # keep only the 3 newest backups
   Get-ChildItem $root -Directory | Where-Object { $_.Name -match '^app-old-(\d+)$' } | Sort-Object { [int]($_.Name -replace 'app-old-', '') } -Descending | Select-Object -Skip 3 | Remove-Item -Recurse -Force
   Log "Samsung TV updated to $($m.v)"
 } catch { Log ('update skipped: ' + $_.Exception.Message) }
-finally { Remove-Item $lock -ErrorAction SilentlyContinue }
+finally {
+  # a half-finished try never leaves its files behind (they are rebuilt from scratch next time)
+  if ($stage -and (Test-Path $stage)) { Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue }
+  if ($zip -and (Test-Path $zip)) { Remove-Item $zip -Force -ErrorAction SilentlyContinue }
+  Remove-Item $lock -ErrorAction SilentlyContinue
+}

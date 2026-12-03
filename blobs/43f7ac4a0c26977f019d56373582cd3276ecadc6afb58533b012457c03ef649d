@@ -1,0 +1,751 @@
+/*
+ * Full-screen scenes for the scene director:
+ *   earth   Live Earth from the Himawari-9 satellite, with a 24-hour replay
+ *   planes  Planes over the house (airplanes.live, no key) - a takeover
+ *   radar   Rain radar for south-east Queensland (RainViewer) - a takeover when rain is close
+ *   gallery Framed paintings from the Art Institute of Chicago (public domain)
+ *   wind    The real wind over Queensland and the Coral Sea as flowing streaks
+ *   sky     Tonight's sky, full screen, with star names
+ * Each scene: { id, el, enter(), exit(), ready() }. Only the active scene animates.
+ * ES5, Canvas 2D only, drawn at 960x540 and scaled up (cheap on TV chips).
+ */
+(function () {
+  'use strict';
+  var S = window.DASH_SETTINGS || {};
+  var DEMO = !!window.DASH_DEMO;
+  var D2R = Math.PI / 180;
+  var HOME = S.home || { lat: (S.weather || {}).lat || -27.8167, lon: (S.weather || {}).lon || 153.2833, name: (S.weather || {}).name || 'Home' };
+  function U() { return window.DASHU; }
+  function $(id) { return document.getElementById(id); }
+  function el(tag, cls, html) { var e = document.createElement(tag); if (cls) e.className = cls; if (html) e.innerHTML = html; return e; }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+  function pad(n) { return n < 10 ? '0' + n : '' + n; }
+  function raf(fn) { return (window.requestAnimationFrame || function (f) { return setTimeout(function () { f(Date.now()); }, 33); })(fn); }
+  function caf(id) { (window.cancelAnimationFrame || clearTimeout)(id); }
+  function canvas(w, h, cls) { var c = el('canvas', cls); c.width = w; c.height = h; return c; }
+  function haversine(lat1, lon1, lat2, lon2) {
+    var R = 6371, dl = (lat2 - lat1) * D2R, dn = (lon2 - lon1) * D2R;
+    var a = Math.sin(dl / 2) * Math.sin(dl / 2) + Math.cos(lat1 * D2R) * Math.cos(lat2 * D2R) * Math.sin(dn / 2) * Math.sin(dn / 2);
+    return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+  function bearing(lat1, lon1, lat2, lon2) {
+    var y = Math.sin((lon2 - lon1) * D2R) * Math.cos(lat2 * D2R);
+    var x = Math.cos(lat1 * D2R) * Math.sin(lat2 * D2R) - Math.sin(lat1 * D2R) * Math.cos(lat2 * D2R) * Math.cos((lon2 - lon1) * D2R);
+    return (Math.atan2(y, x) / D2R + 360) % 360;
+  }
+  function compass(d) { var p = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW']; return p[Math.round(((d % 360) + 360) % 360 / 22.5) % 16]; }
+  function compassWord(d) { var p = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west']; return p[Math.round(((d % 360) + 360) % 360 / 45) % 8]; }
+  function fmtTime(d) { return U() ? U().fmtTime(d) : d.getHours() + ':' + pad(d.getMinutes()); }
+  function request(url, asText, cb) { if (U()) U().request(url, asText, cb); else cb(new Error('no net')); }
+  function rand(a, b) { return a + Math.random() * (b - a); }
+  // Mercator helpers (Web Mercator world pixels at zoom z, tile size ts)
+  function mx(lon, z, ts) { return (lon + 180) / 360 * ts * Math.pow(2, z); }
+  function my(lat, z, ts) { var s = Math.sin(lat * D2R); return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * ts * Math.pow(2, z); }
+
+  var SC = {};
+
+  // =====================================================================
+  //  EARTH: Himawari-9, live, then the last 24 hours in a few seconds
+  // =====================================================================
+  (function () {
+    var root = el('div', 'scene sc-earth'); root.id = 'sc-earth';
+    var wrap = el('div', 'earth-wrap'), cv = canvas(1100, 1100, 'earth-cv'), cap = el('div', 'sc-cap'), dot = el('div', 'earth-dot');
+    wrap.appendChild(cv); wrap.appendChild(dot); root.appendChild(wrap); root.appendChild(cap);
+    var ctx = cv.getContext('2d'), live = null, liveAt = null, frames = [], frameTimes = [], timer = null, tPush = null, loadedAt = 0, on = false, earthVisit = 0;
+    var SAT_LON = 140.7;
+    // where home sits on the disc (orthographic view from above 0°, 140.7°E)
+    var hx = Math.cos(HOME.lat * D2R) * Math.sin((HOME.lon - SAT_LON) * D2R), hy = Math.sin(HOME.lat * D2R);
+    dot.style.left = (550 + hx * 541) + 'px'; dot.style.top = (550 - hy * 541) + 'px';
+
+    function stamp(d) {
+      return d.getUTCFullYear() + '/' + pad(d.getUTCMonth() + 1) + '/' + pad(d.getUTCDate()) + '/' + pad(d.getUTCHours()) + pad(d.getUTCMinutes()) + '00';
+    }
+    var BASE = 'https://himawari8.nict.go.jp/img/D531106/';
+    function loadImg(src, cb) { var i = new Image(); i.onload = function () { cb(null, i); }; i.onerror = function () { cb(new Error('img')); }; i.src = src; }
+    function loadLive(cb) {
+      if (DEMO) { live = fakeEarth(1100, Date.now()); liveAt = new Date(Date.now() - 20 * 60000); return cb(); }
+      request(BASE + 'latest.json?' + Date.now(), false, function (e, j) {
+        if (e || !j || !j.date) return cb(e || new Error('no date'));
+        var p = j.date.split(/[- :]/), d = new Date(Date.UTC(+p[0], p[1] - 1, +p[2], +p[3], +p[4]));
+        liveAt = d;
+        var c = canvas(1100, 1100), g = c.getContext('2d'), left = 4;
+        for (var x = 0; x < 2; x++) for (var y = 0; y < 2; y++) (function (x, y) {
+          loadImg(BASE + '2d/550/' + stamp(d) + '_' + x + '_' + y + '.png', function (er, im) {
+            if (!er) g.drawImage(im, x * 550, y * 550);
+            if (--left === 0) { live = c; cb(); }
+          });
+        })(x, y);
+      });
+    }
+    // the replay: one picture an hour for the last day. Pictures already downloaded are kept (by their time),
+    // so a later visit only fetches the hour or two that are new
+    var replayKeep = {};
+    function loadReplay() {
+      frames = []; frameTimes = [];
+      var end = liveAt || new Date(), n = 24, keep = {};
+      for (var i = n; i >= 1; i--) {
+        var t = new Date(Math.floor((end.getTime() - i * 60 * 60000) / 3600000) * 3600000), k = stamp(t);
+        frameTimes.push(t);
+        if (DEMO) { frames.push(fakeEarth(550, t.getTime())); continue; }
+        if (replayKeep[k]) { keep[k] = replayKeep[k]; frames.push(replayKeep[k]); continue; }
+        (function (idx, t2, k2) { loadImg(BASE + '1d/550/' + stamp(t2) + '_0_0.png', function (er, im) { if (!er) { frames[idx] = im; replayKeep[k2] = im; } }); })(frames.length, t, k);
+        frames.push(null);
+      }
+      for (var kk in replayKeep) if (replayKeep.hasOwnProperty(kk) && !keep[kk] && frameTimes[0] && kk < stamp(frameTimes[0])) delete replayKeep[kk];
+    }
+    function show(img) { ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 1100, 1100); if (img) ctx.drawImage(img, 0, 0, 1100, 1100); }
+    function setPush(on) {
+      var t = on ? 'scale(2.1) translate(' + (-hx * 541 * 0.9).toFixed(0) + 'px,' + (hy * 541 * 0.9).toFixed(0) + 'px)' : 'scale(0.9)';
+      wrap.style.webkitTransform = t; wrap.style.transform = t;
+    }
+    function sequence() {
+      show(live);
+      cap.innerHTML = '<b>Earth, live</b> · Himawari-9 · ' + (liveAt ? fmtTime(liveAt) : '') + '<span>Our side of the planet, photographed from 36,000 km up</span>';
+      timer = setTimeout(function () {
+        // the replay: the last 24 hours, twice
+        var i = 0, loops = 0;
+        cap.innerHTML = '<b>The last 24 hours</b><span id="earth-when"></span>';
+        function step() {
+          var f = frames[i];
+          if (f) { show(f); var w = $('earth-when'); if (w) w.textContent = fmtTime(frameTimes[i]); }
+          i++;
+          if (i >= frames.length) { i = 0; loops++; }
+          if (loops < 2) timer = setTimeout(step, 200);
+          else {
+            show(live);
+            cap.innerHTML = '<b>Earth, live</b> · Himawari-9 · ' + (liveAt ? fmtTime(liveAt) : '') + '<span>The pulsing dot is ' + esc(HOME.name) + '</span>';
+            setPush(true);
+          }
+        }
+        step();
+      }, 5000);
+    }
+    // ---- the 3D globe (earth3d.js): NASA day and night imagery, live infrared clouds, the real terminator ----
+    var g3 = null, waited = false, tag = el('div', 'earth-tag', '<i></i><span>' + esc(HOME.name) + '</span>'), cloudsAt = 0, capTimer = null;
+    function blobImg(url, cb) {
+      // fetched as data first so WebGL is allowed to read it; plain image as a fallback
+      try {
+        var x = new XMLHttpRequest(); x.open('GET', url, true); x.responseType = 'blob'; x.timeout = 20000;
+        x.onload = function () {
+          if (x.status !== 200 || !window.URL) return plain();
+          var u = URL.createObjectURL(x.response), i = new Image();
+          i.onload = function () { cb(i); setTimeout(function () { URL.revokeObjectURL(u); }, 1000); }; i.onerror = plain; i.src = u;
+        };
+        x.onerror = plain; x.ontimeout = plain; x.send();
+      } catch (e) { plain(); }
+      function plain() { var i = new Image(); i.crossOrigin = 'anonymous'; i.onload = function () { cb(i); }; i.onerror = function () { cb(null); }; i.src = url; }
+    }
+    function loadClouds(cb) {
+      if (DEMO) { cloudsAt = Date.now(); window.EARTH3D.setClouds(fakeClouds(1100)); return cb(new Date(Date.now() - 20 * 60000)); }
+      // infrared: clouds show up white by day and by night
+      var IR = 'https://himawari8.nict.go.jp/img/INFRARED_FULL/';
+      request(IR + 'latest.json?' + Date.now(), false, function (e, j) {
+        if (e || !j || !j.date) return cb(null);
+        var p = j.date.split(/[- :]/), d = new Date(Date.UTC(+p[0], p[1] - 1, +p[2], +p[3], +p[4]));
+        if (isNaN(d)) return cb(null);
+        // a strong box gets the sharp 4-piece picture; the Samsung's smaller globe gets the single 550-pixel one (a quarter of the data)
+        var n = window.EARTH3D && window.EARTH3D.hq ? 2 : 1, sz = 550 * n;
+        var c = canvas(sz, sz), g = c.getContext('2d'), left = n * n, got = 0;
+        g.fillStyle = '#000'; g.fillRect(0, 0, sz, sz);
+        for (var x = 0; x < n; x++) for (var y = 0; y < n; y++) (function (x, y) {
+          blobImg(IR + n + 'd/550/' + stamp(d) + '_' + x + '_' + y + '.png', function (im) {
+            if (im) { g.drawImage(im, x * 550, y * 550); got++; }
+            if (--left === 0) { if (got === n * n) { window.EARTH3D.setClouds(c); cloudsAt = Date.now(); cb(d); } else { cloudsAt = Date.now() - 50 * 60000; cb(null); } }
+          });
+        })(x, y);
+      });
+    }
+    function fakeClouds(size) {
+      var c = canvas(size, size), g = c.getContext('2d'), R = size / 2 * 0.985, cx = size / 2, seed = 11;
+      g.fillStyle = '#000'; g.fillRect(0, 0, size, size);
+      function rnd() { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; }
+      for (var i = 0; i < 520; i++) {
+        var lat = -65 + rnd() * 130, lon = 70 + rnd() * 150, k = rnd();
+        if (Math.abs(lat) < 25 && k < 0.6) lat = (k - 0.3) * 30;
+        if (lat < -38) lat = -40 - rnd() * 22;
+        var x = Math.cos(lat * D2R) * Math.sin((lon - SAT_LON) * D2R), y = Math.sin(lat * D2R);
+        var px = cx + x * R, py = cx - y * R, rr = R * (0.015 + rnd() * 0.05), cg = g.createRadialGradient(px, py, 0, px, py, rr);
+        cg.addColorStop(0, 'rgba(255,255,255,0.9)'); cg.addColorStop(0.6, 'rgba(230,230,230,0.5)'); cg.addColorStop(1, 'rgba(200,200,200,0)');
+        g.fillStyle = cg; g.fillRect(px - rr, py - rr, rr * 2, rr * 2);
+      }
+      return c;
+    }
+    function enter3d() {
+      wrap.style.display = 'none'; g3.style.display = 'block'; tag.style.display = 'none';
+      var E3 = window.EARTH3D, sweeping = true, cloudTime = null;
+      function setCap() {
+        cap.innerHTML = sweeping ? '<b>The last 24 hours of sunlight</b><span id="earth-when"></span>' :
+          '<b>Earth, right now</b><span>' + (cloudTime ? 'Live clouds from Himawari-9, ' + fmtTime(cloudTime) + '.<br>' : '') + 'Gold dot: ' + esc(HOME.name) + '</span>';
+      }
+      setCap();
+      E3.start({ home: HOME, satLon: SAT_LON, sweepSeconds: 8 }, function (f) {
+        if (f.visible) {
+          tag.style.display = 'block';
+          var t = 'translate(' + Math.round(f.x * 1920) + 'px,' + Math.round(f.y * 1080) + 'px)';
+          tag.style.webkitTransform = t; tag.style.transform = t;
+        } else tag.style.display = 'none';
+        if (f.sweeping) { var w = $('earth-when'); if (w) w.textContent = fmtTime(f.when); }
+        else if (sweeping) { sweeping = false; setCap(); }
+      });
+      // clouds are fetched again at most once an hour (each fetch is about half a megabyte)
+      if (Date.now() - cloudsAt > 60 * 60000) loadClouds(function (d) { if (d) { cloudTime = d; if (!sweeping) setCap(); } });
+    }
+    // load the globe's pictures early so it's ready the first time it comes round
+    setTimeout(function () { if (window.EARTH3D && !g3 && window.EARTH3D.init(root)) { g3 = window.EARTH3D.canvas; root.appendChild(tag); root.appendChild(cap); } }, DEMO ? 300 : 8000);
+    SC.earth = {
+      id: 'earth', el: root,
+      ready: function () { return true; },
+      enter: function () {
+        on = true;
+        var E3 = window.EARTH3D;
+        if (E3 && !g3 && E3.init(root)) { g3 = E3.canvas; root.appendChild(tag); root.appendChild(cap); }
+        if (g3 && E3.ready()) return enter3d();
+        if (g3 && !E3.failed && !waited) {   // pictures still loading: give them a few seconds
+          waited = true; var tries = 0;
+          (function wait() { if (E3.ready()) return enter3d(); if (++tries < 15) timer = setTimeout(wait, 300); else SC.earth.enter(); })();
+          return;
+        }
+        if (g3) { g3.style.display = 'none'; tag.style.display = 'none'; wrap.style.display = ''; }
+        setPush(false);
+        cap.innerHTML = '<b>Earth, live</b><span>Fetching the latest picture…</span>';
+        if (live && Date.now() - loadedAt < 30 * 60000) { sequence(); return; }
+        var visit = ++earthVisit;
+        loadLive(function () { loadedAt = Date.now(); loadReplay(); if (visit === earthVisit && on) sequence(); });
+      },
+      exit: function () { on = false; earthVisit++; clearTimeout(timer); setPush(false); if (window.EARTH3D && window.EARTH3D.ok) window.EARTH3D.stop(); }
+    };
+
+    // ---- Preview only: a painted Earth, since the preview can't reach the satellite ----
+    var landPolys = null;
+    function fakeEarth(size, ms) {
+      var c = canvas(size, size), g = c.getContext('2d'), R = size / 2 * 0.985, cx = size / 2, cy = size / 2;
+      g.fillStyle = '#000'; g.fillRect(0, 0, size, size);
+      var oc = g.createRadialGradient(cx - R * 0.3, cy - R * 0.3, R * 0.1, cx, cy, R);
+      oc.addColorStop(0, '#2a5a88'); oc.addColorStop(1, '#0b2442');
+      g.fillStyle = oc; g.beginPath(); g.arc(cx, cy, R, 0, 6.283); g.fill();
+      function P(lon, lat) {
+        var x = Math.cos(lat * D2R) * Math.sin((lon - SAT_LON) * D2R), y = Math.sin(lat * D2R), z = Math.cos(lat * D2R) * Math.cos((lon - SAT_LON) * D2R);
+        return z < 0 ? null : [cx + x * R, cy - y * R];
+      }
+      if (!landPolys) landPolys = buildLand();
+      g.fillStyle = '#7a6a4a';
+      for (var k = 0; k < landPolys.length; k++) {
+        g.beginPath(); var first = true;
+        for (var j = 0; j < landPolys[k].length; j++) { var p = P(landPolys[k][j][0], landPolys[k][j][1]); if (!p) continue; if (first) { g.moveTo(p[0], p[1]); first = false; } else g.lineTo(p[0], p[1]); }
+        g.closePath(); g.fill();
+      }
+      // clouds: bands that drift east with time
+      var hrs = ms / 3600000, seed = 7;
+      for (var i = 0; i < 140; i++) {
+        seed = (seed * 9301 + 49297) % 233280; var r1 = seed / 233280;
+        seed = (seed * 9301 + 49297) % 233280; var r2 = seed / 233280;
+        seed = (seed * 9301 + 49297) % 233280; var r3 = seed / 233280;
+        var lat = -60 + r1 * 120, lon = 80 + ((r2 * 140 + hrs * (lat < -35 || lat > 35 ? 1.6 : -0.6)) % 140 + 140) % 140;
+        if (Math.abs(lat) < 12 && r3 < 0.5) lat = (r3 - 0.25) * 30; // tropical band
+        var p2 = P(lon, lat); if (!p2) continue;
+        var rr = R * (0.03 + r3 * 0.07), cg = g.createRadialGradient(p2[0], p2[1], 0, p2[0], p2[1], rr);
+        cg.addColorStop(0, 'rgba(240,244,250,0.75)'); cg.addColorStop(1, 'rgba(240,244,250,0)');
+        g.fillStyle = cg; g.fillRect(p2[0] - rr, p2[1] - rr, rr * 2, rr * 2);
+      }
+      // night side: the sun's real position for that moment
+      if (window.ASTRO) {
+        var d = new Date(ms), s = ASTRO.sun(d), gm = ASTRO.gmst(d), sLon = ((s.ra - gm + 540) % 360) - 180, sLat = s.dec;
+        var sx = Math.cos(sLat * D2R) * Math.sin((sLon - SAT_LON) * D2R), sy = Math.sin(sLat * D2R);
+        var ng = g.createLinearGradient(cx + sx * R, cy - sy * R, cx - sx * R * 1.2, cy + sy * R * 1.2);
+        ng.addColorStop(0, 'rgba(0,0,0,0)'); ng.addColorStop(0.45, 'rgba(0,0,0,0.05)'); ng.addColorStop(0.62, 'rgba(0,0,0,0.85)'); ng.addColorStop(1, 'rgba(0,0,0,0.92)');
+        g.save(); g.beginPath(); g.arc(cx, cy, R, 0, 6.283); g.clip(); g.fillStyle = ng; g.fillRect(0, 0, size, size); g.restore();
+      }
+      return c;
+    }
+    function buildLand() {
+      var out = [];
+      var aus = window.GEO ? GEO.coasts[0].concat([[124, -33.8], [118, -35], [115, -34], [114.5, -28], [114, -22], [122, -17], [125, -14]]).concat(GEO.coasts[1].slice().reverse()) : [];
+      out.push(aus);
+      if (window.GEO) { out.push(GEO.coasts[2]); out.push(GEO.coasts[4]); out.push(GEO.coasts[5]); }
+      out.push([[131, -1], [138, -1.5], [141, -2.6], [146, -5], [150, -6], [151, -10.2], [148, -10.1], [146, -8.1], [143.4, -8.5], [141, -9.1], [138, -8.4], [135, -4.5], [132, -3]]);
+      out.push([[95, 5], [100, 2], [104, -2], [106, -6], [114, -8], [118, -8.6], [116, -9], [110, -8], [105, -6.5], [101, -3], [98, 2], [95, 5]]);
+      out.push([[109, 1.5], [111, -3], [116, -4], [119, 1], [118, 6], [116, 7], [113, 4], [109, 1.5]]);
+      out.push([[100, 13], [105, 9], [109, 12], [108, 16], [106, 21], [110, 21], [120, 30], [122, 40], [118, 40], [100, 30], [98, 18], [100, 13]]);
+      return out;
+    }
+  })();
+
+  // =====================================================================
+  //  PLANES over the house
+  // =====================================================================
+  (function () {
+    var root = el('div', 'scene sc-planes'); root.id = 'sc-planes';
+    root.innerHTML =
+      '<div class="pl-left"><div class="sc-eyebrow">Overhead now</div><div class="pl-call" id="pl-call"></div><div class="pl-route" id="pl-route"></div>' +
+      '<div class="pl-type" id="pl-type"></div><div class="pl-stats" id="pl-stats"></div><div class="pl-look" id="pl-look"></div></div>' +
+      '<div class="pl-scope"><svg viewBox="-300 -300 600 600" width="640" height="640" id="pl-svg"></svg></div>';
+    var current = null, routes = {}, polling = null, overheadUntil = 0, demoUntil = 0, demoStart = 0;
+    var TYPES = { B738: 'Boeing 737-800', B38M: 'Boeing 737 MAX 8', B737: 'Boeing 737-700', A320: 'Airbus A320', A321: 'Airbus A321', A21N: 'Airbus A321neo', A20N: 'Airbus A320neo',
+      A332: 'Airbus A330-200', A333: 'Airbus A330-300', A359: 'Airbus A350-900', A388: 'Airbus A380', B789: 'Boeing 787-9', B788: 'Boeing 787-8', B77W: 'Boeing 777-300ER',
+      DH8D: 'Dash 8-400', E190: 'Embraer E190', AT76: 'ATR 72', F100: 'Fokker 100', C172: 'Cessna 172', PC12: 'Pilatus PC-12', EC35: 'Helicopter (H135)', B412: 'Helicopter (Bell 412)', AS50: 'Helicopter (AS350)' };
+    function poll() {
+      if (!SC.planes.on && Date.now() > demoUntil) return;
+      if (DEMO) { tickDemo(); return; }
+      // nobody watching (night clock, games open, TV app in the background): planes can't take over, so don't ask
+      if (U() && U().quiet && U().quiet()) { current = null; return; }
+      // 5 nautical miles (9 km) is all the takeover uses; the old 15 nm also pulled in every plane at the airport
+      request('https://api.airplanes.live/v2/point/' + HOME.lat.toFixed(4) + '/' + HOME.lon.toFixed(4) + '/5', false, function (e, j) {
+        if (e || !j || !j.ac) return;
+        var best = null;
+        for (var i = 0; i < j.ac.length; i++) {
+          var a = j.ac[i];
+          if (a.lat == null || a.alt_baro === 'ground' || +a.alt_baro > 12000) continue;
+          var d = haversine(HOME.lat, HOME.lon, a.lat, a.lon);
+          if (d > 8) continue;
+          if (!best || d < best.dist) best = { ac: a, dist: d };
+        }
+        if (best) { current = norm(best.ac, best.dist); overheadUntil = Date.now() + 30000; lookupRoute(current); render(); }
+      });
+    }
+    function norm(a, dist) {
+      return { call: String(a.flight || a.r || a.hex || '').replace(/\s+$/, ''), reg: a.r, type: a.t, alt: +a.alt_baro, rate: +(a.baro_rate || 0), gs: +(a.gs || 0), track: +(a.track || 0),
+        lat: a.lat, lon: a.lon, dist: dist, brg: bearing(HOME.lat, HOME.lon, a.lat, a.lon) };
+    }
+    function lookupRoute(p) {
+      if (!p.call || routes[p.call] !== undefined) return;
+      if (!/^[A-Z0-9]{2,8}$/i.test(p.call)) return;
+      var nr = 0; for (var rk in routes) if (routes.hasOwnProperty(rk)) nr++;
+      if (nr > 300) routes = {};   // a long day of planes: start the memory over
+      routes[p.call] = null;
+      request('https://api.adsbdb.com/v0/callsign/' + encodeURIComponent(p.call), false, function (e, j) {
+        try {
+          var r = j.response.flightroute;
+          routes[p.call] = { from: r.origin.municipality || r.origin.name, to: r.destination.municipality || r.destination.name, airline: r.airline ? r.airline.name : '' };
+          render();
+        } catch (er) { }
+      });
+    }
+    function render() {
+      var p = current; if (!p) return;
+      var r = routes[p.call];
+      $('pl-call').textContent = p.call || 'Unknown';
+      $('pl-route').innerHTML = r ? esc(r.from) + ' <i>→</i> ' + esc(r.to) : (p.reg ? esc(p.reg) : '');
+      $('pl-type').textContent = (r && r.airline ? r.airline + ' · ' : '') + (TYPES[p.type] || p.type || '');
+      var arrow = p.rate > 300 ? '▲ climbing' : p.rate < -300 ? '▼ descending' : 'level';
+      $('pl-stats').innerHTML = '<span><b>' + Math.round(p.alt).toLocaleString() + '</b> ft</span><span class="pl-arrow">' + arrow + '</span><span><b>' + Math.round(p.gs * 1.852) + '</b> km/h</span>';
+      $('pl-look').innerHTML = 'Look <b>' + compassWord(p.brg) + '</b>, ' + p.dist.toFixed(1) + ' km away';
+      // scope: rings, home at centre, the plane at its bearing and distance, pointing along its track
+      var k = 260 / 8, x = Math.sin(p.brg * D2R) * p.dist * k, y = -Math.cos(p.brg * D2R) * p.dist * k, s = '';
+      s += '<circle r="260" fill="rgba(111,179,174,0.04)" stroke="rgba(150,170,185,0.25)"/><circle r="130" fill="none" stroke="rgba(150,170,185,0.16)"/>';
+      s += '<text y="-266" text-anchor="middle" class="pl-n">N</text><text x="272" y="8" class="pl-n">E</text><text y="290" text-anchor="middle" class="pl-n">S</text><text x="-286" y="8" class="pl-n">W</text>';
+      s += '<text x="98" y="-96" class="pl-km">4 km</text><text x="190" y="-186" class="pl-km">8 km</text>';
+      s += '<circle r="7" fill="#ffc233"/><text y="30" text-anchor="middle" class="pl-home">' + esc(HOME.name) + '</text>';
+      s += '<line x1="0" y1="0" x2="' + x.toFixed(1) + '" y2="' + y.toFixed(1) + '" stroke="rgba(224,196,143,0.35)" stroke-dasharray="4 8" stroke-width="2"/>';
+      s += '<g transform="translate(' + x.toFixed(1) + ',' + y.toFixed(1) + ') rotate(' + p.track.toFixed(0) + ')">' +
+        '<path d="M0,-34 L4,-22 L4,-8 L30,6 L30,12 L4,4 L3,22 L11,29 L11,33 L0,30 L-11,33 L-11,29 L-3,22 L-4,4 L-30,12 L-30,6 L-4,-8 L-4,-22 Z" fill="#eef1f3"/></g>';
+      $('pl-svg').innerHTML = s;
+    }
+    function tickDemo() {
+      if (Date.now() > demoUntil) { current = null; return; }
+      var k = (Date.now() - demoStart) / 40000; // flies past in 40 seconds
+      var lat = HOME.lat - 0.07 + k * 0.14, lon = HOME.lon - 0.02 + k * 0.03;
+      var a = { flight: 'QFA544', r: 'VH-VZO', t: 'B738', alt_baro: Math.round(5200 - k * 2600), baro_rate: -900, gs: 205, track: 12, lat: lat, lon: lon };
+      current = norm(a, haversine(HOME.lat, HOME.lon, lat, lon));
+      routes.QFA544 = { from: 'Sydney', to: 'Brisbane', airline: 'Qantas' };
+      overheadUntil = demoUntil;
+      render();
+    }
+    SC.planes = {
+      id: 'planes', el: root, on: false,
+      ready: function () { return !!current && Date.now() < overheadUntil; },
+      takeover: function () { return this.ready(); },
+      enter: function () { render(); }, exit: function () { },
+      start: function (isOn) { this.on = !!isOn; if (isOn && !polling) { polling = setInterval(poll, DEMO ? 1000 : 20000); poll(); } if (!isOn && polling && Date.now() > demoUntil) { clearInterval(polling); polling = null; current = null; } },
+      stopDemo: function () { if (demoUntil > Date.now()) { demoUntil = 0; current = null; overheadUntil = 0; } },
+      demo: function () { demoStart = Date.now(); demoUntil = Date.now() + 40000; if (!polling) polling = setInterval(poll, 1000); tickDemo(); }
+    };
+  })();
+
+  // =====================================================================
+  //  RADAR: the last two hours of rain around home
+  // =====================================================================
+  (function () {
+    var root = el('div', 'scene sc-radar'); root.id = 'sc-radar';
+    var cv = canvas(960, 540, 'full-cv'), cap = el('div', 'sc-cap');
+    root.appendChild(cv); root.appendChild(cap);
+    var g = cv.getContext('2d'), frames = [], times = [], idx = 0, timer = null, Z = 7, TS = 512, cxw, cyw, near = false, nearCheckedAt = 0, rainNote = '', tileCache = {}, listAt = 0, active = false;
+    var SCALE = 1.15; // canvas px per world px (zoom 7 tiles drawn a touch larger)
+    function toScreen(lon, lat) { return [480 + (mx(lon, Z, TS) - cxw) * SCALE, 270 + (my(lat, Z, TS) - cyw) * SCALE]; }
+    function base() {
+      g.fillStyle = '#000'; g.fillRect(0, 0, 960, 540);
+      cxw = mx(HOME.lon, Z, TS); cyw = my(HOME.lat, Z, TS);
+    }
+    function coast() {
+      if (!window.GEO) return;
+      var sets = GEO.seq.concat(GEO.coasts), i, j;
+      g.strokeStyle = 'rgba(150,175,195,0.45)'; g.lineWidth = 1;
+      for (i = 0; i < sets.length; i++) {
+        g.beginPath();
+        for (j = 0; j < sets[i].length; j++) { var p = toScreen(sets[i][j][0], sets[i][j][1]); if (j) g.lineTo(p[0], p[1]); else g.moveTo(p[0], p[1]); }
+        g.stroke();
+      }
+      g.font = '11px Manrope, Arial'; g.fillStyle = 'rgba(170,185,200,0.6)';
+      for (i = 0; i < GEO.places.length; i++) { var q = toScreen(GEO.places[i][1], GEO.places[i][2]); g.fillRect(q[0] - 1.5, q[1] - 1.5, 3, 3); g.fillText(GEO.places[i][0], q[0] + 6, q[1] + 4); }
+      // rings every 25 km round home
+      var h = toScreen(HOME.lon, HOME.lat), kmPx = (toScreen(HOME.lon + 1, HOME.lat)[0] - h[0]) / (111.32 * Math.cos(HOME.lat * D2R));
+      g.strokeStyle = 'rgba(224,196,143,0.25)';
+      for (i = 1; i <= 3; i++) { g.beginPath(); g.arc(h[0], h[1], 25 * i * kmPx, 0, 6.283); g.stroke(); }
+      g.fillStyle = '#ffc233'; g.beginPath(); g.arc(h[0], h[1], 4, 0, 6.283); g.fill();
+      g.font = '600 12px Manrope, Arial'; g.fillText(HOME.name, h[0] + 8, h[1] - 8);
+    }
+    function load(cb) {
+      if (DEMO) { frames = []; times = []; for (var i = 0; i < 13; i++) { frames.push(fakeFrame(i)); times.push(new Date(Date.now() - (12 - i) * 600000)); } return cb(); }
+      // RainViewer adds a frame every 10 minutes: ask for the list at most every 5, and keep the
+      // tiles already downloaded, so a second look at the radar only fetches the newest frame or two
+      if (frames.length && Date.now() - listAt < 5 * 60000) return cb();
+      request('https://api.rainviewer.com/public/weather-maps.json', false, function (e, j) {
+        if (e || !j || !j.radar || !j.radar.past) return frames.length ? cb() : cb(e || new Error('radar'));
+        var past = j.radar.past.slice(-13), host = String(j.host || '');
+        if (!/^https:\/\/[a-z0-9.-]+$/i.test(host)) return cb(new Error('radar host'));
+        listAt = Date.now();
+        var keep = {};
+        frames = []; times = [];
+        var tx = Math.floor(mx(HOME.lon, Z, TS) / TS), ty = Math.floor(my(HOME.lat, Z, TS) / TS);
+        for (var f = 0; f < past.length; f++) (function (fi, fr) {
+          var path = String(fr.path || '');
+          if (!/^\/[A-Za-z0-9\/_-]+$/.test(path)) return;
+          var tiles = tileCache[path];
+          if (!tiles) {
+            tiles = [];
+            for (var dx = -1; dx <= 1; dx++) for (var dy = -1; dy <= 1; dy++) (function (x, y) {
+              var im = new Image(); im.crossOrigin = 'anonymous';
+              im.src = host + path + '/' + TS + '/' + Z + '/' + x + '/' + y + '/2/1_1.png';
+              tiles.push({ x: x, y: y, im: im });
+            })(tx + dx, ty + dy);
+          }
+          keep[path] = tiles;
+          frames.push(tiles); times.push(new Date(fr.time * 1000));
+        })(f, past[f]);
+        tileCache = keep;   // frames older than two hours are let go
+        cb();
+      });
+    }
+    function drawFrame(i) {
+      base();
+      var f = frames[i];
+      if (f && f.getContext) g.drawImage(f, 0, 0);
+      else if (f) for (var k = 0; k < f.length; k++) {
+        var t = f[k]; if (!t.im.complete || !t.im.naturalWidth) continue;
+        var p = [480 + (t.x * TS - cxw) * SCALE, 270 + (t.y * TS - cyw) * SCALE];
+        g.globalAlpha = 0.9; g.drawImage(t.im, p[0], p[1], TS * SCALE, TS * SCALE); g.globalAlpha = 1;
+      }
+      coast();
+      var w = $('radar-when'); if (w && times[i]) w.textContent = fmtTime(times[i]);
+    }
+    function play() {
+      idx = (idx + 1) % frames.length;
+      drawFrame(idx);
+      timer = setTimeout(play, idx === frames.length - 1 ? 2200 : 260);
+    }
+    // preview only: storm cells sliding in from the south-west
+    function fakeFrame(i) {
+      var c = canvas(960, 540), q = c.getContext('2d');
+      cxw = mx(HOME.lon, Z, TS); cyw = my(HOME.lat, Z, TS);
+      var cells = [[152.55, -28.25, 26], [152.7, -28.0, 18], [152.35, -27.75, 30], [152.9, -28.45, 16], [152.2, -28.4, 22]];
+      for (var k = 0; k < cells.length; k++) {
+        var lon = cells[k][0] + i * 0.035, lat = cells[k][1] + i * 0.012, p = toScreen(lon, lat), r = cells[k][2];
+        var gr = q.createRadialGradient(p[0], p[1], 0, p[0], p[1], r * 1.6);
+        gr.addColorStop(0, 'rgba(255,240,120,0.85)'); gr.addColorStop(0.25, 'rgba(70,170,255,0.8)'); gr.addColorStop(0.6, 'rgba(40,90,220,0.55)'); gr.addColorStop(1, 'rgba(40,90,220,0)');
+        q.fillStyle = gr; q.beginPath(); q.arc(p[0], p[1], r * 1.6, 0, 6.283); q.fill();
+      }
+      return c;
+    }
+    SC.radar = {
+      id: 'radar', el: root,
+      ready: function () { return true; },
+      // a takeover when the weather says rain is close
+      takeover: function () {
+        var D = U() && U().DATA, now = new Date();
+        if (SC.radar.demoUntil > Date.now()) return true;
+        if (D && D.rain && (D.rain.soon || D.rain.now)) { rainNote = D.rain.title; return true; }
+        if (!D || !D.wx || !D.wx.current) return false;
+        var c = +D.wx.current.weather_code, wet = (c >= 51 && c <= 67) || (c >= 80 && c <= 82) || c >= 95;
+        var soon = false, h = D.wx.hourly;
+        if (h) for (var i = 0; i < h.time.length && i < 4; i++) { var t = U().parseLocal(h.time[i]); if (t > now && t - now < 90 * 60000 && (h.precipitation_probability[i] >= 60 || h.weather_code[i] >= 95)) { soon = true; rainNote = (h.weather_code[i] >= 95 ? 'Storms' : 'Rain') + ' likely from ' + fmtTime(t); break; } }
+        if (wet) rainNote = 'Raining now in ' + HOME.name;
+        return wet || soon;
+      },
+      demoUntil: 0,
+      enter: function () {
+        var RD = U() && U().DATA;
+        if (RD && RD.rain && (RD.rain.soon || RD.rain.now)) rainNote = RD.rain.title;
+        cap.innerHTML = '<b>Rain radar</b> · last 2 hours · <i id="radar-when"></i><span>' + esc(rainNote || 'Rings every 25 km around ' + HOME.name) + '</span>';
+        base(); coast();
+        active = true;
+        // the list can arrive after the scene has gone: then don't start a loop nobody sees
+        load(function () { if (!active) return; idx = 0; drawFrame(0); clearTimeout(timer); timer = setTimeout(play, 600); });
+      },
+      exit: function () { active = false; clearTimeout(timer); }
+    };
+  })();
+
+  // =====================================================================
+  //  GALLERY: real paintings, matted and framed, perfectly still
+  // =====================================================================
+  (function () {
+    var root = el('div', 'scene sc-gallery'); root.id = 'sc-gallery';
+    root.innerHTML = '<div class="gal-light"></div><div class="gal-frame" id="gal-frame"><img id="gal-img" alt=""></div><div class="gal-label" id="gal-label"></div>';
+    var works = [], wi = 0, loading = false;
+    var QUERIES = ['monet', 'van gogh', 'hokusai', 'seurat', 'renoir', 'cezanne', 'pissarro', 'caillebotte', 'cassatt', 'homer', 'sisley', 'turner'];
+    function fetchWorks(cb) {
+      if (DEMO) { works = fakeWorks(); return cb(); }
+      if (loading) return;
+      loading = true;
+      var q = QUERIES[Math.floor(Math.random() * QUERIES.length)];
+      request('https://api.artic.edu/api/v1/artworks/search?q=' + encodeURIComponent(q) +
+        '&query[term][is_public_domain]=true&fields=id,title,artist_title,artist_display,date_display,image_id,thumbnail&limit=20', false, function (e, j) {
+        loading = false;
+        if (!e && j && j.data) for (var i = 0; i < j.data.length; i++) {
+          var a = j.data[i];
+          if (!a.image_id || !/^[a-f0-9-]{8,64}$/i.test(a.image_id) || !a.thumbnail || !a.thumbnail.width) continue;
+          var ratio = a.thumbnail.width / a.thumbnail.height;
+          if (ratio < 0.6) continue; // skip very tall works: a TV is wide
+          works.push({ src: 'https://www.artic.edu/iiif/2/' + a.image_id + '/full/1686,/0/default.jpg', title: a.title, artist: a.artist_title || (a.artist_display || '').split('\n')[0], date: a.date_display, ratio: ratio });
+        }
+        cb();
+      });
+    }
+    function showWork() {
+      if (!works.length) return;
+      // six paintings a day, taking turns, so the same few pictures come from the TV's cache instead of
+      // a new 1 MB download every visit (a fresh six after the 4am refresh)
+      var w = works[wi++ % Math.min(works.length, 6)], img = $('gal-img'), fr = $('gal-frame');
+      // fit inside the mat: at least 12% mat on every side
+      var maxW = 1920 * 0.66, maxH = 1080 * 0.66, ww = maxW, hh = ww / w.ratio;
+      if (hh > maxH) { hh = maxH; ww = hh * w.ratio; }
+      fr.style.width = Math.round(ww) + 'px'; fr.style.height = Math.round(hh) + 'px';
+      fr.style.left = Math.round((1920 - ww) / 2) + 'px'; fr.style.top = Math.round((1080 - hh) / 2 - 50) + 'px';
+      img.src = w.src;
+      $('gal-label').innerHTML = '<b>' + esc(w.title) + '</b><br>' + esc(w.artist || '') + (w.date ? ', ' + esc(w.date) : '') + '<br><span>' + (w.demo ? 'Sample artwork for the preview' : 'Art Institute of Chicago · public domain') + '</span>';
+    }
+    function fakeWorks() {
+      function paint(fn, w, h) { var c = canvas(w, h), q = c.getContext('2d'); fn(q, w, h); return c.toDataURL('image/jpeg', 0.88); }
+      function dabs(q, n, x0, y0, x1, y1, cols, sz) { for (var i = 0; i < n; i++) { q.fillStyle = cols[Math.floor(Math.random() * cols.length)]; q.save(); q.translate(rand(x0, x1), rand(y0, y1)); q.rotate(rand(-0.5, 0.5)); q.fillRect(-sz, -sz * 0.35, sz * 2, sz * 0.7); q.restore(); } }
+      var a = paint(function (q, w, h) {
+        q.fillStyle = '#c9b48a'; q.fillRect(0, 0, w, h);
+        dabs(q, 2600, 0, 0, w, h * 0.55, ['#e8c47a', '#f0d79a', '#d9925e', '#b7b6c9', '#e9b98a'], 9);
+        dabs(q, 400, w * 0.55, h * 0.25, w * 0.75, h * 0.45, ['#fff1c2', '#ffe19a'], 7);
+        dabs(q, 2600, 0, h * 0.55, w, h, ['#5d7fa0', '#3d5d80', '#7d9dbd', '#c79c6a', '#2f4a68'], 9);
+        dabs(q, 500, w * 0.5, h * 0.55, w * 0.8, h, ['#f6d28a', '#e6b26a'], 7);
+        dabs(q, 300, w * 0.1, h * 0.4, w * 0.3, h * 0.62, ['#2b2a36', '#3a3540'], 6);
+      }, 1100, 780);
+      var b = paint(function (q, w, h) {
+        q.fillStyle = '#8ea86a'; q.fillRect(0, 0, w, h);
+        dabs(q, 2200, 0, 0, w, h * 0.4, ['#b9cbe0', '#d6e2ee', '#a6bcd6', '#eef2f4'], 10);
+        dabs(q, 3000, 0, h * 0.4, w, h, ['#6f8f45', '#8cab55', '#a9c46a', '#4f6d34', '#c9b95a'], 9);
+        dabs(q, 900, 0, h * 0.55, w, h, ['#c8453a', '#d9604a', '#e57a5a'], 6);
+        dabs(q, 300, w * 0.6, h * 0.45, w * 0.68, h * 0.75, ['#2c2a24', '#f3efe4'], 5);
+      }, 1000, 760);
+      return [
+        { src: a, title: 'Harbour at Dusk', artist: 'Preview sample', date: '', ratio: 1100 / 780, demo: true },
+        { src: b, title: 'Field of Poppies, Morning', artist: 'Preview sample', date: '', ratio: 1000 / 760, demo: true }
+      ];
+    }
+    SC.gallery = {
+      id: 'gallery', el: root,
+      ready: function () { if (!works.length) fetchWorks(function () { }); return works.length > 0; },
+      enter: function () { if (works.length) showWork(); else fetchWorks(showWork); },
+      exit: function () { },
+      prefetch: function () { if (!works.length) fetchWorks(function () { }); }
+    };
+  })();
+
+  // =====================================================================
+  //  WIND you can see
+  // =====================================================================
+  (function () {
+    var root = el('div', 'scene sc-wind'); root.id = 'sc-wind';
+    var baseCv = canvas(1920, 1080, 'full-cv'), cv = canvas(960, 540, 'full-cv'), cap = el('div', 'sc-cap');
+    root.appendChild(baseCv); root.appendChild(cv); root.appendChild(cap);
+    var g = cv.getContext('2d'), bg = baseCv.getContext('2d'), grid = null, gridAt = 0, parts = [], anim = null, last = 0, active = false;
+    var LON0 = 128, LON1 = 172, LAT_C = -24, LATS = [], LONS = [];
+    for (var la = -10; la >= -40; la -= 3) LATS.push(la);
+    for (var lo = 128; lo <= 174; lo += 3.5) LONS.push(lo);
+    var k = 960 / (LON1 - LON0), cy0 = my(LAT_C, 0, 360);
+    function P(lon, lat) { return [(lon - LON0) * k, 270 + (my(lat, 0, 360) - cy0) * k]; }
+    function inv(x, y) { var lon = LON0 + x / k, wy = cy0 + (y - 270) / k, n = Math.PI - 2 * Math.PI * wy / 360; return [lon, Math.atan(0.5 * (Math.exp(n) - Math.exp(-n))) / D2R]; }
+    function load(cb) {
+      if (DEMO) { grid = fakeGrid(); return cb(); }
+      if (grid && Date.now() - gridAt < 3600000) return cb();
+      var lats = [], lons = [];
+      for (var i = 0; i < LATS.length; i++) for (var j = 0; j < LONS.length; j++) { lats.push(LATS[i]); lons.push(LONS[j]); }
+      request('https://api.open-meteo.com/v1/forecast?latitude=' + lats.join(',') + '&longitude=' + lons.join(',') + '&current=wind_speed_10m,wind_direction_10m', false, function (e, j) {
+        if (e || !j || !j.length) return cb(e || new Error('wind'));
+        var gr = [];
+        for (var i2 = 0; i2 < j.length; i2++) {
+          var c = j[i2].current, sp = c.wind_speed_10m, dir = c.wind_direction_10m * D2R;
+          gr.push([-sp * Math.sin(dir), -sp * Math.cos(dir), sp]); // u east, v north (km/h); wind FROM dir
+        }
+        grid = gr; gridAt = Date.now(); cb();
+      });
+    }
+    function fakeGrid() {
+      var gr = [];
+      for (var i = 0; i < LATS.length; i++) for (var j = 0; j < LONS.length; j++) {
+        var lat = LATS[i], lon = LONS[j], u = 0, v = 0;
+        if (lat > -26) { u = -22; v = 6; } else if (lat > -34) { u = -10; v = -4; } else { u = 30; v = 2; } // trades, ridge, westerlies
+        var dx = lon - 157, dy = lat + 17, r = Math.sqrt(dx * dx + dy * dy) + 0.5; // a cyclone in the Coral Sea
+        if (r < 9) { var s = 95 * Math.exp(-r / 3.2); u += -dy / r * s * -1; v += dx / r * s * -1; }
+        gr.push([u, v, Math.sqrt(u * u + v * v)]);
+      }
+      return gr;
+    }
+    function field(lon, lat) {
+      var fi = (LATS[0] - lat) / 3, fj = (lon - LONS[0]) / 3.5;
+      if (fi < 0 || fj < 0 || fi >= LATS.length - 1 || fj >= LONS.length - 1) return null;
+      var i = Math.floor(fi), j = Math.floor(fj), a = fi - i, b = fj - j, W = LONS.length;
+      function at(ii, jj) { return grid[ii * W + jj]; }
+      var p00 = at(i, j), p01 = at(i, j + 1), p10 = at(i + 1, j), p11 = at(i + 1, j + 1);
+      return [p00[0] * (1 - a) * (1 - b) + p01[0] * (1 - a) * b + p10[0] * a * (1 - b) + p11[0] * a * b,
+        p00[1] * (1 - a) * (1 - b) + p01[1] * (1 - a) * b + p10[1] * a * (1 - b) + p11[1] * a * b];
+    }
+    // the map underneath: NASA Blue Marble (shipped in img/), redrawn in this view, bright like a daytime chart
+    var mapImg = null, mapTried = false, baseDone = false;
+    function drawBase() {
+      if (baseDone) return;   // the map never changes: paint it once, not on every visit (540 scaled strips)
+      bg.fillStyle = '#0d3a5c'; bg.fillRect(0, 0, 1920, 1080);
+      if (!mapImg && !mapTried) {
+        mapTried = true; var im = new Image();
+        im.onload = function () { mapImg = im; if (active) drawBase(); };
+        im.src = (window.DASH_ASSET_BASE || '') + 'img/earth-day.jpg';
+      }
+      if (mapImg) {
+        var W = mapImg.width, H = mapImg.height, sx = (LON0 + 180) / 360 * W, sw = (LON1 - LON0) / 360 * W;
+        for (var y = 0; y < 1080; y += 2) {
+          var lat = inv(0, (y + 1) / 2)[1], sy = clamp((90 - lat) / 180 * H, 0, H - 1);
+          bg.drawImage(mapImg, sx, sy, sw, 1, 0, y, 1920, 2);
+        }
+        // lift the deep ocean so the screen reads bright, and give land a little glow
+        bg.globalCompositeOperation = 'screen';
+        bg.fillStyle = 'rgba(20,70,110,0.55)'; bg.fillRect(0, 0, 1920, 1080);
+        bg.globalCompositeOperation = 'source-over';
+      }
+      if (!window.GEO) return;
+      var sh = bg.createLinearGradient(0, 760, 0, 1080); sh.addColorStop(0, 'rgba(0,10,25,0)'); sh.addColorStop(1, 'rgba(0,10,25,0.7)');
+      bg.fillStyle = sh; bg.fillRect(0, 760, 1920, 320);
+      var i;
+      bg.font = '600 24px Manrope, Arial'; bg.shadowColor = 'rgba(0,0,0,0.85)'; bg.shadowBlur = 8;
+      for (i = 0; i < GEO.bigPlaces.length; i++) {
+        var q = P(GEO.bigPlaces[i][1], GEO.bigPlaces[i][2]);
+        bg.fillStyle = '#fff'; bg.beginPath(); bg.arc(q[0] * 2, q[1] * 2, 5, 0, 6.283); bg.fill();
+        bg.fillText(GEO.bigPlaces[i][0], q[0] * 2 + 12, q[1] * 2 + 8);
+      }
+      var h = P(HOME.lon, HOME.lat); bg.fillStyle = '#ffc233'; bg.beginPath(); bg.arc(h[0] * 2, h[1] * 2, 9, 0, 6.283); bg.fill();
+      bg.font = '700 28px Manrope, Arial'; bg.fillText(HOME.name, h[0] * 2 - bg.measureText(HOME.name).width - 18, h[1] * 2 + 10);
+      bg.shadowBlur = 0;
+      if (mapImg) baseDone = true;
+    }
+    // white for a breeze, then yellow, orange and hot pink as it gets strong
+    var WC = [[0, [235, 250, 255]], [0.4, [255, 240, 120]], [0.55, [255, 160, 40]], [0.8, [255, 60, 110]], [1, [230, 40, 255]]];
+    function windCol(t) {
+      for (var i = 1; i < WC.length; i++) if (t <= WC[i][0]) {
+        var a = WC[i - 1], b = WC[i], f = (t - a[0]) / (b[0] - a[0]);
+        return 'rgba(' + Math.round(a[1][0] + (b[1][0] - a[1][0]) * f) + ',' + Math.round(a[1][1] + (b[1][1] - a[1][1]) * f) + ',' + Math.round(a[1][2] + (b[1][2] - a[1][2]) * f) + ',0.95)';
+      }
+      return 'rgba(230,40,255,0.95)';
+    }
+    function spawn(p) { p.x = Math.random() * 960; p.y = Math.random() * 540; p.age = 0; p.life = rand(60, 160) * (window.SKY && SKY.hq && SKY.hq() ? 2 : 1); }
+    function loop(ts) {
+      anim = raf(loop);
+      var Q = window.SKY && SKY.quality ? SKY.quality() : 2, HQ = Q === 3;
+      if (ts - last < (HQ ? 15 : Q === 2 ? 33 : 55)) return;
+      last = ts;
+      if (HQ && cv.width !== 1920) { cv.width = 1920; cv.height = 1080; }
+      g.setTransform(cv.width / 960, 0, 0, cv.width / 960, 0, 0);
+      g.globalCompositeOperation = 'destination-out';
+      g.fillStyle = HQ ? 'rgba(0,0,0,0.075)' : 'rgba(0,0,0,0.14)'; g.fillRect(0, 0, 960, 540);
+      g.globalCompositeOperation = 'source-over';
+      var n = Q >= 2 ? parts.length : Q === 1 ? parts.length * 0.6 : parts.length * 0.35;
+      g.lineWidth = HQ ? 1.15 : 1.8;
+      for (var i = 0; i < n; i++) {
+        var p = parts[i], ll = inv(p.x, p.y), f = field(ll[0], ll[1]);
+        if (!f || ++p.age > p.life) { spawn(p); continue; }
+        var sp = Math.sqrt(f[0] * f[0] + f[1] * f[1]), sc = HQ ? 0.03 : 0.06;
+        var nx = p.x + f[0] * sc, ny = p.y - f[1] * sc;
+        var t = clamp(sp / 90, 0, 1);
+        g.strokeStyle = windCol(t);
+        g.beginPath(); g.moveTo(p.x, p.y); g.lineTo(nx, ny); g.stroke();
+        p.x = nx; p.y = ny;
+      }
+    }
+    SC.wind = {
+      id: 'wind', el: root,
+      ready: function () { return true; },
+      enter: function () {
+        drawBase(); g.clearRect(0, 0, 960, 540);
+        active = true;
+        load(function () {
+          if (!active) return;   // the scene has gone already: don't start an animation nobody sees
+          parts = []; for (var i = 0, np = window.SKY && SKY.hq && SKY.hq() ? 3600 : 1500; i < np; i++) { var p = {}; spawn(p); p.age = Math.random() * p.life; parts.push(p); }
+          var D = U() && U().DATA, c = D && D.wx && D.wx.current;
+          cap.innerHTML = '<b>Wind right now</b> · Queensland and the Coral Sea' + (c ? '<span>' + esc(HOME.name) + ': ' + Math.round(c.wind_speed_10m) + ' km/h from the ' + compass(c.wind_direction_10m) + '</span>' : '');
+          caf(anim); anim = raf(loop);
+        });
+        cap.innerHTML = '<b>Wind right now</b>';
+      },
+      exit: function () { active = false; caf(anim); anim = null; }
+    };
+  })();
+
+  // =====================================================================
+  //  SKY: tonight's sky, full screen, with names
+  // =====================================================================
+  (function () {
+    var root = el('div', 'scene sc-sky'); root.id = 'sc-sky';
+    var cap = el('div', 'sc-cap'); root.appendChild(cap);
+    SC.sky = {
+      id: 'sky', el: root,
+      ready: function () { var s = window.ASTRO && ASTRO.sun(new Date()); if (!s) return false; return ASTRO.altaz(s.ra, s.dec, new Date(), HOME.lat, HOME.lon).alt < -7 || (window.SKY && SKY.state.forceHour != null); },
+      enter: function () {
+        if (window.SKY) SKY.set({ labels: true });
+        var mp = window.ASTRO ? ASTRO.moonPhase(new Date()) : null;
+        cap.innerHTML = '<b>Tonight’s sky</b> · looking ' + compassWord((S.nightSky && S.nightSky.facing) || 180) + ' from ' + esc(HOME.name) +
+          (mp ? '<span>Moon: ' + mp.name.toLowerCase() + ', ' + Math.round(mp.frac * 100) + '% lit</span>' : '');
+      },
+      exit: function () { if (window.SKY) SKY.set({ labels: false }); }
+    };
+  })();
+
+  // =====================================================================
+  //  GOLDEN: sunset (or sunrise). The dashboard steps aside and the living sky has the screen,
+  //  with one quiet line of type. app.js decides when (a few minutes either side, once a day).
+  // =====================================================================
+  (function () {
+    var root = el('div', 'scene sc-golden'); root.id = 'sc-golden';
+    var cap = el('div', 'sc-cap gd-cap'); root.appendChild(cap);
+    var tick = null;
+    function hm(ms) { var m = Math.max(0, Math.round(ms / 60000)), h = Math.floor(m / 60); return h ? h + 'h ' + (m % 60) + 'm' : m + ' min'; }
+    function nowish() {
+      var n = new Date();
+      if (window.SKY && SKY.state && SKY.state.forceHour != null) n = new Date(n.getFullYear(), n.getMonth(), n.getDate(), 0, Math.round(SKY.state.forceHour * 60));
+      return n;
+    }
+    function render() {
+      var u = U(), d = u && u.DATA && u.DATA.wx;
+      if (!d || !d.daily || !d.daily.sunset) { cap.innerHTML = ''; return; }
+      var now = nowish(), rise = u.parseLocal(d.daily.sunrise[0]), set = u.parseLocal(d.daily.sunset[0]);
+      var sunset = Math.abs(now - set) <= Math.abs(now - rise), at = sunset ? set : rise, dm = Math.round((at - now) / 60000), line;
+      if (sunset) line = dm > 0 ? 'The sun sets in ' + (dm === 1 ? 'a minute' : dm + ' minutes') : dm === 0 ? 'The sun is setting now' : 'The sun set ' + (-dm === 1 ? 'a minute' : -dm + ' minutes') + ' ago';
+      else line = dm > 0 ? 'The sun is up in ' + (dm === 1 ? 'a minute' : dm + ' minutes') : dm === 0 ? 'The sun is rising now' : 'The sun came up ' + (-dm === 1 ? 'a minute' : -dm + ' minutes') + ' ago';
+      var t = fmtTime(at), m = /^(.*?)(am|pm)$/.exec(t);
+      cap.innerHTML = '<div class="sc-eyebrow">' + (sunset ? 'Sunset' : 'Sunrise') + ' · ' + esc(HOME.name) + '</div>' +
+        '<div class="gd-big">' + (m ? esc(m[1]) + '<span>' + m[2] + '</span>' : esc(t)) + '</div>' +
+        '<div class="gd-sub">' + line + '<i>·</i>' + (sunset ? hm(set - rise) + ' of daylight today' : 'sets ' + fmtTime(set)) + '</div>';
+    }
+    SC.golden = {
+      id: 'golden', el: root,
+      ready: function () { return true; },
+      enter: function () { render(); clearInterval(tick); tick = setInterval(render, 15000); },
+      exit: function () { clearInterval(tick); tick = null; }
+    };
+  })();
+
+  window.SCENES = SC;
+  window.SCENES_mount = function (parent) { for (var k in SC) if (SC.hasOwnProperty(k)) parent.appendChild(SC[k].el); };
+})();

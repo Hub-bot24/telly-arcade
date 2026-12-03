@@ -1,0 +1,738 @@
+/*
+ * HATCHLING HEROES flight levels: the action game.
+ * The hatchling flies through each world: steer with the arrows, OK blasts star bolts, grab stars, dodge hazards, zap gloomlings.
+ * Maths and spelling ARE the gameplay: number gates you fly through, letter bubbles you collect to spell the word,
+ * power that charges from right answers and unleashes a super attack, and bosses whose shields only break with a right answer.
+ * Also runs the warm-up flight that finds the child's level the first time they play.
+ * window.MQ.flight(K) -> { start, frame, input }. K is the toolkit handed over by mathquest.js. ES5 only.
+ */
+(function () {
+  'use strict';
+  var MQ = window.MQ = window.MQ || {};
+  var TAU = Math.PI * 2;
+  var GATE_COL = ['#ff5f7e', '#3d8bff', '#ffb52e', '#25d98f'];
+  // what lives in each world: gloomling colours, the hazard you dodge
+  var REALM_FX = [
+    { en: '#ff5a4a', en2: '#ffb0a0', haz: 'urchin', hc: '#3a1d4a', hc2: '#b06cff' },
+    { en: '#5ad65a', en2: '#c8ff9a', haz: 'thorn', hc: '#5a3a1a', hc2: '#8fd14f' },
+    { en: '#a77bff', en2: '#e2d2ff', haz: 'crystal', hc: '#7af7ff', hc2: '#ff7ad9' },
+    { en: '#ff8a2a', en2: '#ffe066', haz: 'lava', hc: '#3a1a12', hc2: '#ff6a1a' },
+    { en: '#7a8cff', en2: '#d4dcff', haz: 'rock', hc: '#5a5a78', hc2: '#9aa0c8' }
+  ];
+
+  MQ.flight = function (K) {
+    var cx = K.cx, W = 1920, H = 1080, ART = K.ART, U = K.U, E = K.E, D = K.D, SET = K.SET, FX = K.FX;
+    var ri = K.ri, pick = K.pick, shuffle = K.shuffle, clamp = K.clamp, esc = K.esc;
+    var F = null, SPR = {};
+
+    // ------------------------------------------------------------ cached sprites
+    function sprite(key, w, h, draw) { if (SPR[key]) return SPR[key]; var c = U.cv(w, h), x = c.getContext('2d'); draw(x, w, h); return (SPR[key] = c); }
+    function starSpr() {
+      return sprite('star', 96, 96, function (x) {
+        x.save(); x.globalCompositeOperation = 'lighter'; U.glow(x, 48, 48, 46, [255, 210, 80], 0.55); x.restore();
+        var g = x.createLinearGradient(0, 18, 0, 80); g.addColorStop(0, '#fff6a8'); g.addColorStop(1, '#ffb400');
+        x.fillStyle = g; U.star(x, 48, 50, 30, 14, 5, 0); x.fill(); x.lineWidth = 3; x.strokeStyle = '#c77a00'; x.stroke();
+        x.fillStyle = 'rgba(255,255,255,.85)'; U.star(x, 42, 42, 9, 4, 5, 0); x.fill();
+      });
+    }
+    function boltSpr(col) {
+      return sprite('bolt' + col, 150, 70, function (x) {
+        var g = x.createLinearGradient(0, 0, 150, 0); g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(1, col);
+        x.fillStyle = g; x.beginPath(); x.moveTo(0, 35); x.lineTo(110, 24); x.lineTo(110, 46); x.closePath(); x.fill();
+        x.save(); x.globalCompositeOperation = 'lighter'; U.glow(x, 112, 35, 34, U.rgb ? [255, 240, 180] : [255, 255, 255], 0.8); x.restore();
+        x.fillStyle = '#fff'; U.star(x, 112, 35, 18, 8, 5, 0.3); x.fill();
+      });
+    }
+
+    // ------------------------------------------------------------ drawing the world's creatures
+    function gloomling(e, t) {
+      var R = REALM_FX[F.realm], s = e.s, flap = Math.sin(t / 70 + e.ph), hit = e.hitT > 0;
+      cx.save(); cx.translate(e.x, e.y); cx.scale(s, s);
+      cx.fillStyle = 'rgba(0,0,0,.18)'; U.ell(cx, 0, 62, 34, 8); cx.fill();
+      // wings
+      cx.fillStyle = hit ? '#fff' : R.en2;
+      for (var k = -1; k <= 1; k += 2) { cx.save(); cx.scale(k, 1); cx.rotate(-0.4 + flap * 0.5); U.ell(cx, 44, -12, 30, 14, -0.5); cx.fill(); cx.restore(); }
+      // body
+      var g = cx.createRadialGradient(-12, -16, 4, 0, 0, 52); g.addColorStop(0, hit ? '#fff' : U.shade(R.en, 0.4)); g.addColorStop(1, hit ? '#ffd0d0' : U.shade(R.en, -0.45));
+      cx.fillStyle = g; U.ell(cx, 0, 0, 46, 42); cx.fill();
+      if (F.realm === 0) { cx.fillStyle = U.shade(R.en, -0.2); for (k = -1; k <= 1; k += 2) { U.ell(cx, k * 50, 20, 14, 18, k * 0.6); cx.fill(); } }
+      if (F.realm === 3) { cx.fillStyle = '#ffe066'; cx.beginPath(); cx.moveTo(-20, -34); cx.quadraticCurveTo(-6, -80 - flap * 8, 4, -40); cx.quadraticCurveTo(14, -70, 22, -32); cx.fill(); }
+      if (F.realm === 4) { cx.strokeStyle = '#d4dcff'; cx.lineWidth = 4; cx.beginPath(); cx.moveTo(0, -40); cx.lineTo(0, -62); cx.stroke(); cx.fillStyle = '#ff5f7e'; U.ell(cx, 0, -64, 7, 7); cx.fill(); }
+      if (F.realm === 2) { cx.fillStyle = '#e2d2ff'; for (k = -1; k <= 1; k += 2) { cx.beginPath(); cx.moveTo(k * 18, -34); cx.lineTo(k * 30, -58); cx.lineTo(k * 34, -30); cx.fill(); } }
+      // grumpy eyes looking at the hatchling
+      var lx = clamp((F.px - e.x) / 400, -1, 1) * 4, ly = clamp((F.py - e.y) / 400, -1, 1) * 4;
+      for (k = -1; k <= 1; k += 2) { cx.fillStyle = '#fff'; U.ell(cx, k * 16, -6, 13, 15); cx.fill(); cx.fillStyle = '#1a0a24'; U.ell(cx, k * 16 + lx, -4 + ly, 6.5, 7.5); cx.fill(); }
+      cx.strokeStyle = '#1a0a24'; cx.lineWidth = 5; cx.lineCap = 'round';
+      cx.beginPath(); cx.moveTo(-28, -26); cx.lineTo(-6, -18); cx.moveTo(28, -26); cx.lineTo(6, -18); cx.stroke();
+      cx.beginPath(); cx.arc(0, 22, 9, 1.1 * Math.PI, 1.9 * Math.PI); cx.stroke();
+      cx.restore();
+    }
+    function hazard(o, t) {
+      var R = REALM_FX[F.realm]; cx.save(); cx.translate(o.x, o.y); cx.rotate(o.rot); var r = o.r;
+      if (R.haz === 'crystal') {
+        if (K.HI()) { cx.save(); cx.globalCompositeOperation = 'lighter'; U.glow(cx, 0, 0, r * 1.6, [180, 140, 255], 0.35); cx.restore(); }
+        for (var k = 0; k < 5; k++) { cx.save(); cx.rotate(k * TAU / 5); var g = cx.createLinearGradient(0, 0, 0, -r); g.addColorStop(0, R.hc2); g.addColorStop(1, R.hc); cx.fillStyle = g; cx.beginPath(); cx.moveTo(-r * 0.22, 0); cx.lineTo(0, -r * 1.05); cx.lineTo(r * 0.22, 0); cx.closePath(); cx.fill(); cx.restore(); }
+        cx.fillStyle = '#fff'; U.ell(cx, 0, 0, r * 0.25, r * 0.25); cx.fill();
+      } else if (R.haz === 'rock' || R.haz === 'lava') {
+        if (R.haz === 'lava') { cx.save(); cx.globalCompositeOperation = 'lighter'; U.glow(cx, 0, 0, r * 1.7, [255, 110, 30], 0.5); cx.restore(); }
+        cx.fillStyle = R.hc; cx.beginPath(); for (k = 0; k < 9; k++) { var a = k / 9 * TAU, rr = r * (0.82 + ((k * 37) % 7) / 30); cx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr); } cx.closePath(); cx.fill();
+        cx.fillStyle = R.haz === 'lava' ? '#ff6a1a' : U.shade(R.hc2, -0.1); U.ell(cx, -r * 0.25, -r * 0.2, r * 0.22, r * 0.16); cx.fill(); U.ell(cx, r * 0.3, r * 0.25, r * 0.16, r * 0.12); cx.fill();
+        if (R.haz === 'lava') { cx.strokeStyle = '#ffb52e'; cx.lineWidth = 4; cx.beginPath(); cx.moveTo(-r * 0.5, 0); cx.lineTo(0, r * 0.1); cx.lineTo(r * 0.4, -r * 0.3); cx.stroke(); }
+      } else {
+        // spiky ball (sea urchin or thorn ball)
+        cx.fillStyle = R.hc2; cx.beginPath(); for (k = 0; k < 28; k++) { var a2 = k / 28 * TAU, rr2 = k % 2 ? r * 0.62 : r * 1.12; cx.lineTo(Math.cos(a2) * rr2, Math.sin(a2) * rr2); } cx.closePath(); cx.fill();
+        var g2 = cx.createRadialGradient(-r * 0.2, -r * 0.2, 2, 0, 0, r * 0.7); g2.addColorStop(0, U.shade(R.hc, 0.35)); g2.addColorStop(1, R.hc); cx.fillStyle = g2; U.ell(cx, 0, 0, r * 0.66, r * 0.66); cx.fill();
+      }
+      cx.restore();
+    }
+
+    // ------------------------------------------------------------ gates and bubbles
+    function drawGate(g, t) {
+      var col = g.state === 'bad' ? '#6a6f88' : GATE_COL[g.ci % 4], pulse = g.state === 'show' ? 1 + Math.sin(t / 120) * 0.08 : g.state === 'idle' && F.cheerT > 0 ? 1 + Math.sin(t / 90) * 0.05 * (F.cheerT / 1400) : 1;
+      var a = g.state === 'gone' ? Math.max(0, 1 - g.goneT / 300) : 1; if (a <= 0) return;
+      cx.save(); cx.globalAlpha = a; cx.translate(g.x, g.y); cx.scale(pulse, pulse); if (g.wob) cx.rotate(Math.sin(t / 45) * g.wob * 0.16);
+      if (g.kind === 'bubble') {
+        var R = g.r;
+        if (K.HI() && g.state !== 'bad') { cx.save(); cx.globalCompositeOperation = 'lighter'; U.glow(cx, 0, 0, R * 1.5, U.hex ? U.hex(col) : [255, 255, 255], g.state === 'show' ? 0.6 : 0.28); cx.restore(); }
+        var bg = cx.createRadialGradient(-R * 0.35, -R * 0.4, R * 0.1, 0, 0, R); bg.addColorStop(0, 'rgba(255,255,255,.55)'); bg.addColorStop(0.6, 'rgba(255,255,255,.12)'); bg.addColorStop(1, U.hex ? U.rgb(U.hex(col), 0.55) : col);
+        cx.fillStyle = bg; U.ell(cx, 0, 0, R, R); cx.fill(); cx.lineWidth = 6; cx.strokeStyle = col; cx.stroke();
+        cx.fillStyle = 'rgba(255,255,255,.8)'; U.ell(cx, -R * 0.4, -R * 0.45, R * 0.18, R * 0.1, -0.6); cx.fill();
+        cx.font = '700 ' + (g.txt.length > 2 ? 60 : 92) + "px Andika, Manrope, sans-serif"; cx.textAlign = 'center'; cx.textBaseline = 'middle';
+        cx.lineWidth = 10; cx.strokeStyle = 'rgba(10,10,40,.75)'; cx.strokeText(g.txt, 0, 6); cx.fillStyle = g.state === 'bad' ? '#aab' : '#fff'; cx.fillText(g.txt, 0, 6);
+      } else {
+        var ry = g.h * 0.46, rx = Math.min(110, ry * 0.62);
+        if (K.HI() && g.state !== 'bad') { cx.save(); cx.globalCompositeOperation = 'lighter'; U.glow(cx, 0, 0, ry * 1.25, U.hex(col), g.state === 'show' ? 0.6 : 0.3); cx.restore(); }
+        // swirling portal inside
+        cx.save(); U.ell(cx, 0, 0, rx, ry); cx.clip();
+        var ig = cx.createRadialGradient(0, 0, 4, 0, 0, ry); ig.addColorStop(0, 'rgba(255,255,255,.35)'); ig.addColorStop(1, U.rgb(U.hex(col), g.state === 'bad' ? 0.12 : 0.35)); cx.fillStyle = ig; cx.fillRect(-rx, -ry, rx * 2, ry * 2);
+        if (g.state !== 'bad') { cx.strokeStyle = 'rgba(255,255,255,.25)'; cx.lineWidth = 4; for (var k = 0; k < 3; k++) { cx.beginPath(); cx.ellipse ? cx.ellipse(0, 0, rx * (0.35 + k * 0.22), ry * (0.35 + k * 0.22), 0, t / 400 + k, t / 400 + k + 2.2) : 0; cx.stroke(); } }
+        cx.restore();
+        cx.lineWidth = 18; cx.strokeStyle = U.shade(col, -0.35); U.ell(cx, 4, 4, rx, ry); cx.stroke();
+        cx.lineWidth = 14; cx.strokeStyle = col; U.ell(cx, 0, 0, rx, ry); cx.stroke();
+        cx.lineWidth = 4; cx.strokeStyle = 'rgba(255,255,255,.7)'; cx.beginPath(); cx.ellipse ? cx.ellipse(0, 0, rx, ry, 0, 3.6, 4.6) : 0; cx.stroke();
+        // sparkles round the rim
+        if (g.state !== 'bad') for (k = 0; k < 4; k++) { var a2 = t / 600 + k * TAU / 4; cx.fillStyle = '#fff'; U.star(cx, Math.cos(a2) * rx, Math.sin(a2) * ry, 9, 3, 4, t / 300); cx.fill(); }
+        // the answer on a plaque
+        var fs = g.txt.length > 7 ? 44 : g.txt.length > 4 ? 54 : 72, isHtml = g.sym;
+        cx.font = '800 ' + fs + "px 'Bricolage Grotesque', Manrope, sans-serif"; if (g.word) cx.font = '700 ' + fs + 'px Andika, Manrope, sans-serif';
+        var tw = cx.measureText(g.txt).width + 44, th = fs + 26;
+        cx.fillStyle = g.state === 'bad' ? 'rgba(40,40,60,.9)' : 'rgba(8,12,34,.88)'; U.rr(cx, -tw / 2, -th / 2, tw, th, th / 2); cx.fill(); cx.lineWidth = 4; cx.strokeStyle = col; cx.stroke();
+        cx.textAlign = 'center'; cx.textBaseline = 'middle'; cx.fillStyle = g.state === 'bad' ? '#8a8fa8' : '#fff'; cx.fillText(g.txt, 0, 3);
+        if (g.state === 'bad') { cx.strokeStyle = '#ff5f7e'; cx.lineWidth = 10; cx.lineCap = 'round'; cx.beginPath(); cx.moveTo(-30, -30 - th); cx.lineTo(30, 30 - th); cx.moveTo(30, -30 - th); cx.lineTo(-30, 30 - th); cx.stroke(); }
+        if (isHtml) { /* fraction tiles fall back to text */ }
+      }
+      cx.restore();
+    }
+    // the answer text a gate shows (engine options can be HTML for fractions)
+    function optText(o) {
+      var t = String(o.t);
+      if (t.indexOf('<') < 0) return t;
+      var m = t.match(/<small>([^<]*)<\/small>/); if (m) return m[1];
+      return t.replace(/<[^>]*>/g, '');
+    }
+
+    // ------------------------------------------------------------ banner (DOM): the question, its picture, the word slots
+    var visCv = null, visQ = null;
+    function banner() {
+      var q = F.q, o = '';
+      if (!q) { $('mqf-ban').innerHTML = ''; $('mqf-ban').className = 'mqf-ban off'; return; }
+      var tall = q.vis && q.type !== 's';
+      if (q.type === 's') {
+        o = '<div class="mq-eyebrow">' + (F.warm ? 'Warm-up · ' : '') + (F.boss ? 'Break the shield · ' : '') + 'Spell it</div>';
+        if (q.mode === 'build' || q.mode === 'miss') {
+          var w = q.word, sl = '';
+          for (var i = 0; i < w.length; i++) { var on = q.mode === 'miss' ? (i < q.gap.at || i >= q.gap.at + q.gap.len || F.filled) : i < F.pos; sl += '<span class="' + (on ? 'on' : '') + (i === F.pos && q.mode === 'build' ? ' cur' : '') + '">' + (on ? w[i] : '') + '</span>'; }
+          o += '<div class="mqf-slots">' + sl + '</div>';
+        } else o += '<div class="mqf-q">Which one is spelt right?</div>';
+        o += '<div class="mqf-sent">' + String(q.sentence || '').replace(/<span class="mq-blank">[^<]*<\/span>/, '<u>____</u>').replace(/_{2,}/, '<u>____</u>') + '</div>';
+      } else {
+        var sk = E.SK[q.sk] || {};
+        o = '<div class="mq-eyebrow">' + (F.warm ? 'Warm-up · ' : '') + (F.boss ? 'Break the shield · ' : '') + esc(sk.n || 'Maths') + '</div>';
+        var main = q.story ? '<div class="mqf-story">' + esc(q.story) + '</div>' : '<div class="mqf-q">' + q.big + '</div>';
+        o += tall ? '<div class="mqf-row"><div class="mqf-cell">' + main + '</div><div class="mqf-cell"><canvas id="mqf-vis" width="1000" height="300"></canvas></div></div>' : main;
+      }
+      var b = $('mqf-ban'); b.className = 'mqf-ban' + (tall ? ' tall' : '') + (q.story ? ' story' : '') + (F.boss ? ' boss' : ''); b.innerHTML = o;
+      visCv = tall ? $('mqf-vis') : null; visQ = q;
+    }
+    function $(id) { return document.getElementById(id); }
+    function slotXY(i) {
+      var b = $('mqf-ban'); if (!b) return null; var el = b.querySelectorAll('.mqf-slots span')[i]; if (!el) return null;
+      var x = 0, y = 0, e = el; while (e && e !== K.ui) { x += e.offsetLeft; y += e.offsetTop; e = e.offsetParent; }
+      return [x + el.offsetWidth / 2, y + el.offsetHeight / 2];
+    }
+    function drawLetterFly(dt) {
+      for (var i = F.lfly.length - 1; i >= 0; i--) {
+        var o = F.lfly[i]; o.t += dt / 330; if (o.t >= 1) { F.lfly.splice(i, 1); K.burst(o.tx, o.ty, 14, ['#ffe066', '#fff'], { v: 300, up: 0 }); continue; }
+        var e = 1 - Math.pow(1 - o.t, 3), X = o.x + (o.tx - o.x) * e, Y = o.y + (o.ty - o.y) * e - Math.sin(o.t * Math.PI) * 80, sc = 1 - 0.35 * e;
+        cx.save(); cx.translate(X, Y); cx.scale(sc, sc);
+        cx.fillStyle = '#fffef6'; U.ell(cx, 0, 0, 52, 52); cx.fill(); cx.lineWidth = 5; cx.strokeStyle = '#ffe066'; cx.stroke();
+        cx.fillStyle = '#2a1a40'; cx.font = "700 70px Andika, Manrope, sans-serif"; cx.textAlign = 'center'; cx.textBaseline = 'middle'; cx.fillText(o.c, 0, 4);
+        cx.restore();
+      }
+    }
+    function hudHtml() {
+      var h = K.prog(), hs = '';
+      for (var i = 0; i < F.hmax; i++) hs += '<i class="' + (i < F.hearts ? 'on' : '') + '">❤</i>';
+      var pm = ''; for (i = 0; i < 3; i++) pm += '<i class="' + (i < F.meter ? 'on' : '') + '"></i>';
+      var pips = ''; if (!F.boss) for (i = 0; i < F.n; i++) pips += '<i class="' + (i < F.qi ? (F.results[i] ? 'g' : 'r') : i === F.qi && F.q ? 'c' : '') + '"></i>';
+      var combo = F.streak >= 2 && SET.juice !== false ? '<div class="mqf-combo' + (F.streak >= 5 ? ' hot' : '') + '"><i>🔥</i><b>' + F.streak + '</b><small>in a row</small></div>' : '';
+      return '<div class="mqf-hud"><div class="mqf-hearts">' + hs + '</div><div class="mqf-meter"><b>POWER</b>' + pm + '</div>' + combo +
+        (F.boss ? '' : '<div class="mq-pips">' + pips + '</div>') + '<div class="mq-stars" id="mq-stars">★ <b id="mq-starn">' + h.stars + '</b></div>' +
+        (F.boss ? '<div class="mqf-boss"><b>' + esc(ART.BOSSES[F.realm].n) + '</b><span><em id="mqf-bhp" style="width:' + Math.round(100 * F.bhp / F.bmax) + '%"></em></span></div>' : '') + '</div>';
+    }
+    function renderHud() { var el = $('mqf-hudw'); if (el) el.innerHTML = hudHtml(); }
+    function layout() {
+      K.ui.className = ''; K.ui.innerHTML = '<div id="mqf-hudw"></div><div id="mqf-ban" class="mqf-ban off"></div><div id="mqf-msg"></div>' +
+        '<div class="mq-hints"><b>▲ ▼ ◀ ▶</b>fly<b>OK</b>blast<b>⏯</b>hear it again<b>BACK</b>pause</div>';
+      renderHud(); banner();
+    }
+    function msg(big, small, ms, cls) {
+      var el = $('mqf-msg'); if (!el) return;
+      el.innerHTML = '<div class="mqf-msg' + (cls ? ' ' + cls : '') + '"><div class="mq-h1">' + big + '</div>' + (small ? '<div class="mq-sub">' + small + '</div>' : '') + '</div>';
+      clearTimeout(F.msgT); F.msgT = setTimeout(function () { if ($('mqf-msg')) $('mqf-msg').innerHTML = ''; }, ms || 1800);
+    }
+
+    // ------------------------------------------------------------ start
+    function start(o) {
+      var h = K.prog(), boss = o.kind === 'b', warm = o.kind === 'warm';
+      var r = o.realm != null ? o.realm : 0;
+      F = K.S.P = {
+        o: o, kind: o.kind, boss: boss, warm: warm, realm: r, t: 0, phase: 'intro', introT: 2600,
+        px: 360, py: 560, vx: 0, vy: 0, tilt: 0, hearts: K.maxHearts() + (boss ? 2 : 0), hmax: K.maxHearts() + (boss ? 2 : 0), inv: 0, crashes: 0,
+        shots: [], ens: [], haz: [], gems: [], eshots: [], fx: [], gates: [], supers: [],
+        n: warm ? 12 : boss ? 99 : SET.length, qi: 0, q: null, right: 0, streak: 0, best: 0, earned: 0, xp: 0, results: [], recent: [], lastSk: null,
+        meter: 0, fireT: 0, fireHeld: 0, cruise: 4200, spawnG: 900, spawnE: 2200, spawnH: 3800, speed: 0.42, dash: 0,
+        hintUsed: 0, hints: K.hintsPer(), waitT: 0, tries: 0, first: true, pos: 0, filled: false,
+        // placement (warm-up): one level for maths, one for spelling, moved like a staircase
+        // starts very easy (L 6 = tiny sums) so the first answers are wins; Lh/Sh keep the path for a steadier final estimate
+        L: 6, Lstep: 22, Sl: 6, Sstep: 26, Lh: [], Sh: [], missRun: 0,
+        stopT: 0, roll: 0, pops: [], cheerT: 0, cine: null, crys: null, lfly: []
+      };
+      if (boss) { var B = ART.BOSSES[r]; F.bhp = F.bmax = B.hp; F.bx = 2200; F.by = 520; F.bs = 0.9; F.bhit = 0; F.batt = 0; F.bdead = 0; F.bT = 0; F.btimer = 2600; F.cruise = 7000; F.bshield = 1; }
+      K.setRealm(r); K.showBg(true); K.setScroll(F.speed); K.music(boss ? 'boss' : 'run'); K.mood('idle');
+      layout();
+      var title = warm ? 'Warm-up flight' : boss ? ART.BOSSES[r].n : o.kind === 'pm' ? 'Quick maths' : o.kind === 'ps' ? 'Quick spelling' : (o.title || ART.REALMS[r].n);
+      if (boss && SET.cine !== false) { F.cine = { t: 0, T: 3800 }; cineCard(); }
+      else msg(esc(title), warm ? 'Fly through the right answers!' : boss ? 'Boss battle' : ART.REALMS[r].n, 2400);
+      if (boss) { FX.roar(); K.shake(16); var bv = [ART.BOSSES[r].id + '_in']; if (!h.bossSeen) { bv.unshift('boss_warn'); h.bossSeen = 1; } K.say(bv); F.introT = 3800; }
+      else K.say([warm ? 'warm_hi' : o.kind === 'pm' ? 'practice_m' : o.kind === 'ps' ? 'practice_s' : 'mission_go']);
+    }
+
+    // ------------------------------------------------------------ boss cinematics: entrance card, victory crystal
+    function cineCard() {
+      var el = $('mqf-msg'); if (!el) return; var B = ART.BOSSES[F.realm];
+      el.innerHTML = '<div class="mqf-cine" style="--bc:' + B.col + '"><div class="mqf-cine-l"><small>Hero</small><b>' + esc(K.prog().name) + '</b></div><div class="mqf-vs">VS</div>' +
+        '<div class="mqf-cine-r"><small>Boss battle</small><b>' + esc(B.n) + '</b></div></div>';
+      clearTimeout(F.msgT); F.msgT = setTimeout(function () { var m = $('mqf-msg'); if (m) m.innerHTML = ''; }, 3500);
+    }
+    function drawBars(k) {
+      // letterbox bars slide in for the big moments
+      if (k <= 0) return; var hgt = 120 * k;
+      cx.fillStyle = '#05030f'; cx.fillRect(0, 0, W, hgt); cx.fillRect(0, H - hgt, W, hgt);
+    }
+    function crystalShape(X, Y, sz, rot, col, t) {
+      cx.save(); cx.translate(X, Y); cx.rotate(rot); cx.scale(sz, sz);
+      var g = cx.createLinearGradient(-60, -90, 60, 90); g.addColorStop(0, '#ffffff'); g.addColorStop(0.35, col); g.addColorStop(1, U.shade(col, -0.45));
+      cx.fillStyle = g; cx.beginPath(); cx.moveTo(0, -95); cx.lineTo(55, -30); cx.lineTo(35, 80); cx.lineTo(-35, 80); cx.lineTo(-55, -30); cx.closePath(); cx.fill();
+      cx.lineWidth = 5; cx.strokeStyle = 'rgba(255,255,255,.85)'; cx.lineJoin = 'round'; cx.stroke();
+      cx.fillStyle = 'rgba(255,255,255,.55)'; cx.beginPath(); cx.moveTo(0, -95); cx.lineTo(-55, -30); cx.lineTo(-8, -20); cx.closePath(); cx.fill();
+      cx.fillStyle = 'rgba(255,255,255,.25)'; cx.beginPath(); cx.moveTo(-8, -20); cx.lineTo(55, -30); cx.lineTo(35, 80); cx.lineTo(-10, 80); cx.closePath(); cx.fill();
+      var tw = 0.5 + 0.5 * Math.sin(t / 120); cx.fillStyle = 'rgba(255,255,255,' + tw + ')'; U.star(cx, -22, -40, 18, 4, 4, 0); cx.fill();
+      cx.restore();
+    }
+    function rays(X, Y, r, a, col, t, n) {
+      cx.save(); cx.translate(X, Y); cx.rotate(t / 1400); cx.globalAlpha = a; cx.fillStyle = col; n = n || 12;
+      for (var i = 0; i < n; i++) { var an = i / n * TAU; cx.beginPath(); cx.moveTo(0, 0); cx.arc(0, 0, r, an - 0.09, an + 0.09); cx.closePath(); cx.fill(); }
+      cx.restore();
+    }
+    // the Star Crystal pops out of the beaten boss, rises with light, then flies home to the hatchling
+    function drawCrystal(dt, t) {
+      var C = F.crys; C.t += dt; var B = ART.BOSSES[F.realm], col = B.col, k;
+      if (C.t < 900) return;
+      var p = C.t - 900, X, Y, sz, rot = Math.sin(t / 300) * 0.12;
+      if (p < 900) { k = p / 900; var e = 1 - Math.pow(1 - k, 3); X = C.x + (960 - C.x) * e; Y = C.y + (470 - C.y) * e - Math.sin(k * Math.PI) * 120; sz = 0.3 + 1.0 * e; }
+      else if (p < 2600) { X = 960; Y = 470 + Math.sin(p / 260) * 12; sz = 1.3 + Math.sin(p / 180) * 0.04; }
+      else { k = Math.min(1, (p - 2600) / 650); var e2 = k * k; X = 960 + (F.px - 960) * e2; Y = 470 + (F.py - 470) * e2; sz = 1.3 - 0.9 * e2; rot += k * 8; }
+      if (!C.shown && p >= 900) { C.shown = 1; FX.levelup ? FX.levelup() : 0; K.flash('rgba(255,255,255,.7)', 500); K.burst(960, 470, 80, ['#fff', '#ffe066', col], { v: 900 }); K.ring(960, 470, '#fff', 520); msg('Star Crystal!', 'You won it back from ' + esc(B.n), 2600, 'low'); }
+      if (!C.home && p >= 3250) { C.home = 1; K.burst(F.px, F.py, 90, ['#fff', '#ffe066', col, '#7af7ff'], { v: 1000 }); K.ring(F.px, F.py, col, 420); K.flash('rgba(255,240,180,.6)', 500); K.mood('happy', 3000); FX.combo ? FX.combo(10) : 0; }
+      if (C.home) return;
+      var la = p < 2600 ? Math.min(1, p / 400) : 1 - Math.min(1, (p - 2600) / 650);
+      if (K.HI()) { rays(X, Y, 520 * sz, 0.22 * la, '#fff6c8', t, 14); cx.save(); cx.globalCompositeOperation = 'lighter'; U.glow(cx, X, Y, 260 * sz, U.hex(col), 0.8 * la); cx.restore(); }
+      else { cx.save(); cx.globalAlpha = 0.35 * la; cx.fillStyle = '#fff6c8'; U.ell(cx, X, Y, 170 * sz, 170 * sz); cx.fill(); cx.restore(); }
+      crystalShape(X, Y, sz, rot, col, t);
+    }
+
+    // ------------------------------------------------------------ show-me coach: wordless arrows for brand-new players
+    function keycap(X, Y, sz, label, glow, t) {
+      cx.save(); cx.translate(X, Y); var s2 = sz * (1 + Math.sin(t / 180) * 0.06); cx.scale(s2, s2);
+      if (glow && K.HI()) { cx.save(); cx.globalCompositeOperation = 'lighter'; U.glow(cx, 0, 0, 70, [255, 230, 120], 0.6); cx.restore(); }
+      cx.fillStyle = 'rgba(0,0,0,.35)'; U.rr(cx, -36, -30, 72, 68, 18); cx.fill();
+      cx.fillStyle = '#fffaf0'; U.rr(cx, -36, -36, 72, 68, 18); cx.fill(); cx.lineWidth = 4; cx.strokeStyle = '#ffe066'; cx.stroke();
+      cx.fillStyle = '#241a3a';
+      if (label === 'U' || label === 'D' || label === 'R') { cx.save(); cx.rotate(label === 'U' ? 0 : label === 'D' ? Math.PI : Math.PI / 2); cx.beginPath(); cx.moveTo(0, -18); cx.lineTo(17, 10); cx.lineTo(-17, 10); cx.closePath(); cx.fill(); cx.restore(); }
+      else { cx.font = "800 30px Manrope, sans-serif"; cx.textAlign = 'center'; cx.textBaseline = 'middle'; cx.fillText(label, 0, 0); }
+      cx.restore();
+    }
+    function drawCoach(t) {
+      if (SET.coach === false) return; var h = K.prog(); if ((h.coachN || 0) >= 3 && h.coachShot) return;
+      var bob = Math.sin(t / 220) * 8;
+      if (F.phase === 'q' && (h.coachN || 0) < 3 && F.gates.length && F.waitT > 900) {
+        // up/down keys beside the hatchling, chevrons racing toward the answers
+        keycap(F.px, F.py - 120 + bob, 0.85, 'U', true, t); keycap(F.px, F.py + 125 - bob, 0.85, 'D', true, t);
+        var gx = F.gates[0].x - 120, n = 5;
+        for (var i = 0; i < n; i++) { var f = ((t / 900) + i / n) % 1, X = F.px + 110 + (gx - F.px - 110) * f; if (X > gx) continue;
+          cx.save(); cx.globalAlpha = Math.sin(f * Math.PI) * 0.9; cx.translate(X, F.py); cx.fillStyle = '#fff'; cx.strokeStyle = 'rgba(0,0,0,.35)'; cx.lineWidth = 4;
+          cx.beginPath(); cx.moveTo(-14, -26); cx.lineTo(14, 0); cx.lineTo(-14, 26); cx.lineTo(-4, 0); cx.closePath(); cx.stroke(); cx.fill(); cx.restore(); }
+      } else if (F.phase === 'cruise' && F.ens.length && !h.coachShot && F.introT <= 0) {
+        keycap(F.px + 150, F.py - 90 + bob, 0.9, 'OK', true, t);
+      }
+    }
+
+    // ------------------------------------------------------------ questions
+    function ratingsFromL(L) {
+      var ye = L / 100 * 3.2, sk = {};
+      for (var j = 0; j < E.SKILLS.length; j++) { var s = E.SKILLS[j]; sk[s.id] = Math.round(clamp((ye - (s.y - 1)) * 75, 0, 92)); }
+      return sk;
+    }
+    function wantSpelling() {
+      var k = F.kind;
+      if (!SET.spelling) return false; if (!SET.maths) return true;
+      if (F.warm) return F.qi % 3 === 2;
+      if (k === 's' || k === 'ps') return true; if (k === 'm' || k === 'pm') return false;
+      return Math.random() < 0.4;
+    }
+    function makeQ() {
+      var h = K.prog(), q, sp = wantSpelling();
+      if (F.warm) {
+        var tp = { sk: ratingsFromL(F.L), wb: {}, mc: 0 }; tp.sk.spell = F.Sl;
+        // the first two maths questions of the warm-up are always tiny additions: an easy win to start
+        if (!sp && F.qi < 2) { var r0 = clamp(tp.sk.add10 || 0, 0, 40); q = E.gen.add10(r0); q.type = 'm'; q.sk = 'add10'; q.r = r0; }
+        else q = sp ? E.spellingQ(tp, SET, F.recent) : E.mathQ(tp, SET, F.lastSk, 0);
+      } else {
+        // never frustrating: after a miss the next question is a bit easier, after two misses a lot easier (Settings: "Easier after a miss")
+        var ease = SET.mercy === false ? 0 : F.missRun >= 2 ? -20 : F.missRun === 1 ? -9 : 0;
+        var hs = ease ? { sk: { spell: Math.max(0, (h.sk.spell || 0) + ease) }, wb: h.wb || (h.wb = {}), mc: h.mc } : h;
+        q = sp ? E.spellingQ(hs, SET, F.recent) : E.mathQ(h, SET, F.lastSk, (F.boss ? 6 + F.realm * 4 : 0) + ease);
+      }
+      if (q.type === 's') {
+        F.recent.push(q.word);
+        // short words make the best letter hunts; very long ones are picked as whole words
+        if (q.mode !== 'build' && q.word.length <= 5 && Math.random() < 0.75) q = E.spellQ(q.word, 0, 0, 'build');
+        else if (q.mode === 'build' && q.word.length > 7) q = E.spellQ(q.word, 0, 0, 'pick');
+      }
+      else F.lastSk = q.sk;
+      return q;
+    }
+    function beginQuestion() {
+      var q = F.q = makeQ(); F.phase = 'q'; F.first = true; F.arm = 1400; F.tries = 0; F.waitT = 0; F.hintUsed = 0; F.pos = 0; F.filled = false; F.t0 = Date.now();
+      K.setScroll(0.1);
+      // everything in the air flies off so the child can think
+      for (var i = 0; i < F.ens.length; i++) F.ens[i].flee = 1;
+      if (q.type === 's' && q.mode === 'build') nextLetter(); else layGates(q.opts.map(function (o, j) { return { txt: optText(o), ok: j === q.ans, word: q.type === 's' }; }), F.boss ? 1180 : 1500);
+      banner(); renderHud();
+      K.say(q.voice);
+      FX.whoosh();
+    }
+    function layGates(list, X) {
+      if (list.length > 3 && F.q && F.q.type !== 's' && (F.q.r || 50) < 28) { var bad = []; for (var j = 0; j < list.length; j++) if (!list[j].ok) bad.push(j); list.splice(pick(bad), 1); }
+      var n = list.length, top = 350, bot = 1020, step = (bot - top) / n;
+      F.gates = list.map(function (g, i) { return { kind: 'ring', x: 2200 + i * 40, tx: X, y: top + step * (i + 0.5), h: Math.min(260, step - 14), txt: g.txt, ok: g.ok, word: g.word, ci: i, state: 'idle', goneT: 0 }; });
+    }
+    // spelling: one column of bubbles per letter
+    function nextLetter() {
+      var q = F.q, c = q.word[F.pos], pool = [], conf = E.CONFUSE || {};
+      var src = (conf[c] || '') + 'aeiou' + 'bcdfgmnprst';
+      for (var k = 0; k < src.length; k++) if (src[k] !== c && pool.indexOf(src[k]) < 0) pool.push(src[k]);
+      var dec = []; for (k = 0; k < (conf[c] || '').length && dec.length < 2; k++) if (conf[c][k] !== c) dec.push(conf[c][k]);
+      while (dec.length < 2) { var d = pick(pool); if (dec.indexOf(d) < 0) dec.push(d); }
+      var list = shuffle([c].concat(dec)), top = 360, bot = 1000, step = (bot - top) / 3;
+      F.gates = list.map(function (l, i) { return { kind: 'bubble', x: 2150 + i * 60, tx: (F.boss ? 1010 : 1480) + (i % 2) * 70, y: top + step * (i + 0.5), r: 92, txt: l, ok: l === c, ci: i + 1, state: 'idle', goneT: 0, bob: Math.random() * 6 }; });
+      F.letterTries = 0; F.arm = Math.max(F.arm || 0, 450);
+    }
+    function choose(g) {
+      var q = F.q, h = K.prog();
+      if (g.state === 'bad' || g.state === 'gone') return;
+      if (g.ok) {
+        g.state = 'gone';
+        if (q.type === 's' && q.mode === 'build') {
+          // the caught letter flies up into its slot in the word
+          var slot = slotXY(F.pos); if (slot && SET.juice !== false) F.lfly.push({ c: g.txt, x: g.x, y: g.y, tx: slot[0], ty: slot[1], t: 0 });
+          F.pos++; FX.letter(F.pos); K.burst(g.x, g.y, 24, ['#ffe066', '#fff', '#7af7ff'], { v: 500 }); K.ring(g.x, g.y, '#fff', 160);
+          if (SET.sayLetters) K.say(['l_' + g.txt]);
+          F.px -= 40; F.vx = -900;
+          if (F.pos >= q.word.length) { banner(); F.gates = []; return correct(g); }
+          for (var i = 0; i < F.gates.length; i++) if (F.gates[i] !== g) F.gates[i].state = 'gone';
+          if (slot && SET.juice !== false) later(function () { if (F && F.q === q) banner(); }, 330); else banner();
+          later(function () { if (F && F.q === q && (F.phase === 'q' || F.phase === 'paused')) nextLetter(); }, 380);
+          return;
+        }
+        for (i = 0; i < F.gates.length; i++) if (F.gates[i] !== g) F.gates[i].state = 'gone';
+        return correct(g);
+      }
+      // wrong
+      g.state = 'bad'; F.first = false; F.tries++; F.letterTries = (F.letterTries || 0) + 1;
+      FX.wrong(); K.shake(SET.juice !== false ? 3 : 10); K.mood('wow', 900); F.vx = -520; F.px -= 24; g.wob = 1; F.cheerT = 1400;
+      K.burst(g.x, g.y, 14, ['#8a8fa8', '#c0c4d8'], { v: 300 });
+      var left = F.gates.filter(function (x) { return x.state === 'idle'; });
+      if (q.type === 's' && q.mode === 'build') { if (F.letterTries >= 2) showRight(); K.say(['sp_notthat']); return; }
+      if (!SET.second || F.tries >= 2 || left.length <= 1) { showRight(); return; }
+      K.say(['tryagain']);
+    }
+    function showRight() {
+      var q = F.q;
+      for (var i = 0; i < F.gates.length; i++) { var g = F.gates[i]; if (g.ok) g.state = 'show'; else if (g.state === 'idle') g.state = 'gone'; }
+      if (q.type === 's' && q.mode === 'build') return;
+      var v = ['nearly'];
+      if (q.type === 's') v = v.concat(['sp_itspelt'], q.word.split('').map(function (c) { return 'l_' + c; }), ['w_' + q.word]);
+      else if (q.answerSay) v = v.concat(['m_ansis'], q.answerSay); else if (q.opts[q.ans] && q.opts[q.ans].say) v = v.concat(['m_ansis'], q.opts[q.ans].say);
+      K.say(v);
+      if (SET.showWork && q.work && q.type !== 's') { q.vis = q.work; banner(); }
+    }
+    function later(fn, ms) { return K.later(fn, ms); }
+    function correct(g) {
+      var q = F.q, h = K.prog(), first = F.first, gx = g.x, gy = g.y;
+      F.results[F.qi] = first; if (first) { F.right++; F.streak++; F.best = Math.max(F.best, F.streak); } else F.streak = 0;
+      F.missRun = first ? 0 : (F.missRun || 0) + 1;
+      if (F.warm) placementStep(q, first); else K.learn(q, first);
+      var st = first ? 3 + K.magnet() : 1, xp = first ? 12 : 4;
+      h.stars += st; F.earned += st; F.xp += xp; h.xp += xp; K.save();
+      h.coachN = (h.coachN || 0) + 1;
+      if (SET.juice !== false) { F.stopT = 120; F.roll = 0.0001; F.pops.push({ x: gx, y: gy, t: 0 }); }
+      FX.right(); K.burst(gx, gy, 70, ['#ffe066', '#fff', '#ff7ad9', '#7af7ff', '#3dff8c'], { v: 900 }); K.ring(gx, gy, '#ffe066', 320); K.gems(gx, gy, Math.min(6, st));
+      K.flash('rgba(255,240,180,.5)', 400); K.mood('happy', 1600);
+      K.floatText(F.boss ? F.px + 40 : gx - 60, F.boss ? Math.max(300, F.py - 170) : gy - 120, first ? 'AWESOME!' : 'GOT IT!', first ? '#ffe066' : '#7af7ff', 72);
+      var v = [first ? pick(K.PRAISE) : 'y1'];
+      if (F.streak === 3) v.push('combo3'); else if (F.streak === 5) v.push('combo5'); else if (F.streak === 10) v.push('combo10');
+      if (q.type === 's') v.push('w_' + q.word);
+      K.say(v);
+      if (F.streak >= 3 && F.streak % 3 === 0) FX.combo(F.streak);
+      // answers charge the power meter; full meter = super attack
+      if (first) { F.meter++; if (F.meter >= 3 && !F.boss) { F.meter = 0; later(function () { if (F) superAttack(); }, 700); } }
+      F.q = null; F.qi++; banner();
+      if (F.boss) { later(function () { if (F) bossBlast(first); }, 300); }
+      F.phase = 'cruise'; F.cruise = F.boss ? 6500 + Math.random() * 2000 : 5200 + Math.random() * 1600; F.dash = 900; K.setScroll(1.5); FX.dash();
+      renderHud();
+      if (!F.boss && F.qi >= F.n) { F.phase = 'finish'; F.finish = { x: 2300, tx: 1460, y: 600 }; F.cruise = 1e9; }
+    }
+
+    // ------------------------------------------------------------ warm-up: find the level
+    function placementStep(q, first) {
+      // a staircase that climbs a little more carefully than it drops, so a lucky guess never lands a child out of their depth
+      if (q.type === 's') { F.Sl = clamp(F.Sl + (first ? F.Sstep * 0.9 : -F.Sstep), 0, 100); F.Sstep = Math.max(8, F.Sstep * 0.78); F.Sh.push(F.Sl); }
+      else { F.L = clamp(F.L + (first ? F.Lstep * 0.9 : -F.Lstep), 0, 100); F.Lstep = Math.max(6, F.Lstep * 0.82); F.Lh.push(F.L); }
+    }
+    function finishPlacement() {
+      // settle on the lower of where the staircase ended and where it hovered lately, minus a little: start easy, then climb
+      function settle(v, hist, n) { var tail = hist.slice(-n), m = v; if (tail.length) { m = 0; for (var i = 0; i < tail.length; i++) m += tail[i]; m /= tail.length; } return clamp(Math.min(v, m) - 5, 0, 100); }
+      var Lf = settle(F.L, F.Lh || [], 4), Sf = settle(F.Sl, F.Sh || [], 2);
+      var h = K.prog(), sk = ratingsFromL(Lf);
+      for (var k in sk) h.sk[k] = sk[k]; h.sk.spell = Math.round(Sf); h.placed = { L: Math.round(Lf), S: Math.round(Sf), d: Date.now() }; h.skn = {};
+      K.save();
+    }
+
+    // ------------------------------------------------------------ super attacks
+    var POWCOL = { spark: ['#ffe066', '#fff'], bubble: ['#9ef0ff', '#fff'], zap: ['#fff36a', '#7af7ff'], meteor: ['#ff7a2a', '#ffe066'], beam: ['#ff5f7e', '#ffe066', '#3dff8c', '#3d8bff', '#b48cff'] };
+    function powerId() { return (K.prog().eq.power) || 'spark'; }
+    function superAttack() {
+      FX.sup(); K.flash('rgba(255,255,255,.7)', 600); K.shake(18); F.superT = 900;
+      K.floatText(F.px + 120, F.py - 140, 'SUPER ' + powerId().toUpperCase() + '!', '#ffe066', 80);
+      var targets = F.ens.slice(0); for (var i = 0; i < targets.length; i++) F.supers.push({ x: F.px + 60, y: F.py, e: targets[i], t: 0, d: i * 60 });
+      for (i = 0; i < F.haz.length; i++) { var o = F.haz[i]; K.burst(o.x, o.y, 20, POWCOL[powerId()], { v: 500 }); o.dead = 1; }
+    }
+    function bossBlast(first) {
+      var dmg = (K.POWER_DMG[powerId()] || 2) + (first ? 0 : -1);
+      F.supers.push({ x: F.px + 60, y: F.py, boss: 1, t: 0, d: 0, dmg: Math.max(1, dmg) });
+      FX.sup(); K.floatText(F.px + 120, F.py - 140, 'SUPER ' + powerId().toUpperCase() + '!', '#ffe066', 80);
+    }
+
+    // ------------------------------------------------------------ spawning
+    function spawnGems() {
+      var y0 = ri(240, 940), kind = ri(0, 3), n = 6;
+      for (var i = 0; i < n; i++) {
+        var x = 2000 + i * 90, y = y0;
+        if (kind === 1) y = y0 + Math.sin(i / (n - 1) * Math.PI) * -160;
+        else if (kind === 2) y = y0 + Math.sin(i * 0.9) * 90;
+        else if (kind === 3) y = y0 + (i - n / 2) * 40;
+        F.gems.push({ x: x, y: clamp(y, 160, 1000), ph: i * 0.6 });
+      }
+    }
+    function spawnEnemy() {
+      var lvl = F.realm, k = ri(0, lvl >= 2 ? 2 : 1);
+      F.ens.push({ x: 2020, y: ri(F.q ? 440 : 260, 900), vx: -(140 + lvl * 25 + Math.random() * 80), base: 0, k: k, ph: Math.random() * 6, s: 0.95, hp: lvl >= 3 ? 2 : 1, hitT: 0, t: 0 });
+      F.ens[F.ens.length - 1].base = F.ens[F.ens.length - 1].y;
+    }
+    function spawnHazard() {
+      var lava = REALM_FX[F.realm].haz === 'lava';
+      F.haz.push({ x: 2020, y: lava ? -60 : ri(F.q ? 440 : 260, 960), vx: -(60 + Math.random() * 60), vy: lava ? 260 + Math.random() * 120 : (Math.random() - 0.5) * 40, r: ri(46, 66), rot: 0, vr: (Math.random() - 0.5) * 2 });
+      if (lava) F.haz[F.haz.length - 1].x = ri(1100, 1900);
+    }
+
+    // ------------------------------------------------------------ boss
+    function bossFrame(dt, t) {
+      var B = ART.BOSSES[F.realm];
+      if (!F.bdead) {
+        // while a question is up the boss steps back and down, out from behind the question card, and waits
+        var asking = F.phase === 'q', k = Math.min(1, dt / 450);
+        F.bx += ((asking ? 1660 : 1560) - F.bx) * k; F.bs += ((asking ? 0.74 : 0.9) - F.bs) * k;
+        var ty = asking ? 905 + Math.sin(t / 700) * 12 : 610 + Math.sin(t / 1300) * 150 + Math.sin(t / 470) * 30;
+        F.by += (ty - F.by) * Math.min(1, dt / 300);
+      }
+      F.bhit = Math.max(0, F.bhit - dt / 400); F.batt = Math.max(0, F.batt - dt / 500);
+      // attacks while fighting (not while the child is answering, unless the speedy timer is on)
+      var attacking = F.phase === 'cruise' && F.introT <= 0 && !F.bdead && SET.bossTimer !== 'off';
+      if (attacking || (F.phase === 'q' && SET.bossTimer === 'speedy' && !F.bdead)) {
+        F.btimer -= dt * (SET.bossTimer === 'speedy' ? 1.35 : 1) * (F.phase === 'q' ? 0.35 : 1);
+        if (F.btimer <= 0) {
+          F.btimer = 3400 - F.realm * 170 + Math.random() * 900; F.batt = 1; FX.bossatk();
+          var pat = ri(0, F.realm >= 2 ? 2 : 1), ox = F.bx - 140, oy = bodyY();
+          var ang = Math.atan2(F.py - oy, F.px - ox), sp = 290 + F.realm * 30;
+          if (pat === 0) F.eshots.push({ x: ox, y: oy, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp, r: 30 });
+          else if (pat === 1) for (var k = -1; k <= 1; k++) F.eshots.push({ x: ox, y: oy, vx: Math.cos(ang + k * 0.32) * sp * 0.85, vy: Math.sin(ang + k * 0.32) * sp * 0.85, r: 26 });
+          else for (k = 0; k < 5; k++) F.eshots.push({ x: ox, y: oy, vx: -sp * 0.8, vy: (k - 2) * 120, r: 24 });
+        }
+        // little helpers now and then
+        F.bT += dt; if (F.bT > 8000 && F.phase === 'cruise') { F.bT = 0; spawnEnemy(); }
+      }
+      if (F.bdead < 1) ART.boss(cx, F.realm, F.bx, F.by, F.bs, { t: t, hit: F.bhit, attack: F.batt, dead: F.bdead, look: -1 });
+      // the shield: glows until a right answer breaks it
+      if (!F.bdead && F.bshield) { cx.save(); cx.globalAlpha = 0.35 + Math.sin(t / 200) * 0.1; cx.strokeStyle = '#9ef0ff'; cx.lineWidth = 8; U.ell(cx, F.bx, bodyY(), 280 * F.bs, 290 * F.bs); cx.stroke(); if (K.HI()) { cx.globalCompositeOperation = 'lighter'; U.glow(cx, F.bx, bodyY(), 310 * F.bs, [120, 220, 255], 0.12); } cx.restore(); }
+      if (F.bdead) { F.bdead = Math.min(1, F.bdead + dt / 1800); }
+    }
+    function bodyY() { return F.by - 170 * (F.bs || 0.9); }
+    function hitBoss(dmg, big) {
+      F.bhp = Math.max(0, F.bhp - dmg); F.bhit = big ? 1 : 0.4;
+      var el = $('mqf-bhp'); if (el) el.style.width = Math.round(100 * F.bhp / F.bmax) + '%';
+      if (big) { FX.hit(); K.shake(22); K.flash('rgba(255,255,255,.6)', 400); K.burst(F.bx - 60, bodyY(), 90, ['#ffe066', '#fff', '#ff7ad9'], { v: 1000 }); K.floatText(F.bx - 100, Math.max(200, bodyY() - 200), '-' + dmg, '#ffe066', 96); if (Math.random() < 0.5) later(function () { if (F) K.say([ART.BOSSES[F.realm].id + '_hit']); }, 500); }
+      if (F.bhp <= 0 && !F.bdead) bossWin();
+    }
+    function bossWin() {
+      var h = K.prog(), first = !h.stops[F.o.stop];
+      F.bdead = 0.01; F.phase = 'won'; F.eshots = []; F.gates = []; F.q = null; banner(); K.hush();
+      FX.win(); K.shake(30); K.flash('#fff', 1200); K.burst(F.bx, F.by, 220, ['#ffe066', '#fff', '#ff7ad9', '#7af7ff', '#3dff8c'], { v: 1400, life: 2 });
+      K.say([ART.BOSSES[F.realm].id + '_out', 'boss_win']);
+      var bonus = 100 + 25 * F.realm; h.stars += bonus; F.earned += bonus; F.xp += 250; h.xp += 250;
+      if (first) { h.crystals = (h.crystals || 0) + 1; var leg = D.stickers.filter(function (s) { return s.r >= 2 && !h.stick[s.id]; }); if (leg.length) { F.newStick = pick(leg); h.stick[F.newStick.id] = 1; } }
+      K.save();
+      K.mood('happy', 7000);
+      if (SET.cine !== false) { F.crys = { t: 0, x: F.bx, y: bodyY() }; msg('Victory!', esc(ART.BOSSES[F.realm].n) + ' is beaten', 1700); later(function () { if (F && F.phase === 'won') K.done(true); }, 6400); }
+      else { msg('Victory!', esc(ART.BOSSES[F.realm].n) + ' is beaten', 4000); later(function () { if (F && F.phase === 'won') K.done(true); }, 5600); }
+    }
+
+    // ------------------------------------------------------------ frame
+    function frame(dt) {
+      if (!F) return;
+      if (F.phase === 'paused') { drawAll(K.S.t, 0); return; }
+      // hit-stop: the world freezes for a heartbeat on a right answer so it lands like a punch
+      var rdt = dt; if (F.stopT > 0) { F.stopT -= dt; dt *= 0.08; }
+      var t = K.S.t, g = dt / 1000; F.t += dt; F.rdt = rdt; F.cheerT = Math.max(0, F.cheerT - rdt);
+      if (F.introT > 0) { F.introT -= dt; if (F.introT <= 0 && F.phase === 'intro') { F.phase = 'cruise'; } }
+      // steering: held arrows push, the hatchling glides
+      var up = K.held('U'), dn = K.held('D'), lf = K.held('L'), rt = K.held('R'), acc = 5200, max = 820;
+      if (F.phase !== 'won' && F.phase !== 'lost' && F.phase !== 'end') {
+        if (up) F.vy -= acc * g; if (dn) F.vy += acc * g; if (lf) F.vx -= acc * g; if (rt) F.vx += acc * g;
+      }
+      if (!up && !dn) F.vy *= Math.pow(0.0009, g); if (!lf && !rt) F.vx *= Math.pow(0.002, g);
+      F.vx = clamp(F.vx, -max * 1.6, max); F.vy = clamp(F.vy, -max, max);
+      F.px += F.vx * g; F.py += F.vy * g;
+      // gates can't be hit by accident the moment they arrive: a short 'arming' time holds the hatchling back while the question is read
+      F.arm = Math.max(0, (F.arm || 0) - dt);
+      var maxX = F.gates.length ? (F.arm > 0 ? (F.boss ? 960 : 1240) : F.boss ? 1180 : 1500) : F.phase === 'finish' ? 1600 : 1080;
+      if (F.px < 150) { F.px = 150; F.vx = 0; } if (F.px > maxX) { F.px = maxX; F.vx = Math.min(F.vx, 0); }
+      var minY = F.q ? 380 : 170; if (F.py < minY) { F.py += (minY - F.py) * 0.2; if (F.vy < 0) F.vy = 0; } if (F.py > 1000) { F.py = 1000; F.vy = 0; }
+      F.tilt += (clamp(F.vy / 1800, -0.3, 0.3) - F.tilt) * Math.min(1, dt / 120);
+      F.inv = Math.max(0, F.inv - dt); F.dash = Math.max(0, F.dash - dt);
+      if (F.dash <= 0 && F.phase === 'cruise') K.setScroll(F.boss ? 0.25 : F.speed);
+      var wv = (F.phase === 'q' ? 100 : F.boss ? 250 : 420 + (F.dash > 0 ? 700 : 0));   // how fast the world slides by
+      // autofire while OK is held
+      F.fireT -= dt; if (K.held('A') && F.fireT <= 0 && F.phase !== 'won') shoot();
+
+      // the flow of the level
+      if (F.phase === 'cruise' && F.introT <= 0) {
+        F.cruise -= dt;
+        if (!F.boss) {
+          F.spawnG -= dt; if (F.spawnG <= 0) { F.spawnG = 1300 + Math.random() * 700; spawnGems(); }
+          if (!F.warm || F.qi >= 3) { F.spawnE -= dt; if (F.spawnE <= 0) { F.spawnE = 2400 - F.realm * 150 + Math.random() * 900; spawnEnemy(); } }
+          if (!F.warm || F.qi >= 6) { F.spawnH -= dt; if (F.spawnH <= 0) { F.spawnH = 3600 - F.realm * 200 + Math.random() * 1400; spawnHazard(); } }
+        } else { F.spawnG -= dt; if (F.spawnG <= 0) { F.spawnG = 2600; if (Math.random() < 0.6) spawnGems(); } }
+        if (F.cruise <= 0 && !F.bdead) beginQuestion();
+      }
+      if (F.phase === 'q') {
+        F.waitT += dt;
+        // after a long think, an owl hint quietly removes a wrong answer
+        if (F.hints && F.waitT > 11000 && F.hintUsed < F.hints && (!F.q || F.q.mode !== 'build')) {
+          var wr = F.gates.filter(function (x) { return !x.ok && x.state === 'idle'; });
+          if (wr.length > 1) { var w0 = pick(wr); w0.state = 'gone'; F.hintUsed++; F.waitT = 6000; FX.pop(); K.floatText(w0.x, w0.y, '🦉 hint!', '#fff', 54); }
+        }
+      }
+      // move everything
+      var i, e, o;
+      for (i = F.gates.length - 1; i >= 0; i--) {
+        var gt = F.gates[i]; if (!gt) continue; if (gt.wob) gt.wob = Math.max(0, gt.wob - dt / 700); if (F.phase === 'q' && !F.boss && F.waitT > 2500 && gt.tx > 980) gt.tx -= 45 * g; gt.x += (gt.tx - gt.x) * Math.min(1, dt / 420);
+        if (gt.state === 'gone') { gt.goneT += dt; if (gt.goneT > 300) { F.gates.splice(i, 1); continue; } }
+        // flying into a gate picks it
+        if (gt.state === 'idle' || gt.state === 'show') {
+          var hitG = gt.kind === 'bubble' ? Math.abs(F.px - gt.x) < gt.r && Math.abs(F.py - (gt.y + Math.sin(t / 500 + gt.bob) * 14)) < gt.r * 0.95 : (F.px > gt.x - 70 && F.px < gt.x + 60 && Math.abs(F.py - gt.y) < gt.h * 0.5);
+          if (hitG && Math.abs(gt.x - gt.tx) < 120 && !(F.arm > 0)) { choose(gt); break; }
+        }
+      }
+      for (i = F.gems.length - 1; i >= 0; i--) {
+        o = F.gems[i]; o.x -= wv * g;
+        var mr = 90 + K.magnet() * 90, ddx = F.px - o.x, ddy = F.py - o.y, dd = Math.sqrt(ddx * ddx + ddy * ddy);
+        if (dd < mr) { o.x += ddx * Math.min(1, dt / 90); o.y += ddy * Math.min(1, dt / 90); }
+        if (dd < 60) { F.gems.splice(i, 1); collectGem(o); continue; }
+        if (o.x < -60) F.gems.splice(i, 1);
+      }
+      for (i = F.ens.length - 1; i >= 0; i--) {
+        e = F.ens[i]; e.t += dt; e.hitT = Math.max(0, e.hitT - dt);
+        if (e.flee) { e.x -= 900 * g; e.y += (e.y < 540 ? -300 : 300) * g; }
+        else {
+          e.x += (e.vx - (wv - 420) * 0.3) * g;
+          if (e.k === 1) e.y = e.base + Math.sin(e.t / 500 + e.ph) * 140;
+          else if (e.k === 2 && e.x < 1500) e.y += clamp(F.py - e.y, -1, 1) * 90 * g; var eTop = F.q ? 420 : 240; if (e.k === 1) e.base += (clamp(e.base, eTop + 140, 850) - e.base) * Math.min(1, g * 3); if (e.y < eTop) e.y += (eTop - e.y) * Math.min(1, g * 4); if (e.y > 990) e.y = 990;
+        }
+        if (e.x < -100 || e.y < -120 || e.y > 1200) { F.ens.splice(i, 1); continue; }
+        if (!e.flee && F.inv <= 0 && dist(e.x, e.y, F.px, F.py) < 70) { ouch(); e.hp = 0; popEnemy(e, i); continue; }
+      }
+      for (i = F.haz.length - 1; i >= 0; i--) {
+        o = F.haz[i]; o.x += (o.vx - wv) * g; o.y += o.vy * g; o.rot += o.vr * g; if (o.vy < 200) { var hTop = F.q ? 440 : 240; if (o.y < hTop) o.y += (hTop - o.y) * Math.min(1, g * 3); }
+        if (o.dead || o.x < -120 || o.y > 1200) { F.haz.splice(i, 1); continue; }
+        if (F.inv <= 0 && dist(o.x, o.y, F.px, F.py) < o.r + 36) { ouch(); o.vx = -900; }
+      }
+      for (i = F.shots.length - 1; i >= 0; i--) {
+        o = F.shots[i]; o.x += o.vx * g; o.y += o.vy * g;
+        if (o.x > 2000) { F.shots.splice(i, 1); continue; }
+        var hit = false;
+        for (var j = F.ens.length - 1; j >= 0; j--) { e = F.ens[j]; if (!e.flee && dist(o.x, o.y, e.x, e.y) < 60) { e.hp--; e.hitT = 120; hit = true; FX.hit(); if (e.hp <= 0) popEnemy(e, j); break; } }
+        if (!hit) for (j = 0; j < F.haz.length; j++) if (dist(o.x, o.y, F.haz[j].x, F.haz[j].y) < F.haz[j].r) { hit = true; K.burst(o.x, o.y, 5, ['#fff'], { v: 200 }); break; }
+        if (!hit && F.boss && !F.bdead && F.bhp > 0 && dist(o.x, o.y, F.bx, bodyY()) < 250 * F.bs) { hit = true; K.burst(o.x, o.y, 6, ['#9ef0ff', '#fff'], { v: 260 }); if (F.bshield) { FX.shield(); } else hitBoss(0.2, false); }
+        if (hit) F.shots.splice(i, 1);
+      }
+      for (i = F.eshots.length - 1; i >= 0; i--) {
+        o = F.eshots[i]; o.x += o.vx * g; o.y += o.vy * g;
+        if (o.x < -60 || o.y < -60 || o.y > 1140) { F.eshots.splice(i, 1); continue; }
+        if (F.inv <= 0 && dist(o.x, o.y, F.px, F.py) < o.r + 32) { F.eshots.splice(i, 1); ouch(); }
+      }
+      for (i = F.supers.length - 1; i >= 0; i--) {
+        o = F.supers[i]; o.t += dt; if (o.t < o.d) continue;
+        var tx = o.boss ? F.bx - 60 : o.e.x, ty = o.boss ? bodyY() : o.e.y, k2 = Math.min(1, (o.t - o.d) / 380);
+        o.cx = o.x + (tx - o.x) * k2; o.cy = o.y + (ty - o.y) * k2 - Math.sin(k2 * Math.PI) * 120;
+        if (k2 >= 1) {
+          F.supers.splice(i, 1);
+          if (o.boss) { F.bshield = 0; hitBoss(o.dmg, true); later(function () { if (F && !F.bdead) F.bshield = 1; }, 2200); }
+          else { var ix = F.ens.indexOf(o.e); if (ix >= 0) popEnemy(o.e, ix); }
+          K.burst(tx, ty, 40, POWCOL[powerId()], { v: 700 });
+        }
+      }
+      if (F.phase === 'finish' && F.finish) {
+        var fi = F.finish; fi.t = (fi.t || 0) + dt; if (fi.t > 2200 && fi.tx > F.px + 40) fi.tx -= 160 * g; fi.y += (clamp(F.py, 380, 900) - fi.y) * Math.min(1, g * (fi.t > 2200 ? 1.2 : 0)); fi.x += (fi.tx - fi.x) * Math.min(1, dt / 600);
+        if (Math.abs(F.px - fi.x) < 90 && Math.abs(F.py - fi.y) < 260 && fi.x - fi.tx < 60) endLevel();
+      }
+      drawAll(t, dt);
+    }
+    function dist(a, b, c, d) { var x = a - c, y = b - d; return Math.sqrt(x * x + y * y); }
+    function collectGem(o) { var h = K.prog(), n = 1; h.stars += n; F.earned += n; FX.gem(F.gemCombo = ((F.gemCombo || 0) + 1) % 12); K.bumpStars(); K.burst(o.x, o.y, 4, ['#ffe066', '#fff'], { v: 200, up: 0, g: 0, life: 0.4 }); }
+    function popEnemy(e, idx) {
+      F.ens.splice(idx, 1); FX.pop(); K.burst(e.x, e.y, 26, [REALM_FX[F.realm].en, REALM_FX[F.realm].en2, '#fff'], { v: 520 }); K.ring(e.x, e.y, '#fff', 120);
+      for (var i = 0; i < 3; i++) F.gems.push({ x: e.x + ri(-40, 40), y: e.y + ri(-40, 40), ph: i });
+    }
+    function ouch() {
+      if (F.phase === 'won' || F.phase === 'lost' || F.phase === 'end') return;
+      F.hearts--; F.inv = 2200; FX.wrong(); K.shake(18); K.mood('hurt', 900); F.vx = -700; renderHud();
+      K.flash('rgba(255,60,90,.35)', 400);
+      if (F.hearts <= 0) {
+        if (F.boss && SET.bossKO) { F.phase = 'lost'; F.gates = []; F.q = null; banner(); K.hush(); FX.lose(); K.say(['boss_lose']); K.music('title');
+          $('mqf-msg').innerHTML = '<div class="mqf-msg"><div class="mq-h1">So close!</div><div class="mq-sub">' + esc(ART.BOSSES[F.realm].n) + ' got away this time</div><div class="mqf-btns"><span class="sel">OK · try again</span><span>BACK · world map</span></div></div>';
+          return; }
+        // in a normal level the hatchling shakes it off and keeps flying
+        F.crashes++; F.hearts = F.hmax; renderHud(); msg('Shake it off!', 'Hearts refilled', 1500);
+      }
+    }
+    function shoot() {
+      F.fireT = 230; var p = powerId(), col = POWCOL[p][0];
+      if (F.ens.length) { var hp = K.prog(); hp.coachShotN = (hp.coachShotN || 0) + 1; if (hp.coachShotN >= 3) hp.coachShot = 1; }
+      F.shots.push({ x: F.px + 70, y: F.py + 4, vx: 1500, vy: 0, c: col });
+      if (F.superT > 0) { F.shots.push({ x: F.px + 70, y: F.py, vx: 1450, vy: -260, c: col }, { x: F.px + 70, y: F.py, vx: 1450, vy: 260, c: col }); }
+      K.FX.shot ? K.FX.shot() : 0;
+    }
+    function endLevel() {
+      if (F.phase === 'end') return; F.phase = 'end'; F.gates = []; FX.win(); K.flash('#fff', 700);
+      K.burst(F.px, F.py, 120, ['#ffe066', '#fff', '#ff7ad9', '#7af7ff', '#3dff8c'], { v: 1100 });
+      if (F.warm) { finishPlacement(); later(function () { if (F) K.doneWarm(F); }, 900); return; }
+      later(function () { if (F) K.done(false); }, 900);
+    }
+
+    // ------------------------------------------------------------ draw
+    function drawAll(t, dt) {
+      var i, o;
+      // speed lines while dashing
+      if (F.dash > 0 && K.HI()) { cx.save(); cx.globalAlpha = Math.min(1, F.dash / 400) * 0.5; cx.strokeStyle = '#fff'; cx.lineWidth = 3; for (i = 0; i < 14; i++) { var yy = (i * 97 + t * 0.3) % 1080, xx = (i * 331 - t * 3) % 2200; if (xx < 0) xx += 2200; cx.beginPath(); cx.moveTo(xx, yy); cx.lineTo(xx + 220, yy); cx.stroke(); } cx.restore(); }
+      var ss = starSpr();
+      for (i = 0; i < F.gems.length; i++) { o = F.gems[i]; var s = 0.62 + Math.sin(t / 200 + o.ph) * 0.06; cx.drawImage(ss, o.x - 48 * s, o.y - 48 * s, 96 * s, 96 * s); }
+      for (i = 0; i < F.haz.length; i++) hazard(F.haz[i], t);
+      if (F.boss) bossFrame(dt, t);
+      for (i = 0; i < F.ens.length; i++) gloomling(F.ens[i], t);
+      for (i = 0; i < F.gates.length; i++) { var gt = F.gates[i]; if (gt.kind === 'bubble') { var y0 = gt.y; gt.y = y0 + Math.sin(t / 500 + gt.bob) * 14; drawGate(gt, t); gt.y = y0; } else drawGate(gt, t); }
+      if (F.finish) drawFinish(t);
+      for (i = 0; i < F.eshots.length; i++) { o = F.eshots[i]; if (K.HI()) { cx.save(); cx.globalCompositeOperation = 'lighter'; U.glow(cx, o.x, o.y, o.r * 2.2, [255, 80, 120], 0.6); cx.restore(); } cx.fillStyle = '#ff3d6e'; U.ell(cx, o.x, o.y, o.r, o.r); cx.fill(); cx.fillStyle = '#ffd0dc'; U.ell(cx, o.x - o.r * 0.3, o.y - o.r * 0.3, o.r * 0.35, o.r * 0.35); cx.fill(); }
+      for (i = 0; i < F.shots.length; i++) { o = F.shots[i]; cx.drawImage(boltSpr(o.c), o.x - 112, o.y - 35); }
+      for (i = 0; i < F.supers.length; i++) { o = F.supers[i]; if (o.cx == null) continue; drawSuper(o, t); }
+      // the hatchling
+      if (F.phase !== 'lost' || true) {
+        var blinkOff = F.inv > 0 && Math.floor(F.inv / 90) % 2 === 0;
+        K.trail(F.px - 60, F.py + 10, 0.7);
+        // squash and stretch with speed, and a happy barrel roll after a right answer
+        var spd = Math.min(1, Math.sqrt(F.vx * F.vx + F.vy * F.vy) / 1400), rollA = 0, rdt = F.rdt || dt;
+        if (F.roll) { F.roll += rdt / 700; if (F.roll >= 1) F.roll = 0; else rollA = (F.roll < 0.5 ? 2 * F.roll * F.roll : 1 - Math.pow(-2 * F.roll + 2, 2) / 2) * TAU; }
+        if (F.dash > 0 && K.HI()) { cx.save(); cx.globalCompositeOperation = 'lighter'; U.glow(cx, F.px - 30, F.py, 150, [255, 230, 140], Math.min(1, F.dash / 500) * 0.45); cx.restore(); }
+        if (!blinkOff) { cx.save(); cx.translate(F.px, F.py); cx.rotate(F.tilt + rollA); if (SET.juice !== false) cx.scale(1 + spd * 0.1, 1 - spd * 0.07); K.beast(cx, 0, 0, 0.66, { fly: true, noShadow: true, look: 1, mood: F.phase === 'lost' ? 'hurt' : rollA ? 'happy' : undefined }); cx.restore(); }
+        if (F.superT > 0) { F.superT -= dt; }
+      }
+      for (i = F.pops.length - 1; i >= 0; i--) { o = F.pops[i]; o.t += F.rdt || dt; if (o.t > 600) { F.pops.splice(i, 1); continue; } var pk = o.t / 600;
+        if (K.HI()) rays(o.x, o.y, 160 + pk * 380, (1 - pk) * 0.5, '#fff3b0', t * 3, 10);
+        cx.save(); cx.globalAlpha = 1 - pk; cx.strokeStyle = '#fff'; cx.lineWidth = 10 * (1 - pk) + 2; U.star(cx, o.x, o.y, 60 + pk * 260, 30 + pk * 130, 5, pk); cx.stroke(); cx.restore(); }
+      if (F.crys) drawCrystal(dt, t);
+      if (F.lfly.length) drawLetterFly(F.rdt || dt);
+      drawCoach(t);
+      if (F.cine) { F.cine.t += F.rdt || dt; var ck = Math.min(1, F.cine.t / 350, (F.cine.T - F.cine.t) / 400); drawBars(Math.max(0, ck)); if (K.ui.className !== 'mqf-cineon') K.ui.className = 'mqf-cineon'; if (F.cine.t >= F.cine.T) { F.cine = null; K.ui.className = ''; } }
+      if (visCv && visQ && visQ.vis) { var vx = visCv.getContext('2d'); vx.clearRect(0, 0, 1000, 300); try { ART.visual(vx, visQ.vis, 1000, 300, F.t); } catch (er) { } }
+    }
+    function drawSuper(o, t) {
+      var p = powerId(), cols = POWCOL[p];
+      cx.save(); cx.globalCompositeOperation = 'lighter'; U.glow(cx, o.cx, o.cy, o.boss ? 160 : 90, U.hex(cols[0]), 0.8); cx.restore();
+      if (p === 'beam' || p === 'zap') { cx.strokeStyle = cols[0]; cx.lineWidth = o.boss ? 26 : 12; cx.lineCap = 'round'; cx.beginPath(); cx.moveTo(F.px + 50, F.py); if (p === 'zap') { var mx = (F.px + o.cx) / 2; cx.lineTo(mx, o.cy - 40); cx.lineTo(mx + 30, o.cy + 30); } cx.lineTo(o.cx, o.cy); cx.stroke(); cx.strokeStyle = '#fff'; cx.lineWidth = o.boss ? 8 : 4; cx.stroke(); }
+      else if (p === 'bubble') { cx.strokeStyle = '#cff6ff'; cx.lineWidth = 6; U.ell(cx, o.cx, o.cy, o.boss ? 80 : 44, o.boss ? 80 : 44); cx.stroke(); }
+      else if (p === 'meteor') { cx.fillStyle = '#ff7a2a'; U.ell(cx, o.cx, o.cy, o.boss ? 60 : 30, o.boss ? 60 : 30); cx.fill(); cx.fillStyle = '#ffe066'; U.ell(cx, o.cx - 8, o.cy - 8, o.boss ? 26 : 13, o.boss ? 26 : 13); cx.fill(); }
+      else { cx.fillStyle = '#ffe066'; U.star(cx, o.cx, o.cy, o.boss ? 80 : 40, o.boss ? 34 : 17, 5, t / 100); cx.fill(); }
+    }
+    function drawFinish(t) {
+      var f = F.finish, cols = ['#ff3d6e', '#ffb52e', '#ffe066', '#25d98f', '#3d8bff', '#b48cff'];
+      if (K.HI()) { cx.save(); cx.globalCompositeOperation = 'lighter'; U.glow(cx, f.x, f.y, 420, [255, 240, 180], 0.4); cx.restore(); }
+      for (var i = 0; i < cols.length; i++) { cx.strokeStyle = cols[i]; cx.lineWidth = 16; U.ell(cx, f.x, f.y, 150 - i * 14, 330 - i * 14); cx.stroke(); }
+      cx.save(); cx.font = "800 54px 'Bricolage Grotesque', Manrope, sans-serif"; cx.textAlign = 'center'; cx.lineWidth = 10; cx.strokeStyle = 'rgba(0,0,0,.5)'; cx.strokeText('FINISH', f.x, f.y - 360); cx.fillStyle = '#fff'; cx.fillText('FINISH', f.x, f.y - 360); cx.restore();
+    }
+
+    // ------------------------------------------------------------ input
+    function input(a, ev) {
+      if (!F) return;
+      if (F.phase === 'lost') { if (a === 'A' || a === 'X' || a === 'START') { FX.ok(); start(F.o); } else if (a === 'BACK' || a === 'B') { FX.back(); K.quitToWorld(); } return; }
+      if (F.phase === 'won' || F.phase === 'end') return;
+      if (a === 'A' || a === 'X') { if (F.fireT <= 60) shoot(); return; }
+      if (a === 'Y') { if (F.q) K.say(F.q.voice); return; }
+      if (a === 'BACK' || a === 'B' || a === 'START') { pause(); return; }
+      // a tap of an arrow nudges, holding steers (see frame)
+      if (a === 'U') F.vy = Math.min(F.vy, -420); else if (a === 'D') F.vy = Math.max(F.vy, 420); else if (a === 'L') F.vx = Math.min(F.vx, -420); else if (a === 'R') F.vx = Math.max(F.vx, 420);
+    }
+    function pause() {
+      var prev = F.phase; F.phase = 'paused'; K.setScroll(0);
+      var back = function () { K.A.closeModal(); F.phase = prev; };
+      K.A.menu({ eyebrow: 'Paused', title: 'Take a breather', opts: [
+        { label: 'Keep flying', go: true, run: back },
+        { label: 'Hear the question again', run: function () { back(); if (F.q) K.say(F.q.voice); } },
+        { label: 'Talking voice', value: function () { return SET.voice ? 'On' : 'Off'; }, change: function () { SET.voice = !SET.voice; if (!SET.voice) K.hush(); K.saveSet(); } },
+        { label: 'Settings', run: function () { K.A.closeModal(); K.settings(function () { F.phase = prev; }); } },
+        { label: F.warm ? 'Skip the warm-up' : 'Back to the world map', run: function () { K.A.closeModal(); if (F.warm) { finishPlacement(); } K.quitToWorld(); } }], back: back });
+    }
+
+    return { start: start, frame: frame, input: input, keycap: keycap, get: function () { return F; }, clear: function () { F = null; } };
+  };
+})();

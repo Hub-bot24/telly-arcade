@@ -1,0 +1,337 @@
+/*
+ * Telly Trivia question feed: an endless supply of fresh multiple-choice questions.
+ *  - Pulls batches from two free public trivia services (no account, nothing about you is sent):
+ *      The Trivia API (the-trivia-api.com) first, Open Trivia Database (opentdb.com) as a backup.
+ *  - Mixes in the built-in bank (games/quiz-questions.js), including an Aussie question every so often.
+ *  - Offline (or online switched off), the built-in bank of 700+ hand-written questions is joined by question
+ *    makers that build fresh ones from fact tables (capitals, landmarks, currencies, elements, Aussie towns,
+ *    footy clubs, baby animals, quick maths, Roman numerals...), so the show still never runs dry.
+ *  - Remembers what it has asked on this TV (localStorage 'quiz.seen', the last 6000) so nothing repeats.
+ *    Only once every built-in and made-up question has been used does the oldest one come back.
+ * Switch off the online part with games.quizOnline: false in settings.js, or in the show's own settings.
+ */
+(function () {
+  'use strict';
+  var S = (window.DASH_SETTINGS || {}).games || {};
+  var ONLINE = S.quizOnline !== false, wantOnline = true;
+  var SEEN_KEY = 'quiz.seen', SEEN_MAX = 6000;
+  var CAT = {   // service categories → the show's categories
+    music: 'Music', sport_and_leisure: 'Sport', film_and_tv: 'Movies & TV', arts_and_literature: 'Arts & Books', history: 'History',
+    society_and_culture: 'People & Places', science: 'Science', geography: 'Geography', food_and_drink: 'Food & Drink', general_knowledge: 'Brain Teasers'
+  };
+  var NOPE = /\b(sex|sexual|porn|drug|cocaine|heroin|murder|serial killer|nazi|suicide|rape|terroris|execution|genocide)/i;
+
+  var seen = {}, seenList = [];
+  try { seenList = JSON.parse(localStorage.getItem(SEEN_KEY) || '[]') || []; } catch (e) { seenList = []; }
+  if (!(seenList instanceof Array)) seenList = [];   // a damaged save must not break every show (next() pushes to it)
+  for (var i = 0; i < seenList.length; i++) seen[seenList[i]] = 1;
+  var saveT = 0;
+  function saveSeen() { clearTimeout(saveT); saveT = setTimeout(function () { try { localStorage.setItem(SEEN_KEY, JSON.stringify(seenList)); } catch (e) { } }, 800); }
+  function markSeen(k) {
+    if (seen[k]) return; seen[k] = 1; seenList.push(k);
+    if (seenList.length > SEEN_MAX) { var drop = seenList.splice(0, seenList.length - SEEN_MAX); for (var d = 0; d < drop.length; d++) delete seen[drop[d]]; }
+    saveSeen();
+  }
+  function unSeen(k) { if (!seen[k]) return; delete seen[k]; var at = seenList.indexOf(k); if (at >= 0) seenList.splice(at, 1); }
+  function key(text) {   // short hash of the question wording
+    var s = String(text).toLowerCase().replace(/[^a-z0-9]/g, ''), h = 5381;
+    for (var i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+    return (h >>> 0).toString(36);
+  }
+  function rnd(n) { return Math.floor(Math.random() * n); }
+  function any(a) { return a[rnd(a.length)]; }
+  function shuffle(a) { for (var i = a.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)), t = a[i]; a[i] = a[j]; a[j] = t; } return a; }
+  function make(cat, text, right, wrongs, src) {
+    var all = [right].concat(wrongs.slice(0, 3)), order = shuffle([0, 1, 2, 3]);
+    return { cat: cat, text: text, answers: [all[order[0]], all[order[1]], all[order[2]], all[order[3]]], right: order.indexOf(0), key: key(text), src: src };
+  }
+  function ok(text, answers) {
+    if (!text || NOPE.test(text) || text.length > 150) return false;
+    if (/which of (these|the following)/i.test(text) && /not/i.test(text) && text.length > 110) return false;
+    var low = {};
+    for (var i = 0; i < answers.length; i++) {
+      if (!answers[i] || typeof answers[i] !== 'string' || answers[i].length > 48) return false;
+      var a = answers[i].toLowerCase().replace(/^\s+|\s+$/g, ''); if (low[a]) return false; low[a] = 1;   // two tiles saying the same thing
+    }
+    return answers.length === 4;
+  }
+  function fresh(k) { return !seen[k] && !used[k]; }
+
+  // ---------- built-in bank: hand-written questions ----------
+  var hand = null;   // { cats: {cat: [items]}, all: {key: item} }
+  function handPool() {
+    if (hand) return hand;
+    hand = { cats: {}, all: {} };
+    var bank = window.QUIZ_QUESTIONS || {};
+    for (var c in bank) if (bank.hasOwnProperty(c)) {
+      var list = hand.cats[c] = [];
+      for (var j = 0; j < bank[c].length; j++) { var q = bank[c][j], it = { cat: c, q: q, key: key(q[0]) }; list.push(it); hand.all[it.key] = it; }
+    }
+    return hand;
+  }
+  function itemQ(it) { var q = it.q; return make(it.cat, q[0], q[1], [q[2], q[3], q[4]], 'local'); }
+  function fromHand(aussie) {
+    var H = handPool(), cats = [];
+    for (var c in H.cats) if (H.cats.hasOwnProperty(c) && (c === 'Aussie') === !!aussie && (aussie || c !== lastCat)) cats.push(c);
+    shuffle(cats);
+    for (var i = 0; i < cats.length; i++) {
+      var list = H.cats[cats[i]], open = [];
+      for (var j = 0; j < list.length; j++) if (fresh(list[j].key)) open.push(list[j]);
+      if (open.length) return itemQ(any(open));
+    }
+    if (!aussie && lastCat) { var keep = lastCat; lastCat = ''; var q = fromHand(false); lastCat = keep; return q; }
+    return null;
+  }
+
+  // ---------- built-in bank: question makers (fact tables in quiz-questions.js) ----------
+  var D = null;
+  function data() { return D || (D = window.QUIZ_DATA || { capitals: [], elements: [], towns: [], states: [], teams: [], currency: [], landmarks: [], babies: [], groups: [] }); }
+  function maxLvl() { return diff === 'family' ? 1 : diff === 'brainy' ? 3 : 2; }
+  function lvlOk(l) { if (l > maxLvl()) return false; return diff !== 'brainy' || l >= 2 || Math.random() < 0.3; }
+  function bare(c) { return c.replace(/^the /, ''); }
+  function cap(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
+  // up to n distinct values from list (strings), none equal to any in avoid
+  function pickDistinct(list, n, avoid) {
+    var out = [], bad = {}, i; for (i = 0; i < avoid.length; i++) bad[avoid[i]] = 1;
+    var pool = shuffle(list.slice());
+    for (i = 0; i < pool.length && out.length < n; i++) if (!bad[pool[i]]) { bad[pool[i]] = 1; out.push(pool[i]); }
+    return out;
+  }
+  function col(list, k, filter) { var o = []; for (var i = 0; i < list.length; i++) if (!filter || filter(list[i])) o.push(list[i][k]); return o; }
+  var ROMAN = [[1000, 'M'], [900, 'CM'], [500, 'D'], [400, 'CD'], [100, 'C'], [90, 'XC'], [50, 'L'], [40, 'XL'], [10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I']];
+  function roman(n) { var s = ''; for (var i = 0; i < ROMAN.length; i++) while (n >= ROMAN[i][0]) { s += ROMAN[i][1]; n -= ROMAN[i][0]; } return s; }
+  function fmtN(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
+  function nearNums(right, spread) {   // three believable wrong numbers near the right one
+    var out = [], tries = 0;
+    while (out.length < 3 && tries++ < 60) {
+      var d = (1 + rnd(spread)) * (Math.random() < 0.5 ? -1 : 1), v = right + d;
+      if (tries < 8 && right > 20 && Math.random() < 0.4) v = right + (Math.random() < 0.5 ? 10 : -10);
+      if (v > 0 && v !== right && out.indexOf(v) < 0) out.push(v);
+    }
+    return out;
+  }
+  var DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+  var GEN = [
+    { id: 'capital', cat: 'Geography', w: 3, make: function () {
+      var C = data().capitals, c = any(C); if (!lvlOk(c[3])) return null;
+      var others = col(C, 1, function (x) { return x[2] === c[2] && x[1] !== c[1]; }), w = pickDistinct(others, 3, [c[1]]);
+      if (c[4] && Math.random() < 0.75) w = [c[4]].concat(w.slice(0, 2));
+      return ['What is the capital of ' + c[0] + '?', c[1], w];
+    } },
+    { id: 'capitalRev', cat: 'Geography', w: 2, make: function () {
+      var C = data().capitals, c = any(C); if (!lvlOk(c[3])) return null;
+      return [c[1] + ' is the capital of which country?', cap(bare(c[0])), pickDistinct(col(C, 0, function (x) { return x[2] === c[2] && x !== c; }).map(function (x) { return cap(bare(x)); }), 3, [cap(bare(c[0]))])];
+    } },
+    { id: 'element', cat: 'Science', w: 1, make: function () {
+      var E = data().elements, e = any(E); if (!lvlOk(e[2])) return null;
+      var fake = e[0].charAt(0) + e[0].charAt(1).toLowerCase(), pool = col(E, 1);
+      var w = pickDistinct(pool, 3, [e[1], fake]); if (fake !== e[1]) w = [fake].concat(w.slice(0, 2));
+      return ['What is the chemical symbol for ' + e[0].toLowerCase() + '?', e[1], w];
+    } },
+    { id: 'elementRev', cat: 'Science', w: 1, make: function () {
+      var E = data().elements, e = any(E); if (!lvlOk(e[2])) return null;
+      return ['Which element has the chemical symbol ' + e[1] + '?', e[0], pickDistinct(col(E, 0), 3, [e[0]])];
+    } },
+    { id: 'currency', cat: 'Geography', w: 1.5, make: function () {
+      var M = data().currency, c = any(M);
+      if (diff === 'family' && !/Japan|United Kingdom|China|India|France|Germany|Italy|Spain|Mexico|Thailand/.test(c[0])) return null;
+      return ['Which currency is used in ' + c[0] + '?', c[1], pickDistinct(col(M, 1), 3, [c[1]])];
+    } },
+    { id: 'landmark', cat: 'Geography', w: 2, make: function () {
+      var L = data().landmarks, l = any(L);
+      return [cap('In which country would you find ' + l[0] + '?'), cap(l[1]), pickDistinct(col(L, 1).map(cap), 3, [cap(l[1])])];
+    } },
+    { id: 'baby', cat: 'Animals', w: 1, make: function () {
+      var B = data().babies, b = any(B); if (diff === 'family' && b[1] === 'Leveret') return null;
+      return ['What is a baby ' + b[0] + ' called?', b[1], pickDistinct(col(B, 1), 3, [b[1]])];
+    } },
+    { id: 'group', cat: 'Animals', w: 1, make: function () {
+      var G = data().groups, g = any(G);
+      return ['What is a group of ' + g[0] + ' called?', g[1], pickDistinct(col(G, 1), 3, [g[1]])];
+    } },
+    { id: 'math', cat: 'Brain Teasers', w: 1.2, endless: true, make: function () {
+      var a, b, r, t, k = rnd(4);
+      if (diff === 'family') {
+        if (k < 2) { a = 2 + rnd(10); b = 2 + rnd(10); r = a * b; t = 'Quick maths! What is ' + a + ' × ' + b + '?'; }
+        else if (k === 2) { a = 11 + rnd(60); b = 5 + rnd(30); r = a + b; t = 'Quick maths! What is ' + a + ' + ' + b + '?'; }
+        else { a = 30 + rnd(70); b = 5 + rnd(25); r = a - b; t = 'Quick maths! What is ' + a + ' − ' + b + '?'; }
+      } else if (diff === 'brainy') {
+        if (k === 0) { a = 12 + rnd(40); b = 3 + rnd(7); r = a * b; t = 'Quick maths! What is ' + a + ' × ' + b + '?'; }
+        else if (k === 1) { a = 11 + rnd(15); r = a * a; t = 'What is ' + a + ' squared?'; }
+        else if (k === 2) { var P = [5, 10, 15, 20, 25, 30, 40, 75][rnd(8)]; b = (2 + rnd(30)) * 20; r = b * P / 100; t = 'What is ' + P + '% of ' + b + '?'; }
+        else { b = 3 + rnd(10); r = 4 + rnd(16); a = r * b; t = 'Quick maths! What is ' + fmtN(a) + ' ÷ ' + b + '?'; }
+      } else {
+        if (k < 2) { a = 3 + rnd(10); b = 3 + rnd(10); r = a * b; t = 'Quick maths! What is ' + a + ' × ' + b + '?'; }
+        else if (k === 2) { var Q = [10, 20, 25, 50][rnd(4)]; b = (2 + rnd(20)) * 20; r = b * Q / 100; t = 'What is ' + Q + '% of ' + b + '?'; }
+        else { a = 120 + rnd(400); b = 40 + rnd(300); r = a + b; t = 'Quick maths! What is ' + a + ' + ' + b + '?'; }
+      }
+      if (r !== Math.round(r)) return null;
+      return [t, fmtN(r), nearNums(r, r > 100 ? 12 : r > 30 ? 6 : 3).map(fmtN)];
+    } },
+    { id: 'day', cat: 'Brain Teasers', w: 0.6, make: function () {
+      var d = rnd(7), n = diff === 'family' ? 2 + rnd(8) : 3 + rnd(40), r = DAYS[(d + n) % 7];
+      var w = [DAYS[(d + n + 1) % 7], DAYS[(d + n + 6) % 7], DAYS[(d + n + 3) % 7]];
+      return ['If today is ' + DAYS[d] + ', what day will it be in ' + n + ' days?', r, w];
+    } },
+    { id: 'roman', cat: 'Brain Teasers', w: 0.6, endless: true, make: function () {
+      var n = diff === 'family' ? 4 + rnd(30) : diff === 'brainy' ? (Math.random() < 0.5 ? 1950 + rnd(80) : 40 + rnd(460)) : 10 + rnd(110);
+      var nb = nearNums(n, n > 100 ? 15 : 6);
+      if (Math.random() < 0.5) return ['What is ' + n + ' in Roman numerals?', roman(n), nb.map(roman)];
+      return ['What number is ' + roman(n) + ' in Roman numerals?', String(n), nb.map(String)];
+    } },
+    { id: 'town', cat: 'Aussie', aussie: true, w: 3, make: function () {
+      var T = data().towns, t = any(T);
+      return ['Which state or territory is ' + t[0] + ' in?', t[1], pickDistinct(data().states, 3, [t[1]])];
+    } },
+    { id: 'team', cat: 'Aussie', aussie: true, w: 1, make: function () {
+      var T = data().teams, t = any(T), cities = col(T, 1);
+      return ['Which city or region are the ' + t[0] + ' (' + t[2] + ') from?', t[1], pickDistinct(cities.concat(['Sunshine Coast', 'Darwin', 'Hobart', 'Cairns']), 3, [t[1]])];
+    } }
+  ];
+  var dry = {};   // makers that have run out of fresh questions this session
+  function fromGen(aussie) {
+    var list = [], tot = 0, i;
+    for (i = 0; i < GEN.length; i++) if (!!GEN[i].aussie === !!aussie && !dry[GEN[i].id + diff] && (aussie || GEN[i].cat !== lastCat)) { list.push(GEN[i]); tot += GEN[i].w; }
+    while (list.length) {
+      var r = Math.random() * tot, g = list[0];
+      for (i = 0; i < list.length; i++) { r -= list[i].w; if (r <= 0) { g = list[i]; break; } }
+      for (var tries = 0; tries < 40; tries++) {
+        var m = null; try { m = g.make(); } catch (e) { m = null; }
+        if (!m || m[2].length < 3 || !ok(m[0], [m[1]].concat(m[2].slice(0, 3)))) continue;
+        var k = key(m[0]); if (!fresh(k)) continue;
+        return make(g.cat, m[0], m[1], m[2], 'gen');
+      }
+      if (!g.endless) dry[g.id + diff] = 1;
+      tot -= g.w; list.splice(list.indexOf(g), 1);
+    }
+    return null;
+  }
+  // everything built in has been asked on this TV: bring back the one asked longest ago
+  function recycle(aussie) {
+    var H = handPool(), keys = [], k;
+    for (k in H.all) if (H.all.hasOwnProperty(k)) keys.push(k);
+    for (var pass = 0; pass < 2; pass++) {
+      for (var i = 0; i < seenList.length; i++) {
+        var it = H.all[seenList[i]];
+        if (it && !used[it.key] && ((it.cat === 'Aussie') === !!aussie || i > 50)) { unSeen(it.key); return itemQ(it); }
+      }
+      for (var j = 0; j < keys.length; j++) if (!used[keys[j]]) { unSeen(keys[j]); return itemQ(H.all[keys[j]]); }
+      used = {};   // the whole bank has been asked in this one sitting: start it over
+    }
+    return itemQ(H.all[any(keys)]);
+  }
+  function fromLocal(aussie) {
+    var handFirst = Math.random() < (aussie ? 0.55 : 0.6), q = null;
+    q = handFirst ? (fromHand(aussie) || fromGen(aussie)) : (fromGen(aussie) || fromHand(aussie));
+    if (!q) q = fromHand(!aussie) || fromGen(!aussie);
+    if (!q && lastCat) { lastCat = ''; q = fromGen(aussie) || fromGen(!aussie); }   // same category twice beats a repeat
+    return q || recycle(aussie);
+  }
+
+  // ---------- online services ----------
+  var queue = [], used = {}, busy = false, fails = 0, diff = 'mixed', lastOT = 0, otToken = '';
+  function diffs() { return diff === 'family' ? ['easy'] : diff === 'brainy' ? ['medium', 'hard'] : ['easy', 'medium']; }
+  function getJSON(url, cb) {
+    var x = new XMLHttpRequest(), done = false;
+    var fin = function (e, j) { if (done) return; done = true; cb(e, j); };
+    try {
+      x.open('GET', url, true); x.timeout = 9000;
+      x.onload = function () { if (x.status !== 200) return fin(new Error('HTTP ' + x.status)); try { fin(null, JSON.parse(x.responseText)); } catch (e) { fin(e); } };
+      x.onerror = function () { fin(new Error('network')); }; x.ontimeout = function () { fin(new Error('timeout')); };
+      x.send();
+    } catch (e) { fin(e); }
+  }
+  function addBatch(list) {
+    var n = 0;
+    for (var i = 0; i < list.length; i++) { var q = list[i]; if (!q || seen[q.key] || used[q.key]) continue; used[q.key] = 1; queue.push(q); n++; }
+    shuffle(queue);
+    return n;
+  }
+  function fromTriviaApi(cb) {
+    var url = 'https://the-trivia-api.com/v2/questions?limit=50&difficulties=' + diffs().join(',');
+    getJSON(url, function (e, j) {
+      if (e || !j || !j.length) return cb(e || new Error('empty'));
+      var out = [];
+      for (var i = 0; i < j.length; i++) {
+        var r = j[i], text = r && r.question && (r.question.text || r.question);
+        if (!r || typeof text !== 'string' || r.isNiche) continue;
+        var answers = [r.correctAnswer].concat(r.incorrectAnswers || []);
+        if (!ok(text, answers)) continue;
+        out.push(make(CAT[r.category] || 'Brain Teasers', text, r.correctAnswer, r.incorrectAnswers, 'tta'));
+      }
+      cb(null, out);
+    });
+  }
+  var OTCAT = { 'General Knowledge': 'Brain Teasers', 'Entertainment: Books': 'Arts & Books', 'Entertainment: Film': 'Movies & TV', 'Entertainment: Music': 'Music', 'Entertainment: Television': 'Movies & TV',
+    'Entertainment: Video Games': 'Games', 'Entertainment: Board Games': 'Games', 'Science & Nature': 'Science', 'Science: Computers': 'Science', 'Science: Gadgets': 'Science', 'Mythology': 'History',
+    'Sports': 'Sport', 'Geography': 'Geography', 'History': 'History', 'Animals': 'Animals', 'Vehicles': 'Brain Teasers', 'Celebrities': 'People & Places', 'Art': 'Arts & Books', 'Entertainment: Cartoon & Animations': 'Movies & TV' };
+  function fromOpenTdb(cb) {
+    var wait = Math.max(0, lastOT + 5500 - Date.now());   // the service asks for one call every 5 seconds
+    setTimeout(function () {
+      lastOT = Date.now();
+      var d = diffs(), url = 'https://opentdb.com/api.php?amount=50&type=multiple&encode=url3986&difficulty=' + d[Math.floor(Math.random() * d.length)] + (otToken ? '&token=' + otToken : '');
+      getJSON(url, function (e, j) {
+        if (e || !j) return cb(e || new Error('empty'));
+        if (j.response_code === 3 || j.response_code === 4) { otToken = ''; return cb(new Error('token')); }
+        if (!j.results || !j.results.length) return cb(new Error('empty'));
+        var dec = function (s) { try { return decodeURIComponent(s); } catch (x) { return s; } }, out = [];
+        for (var i = 0; i < j.results.length; i++) {
+          var r = j.results[i], c = dec(r.category);
+          if (!OTCAT[c]) continue;   // skips niche lists (anime, comics, musicals...)
+          var text = dec(r.question), right = dec(r.correct_answer), wr = (r.incorrect_answers || []).map(dec);
+          if (!ok(text, [right].concat(wr))) continue;
+          out.push(make(OTCAT[c], text, right, wr, 'otdb'));
+        }
+        cb(null, out);
+      });
+    }, wait);
+  }
+  function onlineOn() { return ONLINE && wantOnline; }
+  function refill() {
+    if (!onlineOn() || busy || queue.length >= 25 || fails >= 4) return;
+    busy = true;
+    var tryOT = function () {
+      fromOpenTdb(function (e2, list2) {
+        busy = false;
+        if (e2 || !list2 || !addBatch(list2)) { fails++; return; }
+        fails = 0;
+      });
+    };
+    fromTriviaApi(function (e, list) {
+      if (!e && list && addBatch(list)) { busy = false; fails = 0; return; }
+      tryOT();
+    });
+  }
+
+  var count = 0, lastCat = '', srcCount = {};
+  window.QUIZ_FEED = {
+    // start a show: difficulty 'family' | 'mixed' | 'brainy'
+    start: function (d) {
+      if (d !== diff) { queue = []; }
+      diff = d || 'mixed'; count = 0; fails = 0; refill();
+    },
+    // the next question, never asked before on this TV while fresh ones last
+    next: function () {
+      count++;
+      var q = null, aussie = count % 5 === 3;   // a home-grown Aussie question every fifth
+      if (!aussie && queue.length && onlineOn()) {
+        for (var i = 0; i < queue.length; i++) if (queue[i].cat !== lastCat) { q = queue.splice(i, 1)[0]; break; }
+        if (!q) q = queue.shift();
+      }
+      if (!q) q = fromLocal(aussie);
+      lastCat = q.cat; used[q.key] = 1; markSeen(q.key);
+      srcCount[q.src] = (srcCount[q.src] || 0) + 1;
+      if (queue.length < 25) refill();
+      return q;
+    },
+    online: function () { return onlineOn() && fails < 4; },
+    // the show's own "Online questions" switch (settings.js games.quizOnline: false still wins)
+    setOnline: function (on) { wantOnline = on !== false; if (wantOnline) { fails = 0; refill(); } },
+    ready: function () { return queue.length; },
+    // how many built-in questions there are to draw on (hand-written; the makers add many more)
+    bankSize: function () { var H = handPool(), n = 0; for (var k in H.all) if (H.all.hasOwnProperty(k)) n++; return n; },
+    stats: function () { return { asked: count, sources: srcCount, seen: seenList.length, queue: queue.length, fails: fails, online: onlineOn() }; },
+    // for tests
+    _reset: function () { seen = {}; seenList = []; queue = []; used = {}; fails = 0; hand = null; dry = {}; srcCount = {}; count = 0; }
+  };
+})();

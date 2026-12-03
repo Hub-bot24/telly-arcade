@@ -1,0 +1,222 @@
+/*
+ * The living background, high-power version (Fire TV Cube and other strong boxes).
+ * One WebGL fragment shader draws the sky, soft volumetric-looking clouds lit by the real sun
+ * (silver linings by day, pink and orange edges at sunset), a perspective sea with moving swell
+ * and a glitter path under the sun or moon, rain streaks, fog and lightning.
+ * Stars, the moon and the ISS still come from sky.js (real positions), handed over as a texture.
+ * sky.js decides everything (colours, sun, moon, weather); this file only paints.
+ * ES5 + WebGL1. If anything fails, sky.js keeps using its own 2D drawing.
+ */
+(function () {
+  'use strict';
+  var G = window.SKYGL = { ok: false };
+  var cv, gl, prog, U = {}, celTex, scale = 1, W = 1280, H = 720, oct = 6, celW = 0, celH = 0, lost = false;
+
+  var VS = 'attribute vec2 p; void main(){ gl_Position = vec4(p, 0.0, 1.0); }';
+  var FS = [
+    '#ifdef GL_FRAGMENT_PRECISION_HIGH',
+    'precision highp float;',
+    '#else',
+    'precision mediump float;',
+    '#endif',
+    'uniform vec2 uRes; uniform float uT;',
+    'uniform vec3 uTop; uniform vec3 uBot; uniform vec3 uSunCol; uniform vec3 uSeaCol;',
+    'uniform vec3 uSun;',          // x, y (0..1, y down), strength of the glow
+    'uniform vec3 uGlit;',         // x of the glitter path, strength, 1 = sun / 0 = moon
+    'uniform vec3 uGlitCol;',
+    'uniform float uTwi; uniform float uDay; uniform float uOc; uniform float uRain; uniform float uFog; uniform float uFlash;',
+    'uniform float uHz; uniform float uSea; uniform float uWave; uniform float uSpeed; uniform vec2 uWind; uniform float uSlant;',
+    'uniform float uOct; uniform float uCelOn; uniform float uRays;',
+    'uniform sampler2D uCel;',
+    'float hash(vec2 p){ vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }',
+    'float noise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);',
+    '  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y); }',
+    'float fbm(vec2 p){ float v = 0.0, a = 0.5; mat2 m = mat2(1.6, 1.2, -1.2, 1.6);',
+    '  for (int i = 0; i < 6; i++) { if (float(i) >= uOct) break; v += a * noise(p); p = m * p; a *= 0.5; }',
+    '  return v; }',
+    'vec3 skyAt(float y){ float g = clamp(y / uHz, 0.0, 1.0); return mix(uTop, uBot, pow(g, 1.25)); }',
+    'void main(){',
+    '  vec2 fc = gl_FragCoord.xy; float asp = uRes.x / uRes.y;',
+    '  vec2 p = vec2(fc.x / uRes.x, 1.0 - fc.y / uRes.y);',
+    '  vec3 col = skyAt(p.y);',
+    // sunset band along the horizon, strongest towards the sun
+    '  float hzGlow = exp(-abs(p.y - uHz) * 7.0) * exp(-abs(p.x - clamp(uSun.x, -0.2, 1.2)) * 1.4);',
+    '  col += uSunCol * hzGlow * uTwi * 0.55 * (1.0 - uOc * 0.7);',
+    '  col += vec3(0.9, 0.25, 0.45) * exp(-abs(p.y - uHz + 0.12) * 5.0) * uTwi * 0.12 * (1.0 - uOc * 0.7);',
+    // sun glow and disc
+    '  vec2 ds = (p - uSun.xy) * vec2(asp, 1.0); float sd = length(ds);',
+    '  col += uSunCol * uSun.z * (exp(-sd * 3.2) * 0.55 + exp(-sd * 14.0) * 0.6);',
+    '  col += vec3(1.0, 0.96, 0.88) * uSun.z * smoothstep(0.022, 0.016, sd) * 1.2;',
+    // stars, moon and ISS from sky.js
+    '  vec4 cel = uCelOn > 0.5 ? texture2D(uCel, p) : vec4(0.0);',
+    // clouds: two layers drifting with the real wind, the far one smaller and slower
+    '  float cloud = 0.0, lit = 0.0;',
+    '  if (p.y < uHz + 0.01 && uOc > 0.02) {',
+    '    float h = clamp(1.0 - p.y / uHz, 0.0, 1.0);',          // 0 at the horizon, 1 at the top
+    '    float persp = 0.35 + h * 1.3;',
+    '    vec2 q = vec2(p.x * asp / persp * 1.5, p.y / persp * 3.2);',
+    '    vec2 drift = uWind * uT;',
+    '    float cov = mix(0.66, 0.2, uOc);',
+    '    float n1 = fbm(q + drift * 1.0 + vec2(0.0, uT * 0.004));',
+    '    float n2 = fbm(q * 1.9 + drift * 0.6 + vec2(7.3, 2.1));',
+    '    float n = n1 * 0.68 + n2 * 0.42;',
+    '    cloud = smoothstep(cov, cov + 0.22 + uOc * 0.25, n);',
+    // light from the sun's side: compare density a little towards the sun
+    '    vec2 toSun = normalize(vec2((uSun.x - p.x) * asp, (uSun.y - p.y)) + vec2(0.0001));',
+    '    float n3 = fbm(q + drift + toSun * 0.09 + vec2(0.0, uT * 0.004)) * 0.68 + n2 * 0.42;',
+    '    lit = clamp((n - n3) * 9.0 + 0.45, 0.0, 1.0);',
+    '    lit = mix(lit, 1.0, (1.0 - smoothstep(0.0, 0.5, cloud)) * 0.6);',
+    '    cloud *= smoothstep(0.0, 0.12, h + 0.04);',
+    '  }',
+    '  vec3 base = mix(vec3(0.06, 0.07, 0.11), mix(vec3(0.38, 0.42, 0.5), vec3(0.74, 0.78, 0.84), uDay * (1.0 - uOc * 0.5)), max(uDay, 0.06));',
+    '  vec3 rim = mix(vec3(0.55, 0.62, 0.8) * 0.3, mix(vec3(1.0, 0.99, 0.96), vec3(1.0, 0.58, 0.32), uTwi), max(uDay, uTwi));',
+    '  base = mix(base, vec3(0.22, 0.14, 0.32), uTwi * 0.75);',
+    '  vec3 cc = mix(base, rim, pow(lit, 1.3) * (0.55 + 0.45 * (1.0 - uOc)));',
+    '  cc += vec3(1.0, 0.35, 0.45) * uTwi * (1.0 - lit) * 0.12;',
+    '  cc *= 1.0 - uRain * 0.12;',
+    '  col = mix(col, col * 0.35, cloud * 0.4);',             // clouds dim what's behind them
+    '  col = mix(col, cel.rgb, cel.a * (1.0 - cloud * 0.92));',
+    '  col = mix(col, cc, cloud * (0.55 + 0.35 * uOc));',
+    // sunbeams fanning out from the sun through the gaps in the cloud (one cheap noise per pixel pair)
+    '  if (uRays > 0.01 && p.y < uHz) {',
+    '    vec2 dv = (p - uSun.xy) * vec2(asp, 1.0); float dl = length(dv) + 0.0001; vec2 dir = dv / dl;',
+    '    float r1 = noise(dir * 7.0 + vec2(uT * 0.025, 0.0));',
+    '    float r2 = noise(dir * 19.0 + vec2(5.2, uT * 0.04));',
+    '    float ray = smoothstep(0.38, 1.0, r1 * 0.65 + r2 * 0.45);',
+    '    float fall = exp(-dl * 1.6) * smoothstep(0.0, 0.07, dl);',
+    '    col += uSunCol * ray * fall * uRays * (1.0 - cloud * 0.55) * 0.6;',
+    '  }',
+    // the sea
+    '  if (uSea > 0.5 && p.y > uHz) {',
+    '    float dpt = (p.y - uHz) / (1.0 - uHz);',               // 0 at the horizon, 1 at the bottom
+    '    float z = 1.0 / (dpt + 0.035);',
+    '    vec2 w = vec2((p.x - 0.5) * asp * z * 0.9, z * 2.0);',
+    '    float sw = sin(w.y * 1.7 - uT * uSpeed * 1.2) * 0.5 + sin(w.y * 3.1 + w.x * 0.4 - uT * uSpeed * 1.7) * 0.25;',
+    '    float rip = noise(vec2(w.x * 3.0, w.y * 9.0) + vec2(uT * 0.3, -uT * uSpeed * 2.0));',
+    '    float rip2 = noise(vec2(w.x * 7.0, w.y * 22.0) + vec2(-uT * 0.2, -uT * uSpeed * 3.0));',
+    '    float hgt = sw * uWave * 0.4 + rip * 0.6 + rip2 * 0.35;',
+    '    float fres = 0.25 + 0.6 * pow(1.0 - dpt, 3.0);',
+    '    vec3 refl = skyAt(uHz - (p.y - uHz) * 2.0 - hgt * 0.02);',
+    '    vec3 sea = mix(uSeaCol, refl, fres) * (0.8 + hgt * 0.28);',
+    // glitter path under the sun or the moon
+    '    float gx = (p.x - uGlit.x) * asp / (0.03 + dpt * 0.35);',
+    '    float path = exp(-gx * gx);',
+    '    float spark = pow(clamp(rip2 * 0.6 + rip * 0.6 - 0.25, 0.0, 1.0), 4.0) * 5.0;',
+    '    sea += uGlitCol * uGlit.y * path * (0.25 + spark) * (1.0 - uOc * 0.8);',
+    '    sea += vec3(0.8, 0.9, 1.0) * smoothstep(0.85, 1.0, rip2) * 0.05 * uDay;',
+    // a fine bright line where sea meets sky
+    '    sea += mix(uBot, uSunCol, uTwi * 0.5) * exp(-dpt * 60.0) * 0.25;',
+    '    float edge = smoothstep(0.0, 0.004, p.y - uHz);',
+    '    col = mix(col, sea, edge);',
+    '  }',
+    // fog banks
+    '  if (uFog > 0.01) { float fg = fbm(vec2(p.x * 3.0 + uT * 0.02, p.y * 6.0)); col = mix(col, mix(vec3(0.35, 0.38, 0.42), vec3(0.62, 0.65, 0.68), uDay), uFog * (0.25 + 0.45 * fg) * smoothstep(0.15, uHz, p.y)); }',
+    // rain: three depths of streaks, slanted by the wind
+    '  if (uRain > 0.01) {',
+    '    float r = 0.0;',
+    '    for (int L = 0; L < 3; L++) {',
+    '      float fl = float(L), sc = 1.0 + fl * 0.8;',
+    '      vec2 rp = vec2((p.x + p.y * uSlant) * asp * 90.0 * sc, p.y * 3.0 * sc + uT * (5.5 - fl * 1.2));',
+    '      vec2 id = floor(rp); float hh = hash(id + fl * 17.0);',
+    '      float on = step(1.0 - uRain * (0.05 + fl * 0.025), hh);',
+    '      float fy = fract(rp.y + hh * 7.0);',
+    '      float streak = smoothstep(0.0, 0.25, fy) * smoothstep(0.75, 0.3, fy);',
+    '      float fx = abs(fract(rp.x) - 0.5);',
+    '      r += on * streak * smoothstep(0.18, 0.0, fx) * (0.5 - fl * 0.12);',
+    '    }',
+    '    col += vec3(0.65, 0.72, 0.82) * r * (0.35 + 0.35 * uDay);',
+    '    col = mix(col, col * vec3(0.8, 0.85, 0.9), uRain * 0.08);',
+    '  }',
+    // lightning lights up the clouds from inside
+    '  col += vec3(0.72, 0.76, 1.0) * uFlash * (0.12 + 0.7 * cloud);',
+    // vignette, so the dashboard reads cleanly on top
+    '  vec2 vc = (p - vec2(0.5, 0.46)) * vec2(1.0, 1.15);',
+    '  col *= 1.0 - smoothstep(0.35, 0.95, length(vc)) * 0.55;',
+    '  col += (hash(fc + uT) - 0.5) / 255.0;',                 // a touch of grain stops banding on a big panel
+    '  gl_FragColor = vec4(col, 1.0);',
+    '}'
+  ].join('\n');
+
+  function compile(type, src) {
+    var s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    return s;
+  }
+
+  // the program, the quad and the star texture: made at the start, and again if the GPU drops the context
+  function setup() {
+    prog = gl.createProgram();
+    gl.attachShader(prog, compile(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FS));
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+    gl.useProgram(prog);
+    var b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    var loc = gl.getAttribLocation(prog, 'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+    ['uRes', 'uT', 'uTop', 'uBot', 'uSunCol', 'uSeaCol', 'uSun', 'uGlit', 'uGlitCol', 'uTwi', 'uDay', 'uOc', 'uRain', 'uFog', 'uFlash',
+      'uHz', 'uSea', 'uWave', 'uSpeed', 'uWind', 'uSlant', 'uOct', 'uCelOn', 'uCel', 'uRays'].forEach(function (n) { U[n] = gl.getUniformLocation(prog, n); });
+    celTex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, celTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.uniform1i(U.uCel, 0);
+    gl.uniform1f(U.uOct, oct);
+    celW = celH = 0;
+  }
+  // parent: where the canvas goes. Returns false if WebGL isn't up to it.
+  G.init = function (parent, w, h) {
+    try {
+      W = w || 1280; H = h || 720;
+      cv = document.createElement('canvas'); cv.id = 'sky'; cv.className = 'sky-gl'; cv.width = W; cv.height = H;
+      gl = cv.getContext('webgl', { antialias: false, alpha: false, depth: false, preserveDrawingBuffer: false }) || cv.getContext('experimental-webgl');
+      if (!gl) return false;
+      setup();
+      // the TV can take the GPU away (memory pressure, the app going to the background): wait, then rebuild
+      cv.addEventListener('webglcontextlost', function (e) { e.preventDefault(); lost = true; }, false);
+      cv.addEventListener('webglcontextrestored', function () {
+        try { setup(); lost = false; } catch (er) { if (window.console) console.log('Sky GL restore failed: ' + er.message); }
+      }, false);
+      parent.insertBefore(cv, parent.firstChild);
+      G.ok = true; G.canvas = cv;
+      return true;
+    } catch (e) {
+      if (window.console) console.log('Sky GL off: ' + e.message);
+      G.ok = false; if (cv && cv.parentNode) cv.parentNode.removeChild(cv);
+      return false;
+    }
+  };
+  // Drop the drawing size if the box is struggling (1 = full, smaller = softer and faster)
+  G.setScale = function (s, octaves) {
+    if (!G.ok) return;
+    scale = s; cv.width = Math.round(W * s); cv.height = Math.round(H * s);
+    if (octaves) { oct = octaves; if (!lost) gl.uniform1f(U.uOct, octaves); }
+  };
+  G.uploadCel = function (src) {
+    if (!G.ok || lost) return;
+    try {
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, celTex);
+      // same size as last time: overwrite the pixels in place instead of making the GPU allocate a new 3.5 MB texture
+      if (src.width === celW && src.height === celH) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, src);
+      else { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src); celW = src.width; celH = src.height; }
+    } catch (e) { }
+  };
+  function c3(n, c) { gl.uniform3f(U[n], c[0] / 255, c[1] / 255, c[2] / 255); }
+  // o: everything sky.js worked out for this frame
+  G.render = function (o) {
+    if (!G.ok || lost) return;
+    gl.viewport(0, 0, cv.width, cv.height);
+    gl.uniform2f(U.uRes, cv.width, cv.height);
+    gl.uniform1f(U.uT, o.t);
+    c3('uTop', o.top); c3('uBot', o.bot); c3('uSunCol', o.sunCol); c3('uSeaCol', o.seaCol); c3('uGlitCol', o.glitCol || [255, 220, 170]);
+    gl.uniform3f(U.uSun, o.sunX, o.sunY, o.sunA);
+    gl.uniform3f(U.uGlit, o.glitX, o.glitA, 1);
+    gl.uniform1f(U.uTwi, o.twi); gl.uniform1f(U.uDay, o.day); gl.uniform1f(U.uOc, o.oc);
+    gl.uniform1f(U.uRain, o.rain); gl.uniform1f(U.uFog, o.fog); gl.uniform1f(U.uFlash, o.flash);
+    gl.uniform1f(U.uHz, o.hz); gl.uniform1f(U.uSea, o.sea ? 1 : 0); gl.uniform1f(U.uWave, o.wave); gl.uniform1f(U.uSpeed, o.speed);
+    gl.uniform2f(U.uWind, o.windX, o.windY); gl.uniform1f(U.uSlant, o.slant); gl.uniform1f(U.uCelOn, o.celOn ? 1 : 0); gl.uniform1f(U.uRays, o.rays || 0);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  };
+})();

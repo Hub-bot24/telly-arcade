@@ -1,0 +1,281 @@
+/*
+ * Now playing (Spotify + synced lyrics from LRCLIB) and the photo wall.
+ * ES5. Exposes window.MEDIA.
+ *
+ * Spotify: uses the "PKCE" sign-in, so no secret is stored on the TV.
+ * You get a one-off refresh token from spotify-setup.html (see SETUP.md)
+ * and paste it, with your Client ID, into settings.js. Spotify hands back a
+ * new refresh token now and then; the TV keeps the newest one itself.
+ */
+(function () {
+  'use strict';
+  var S = window.DASH_SETTINGS || {};
+  var DEMO = !!window.DASH_DEMO;
+
+  function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } }
+  function xhr(method, url, body, headers, cb) {
+    var x = new XMLHttpRequest(), done = false;
+    function fin(e, s, t) { if (!done) { done = true; cb(e, s, t); } }
+    try { x.open(method, url, true); x.timeout = 20000; } catch (e) { return fin(e); }
+    for (var h in headers) if (headers.hasOwnProperty(h)) x.setRequestHeader(h, headers[h]);
+    x.onreadystatechange = function () { if (x.readyState === 4) fin(null, x.status, x.responseText); };
+    x.ontimeout = function () { fin(new Error('timeout')); };
+    x.onerror = function () { fin(new Error('network')); };
+    x.send(body || null);
+  }
+
+  // ---------------- Spotify ----------------
+  var sp = S.spotify || {};
+  var token = null, tokenExp = 0, waiting = null, tokenFails = 0, tokenRetryAt = 0;
+  // The newest refresh token Spotify gave us, as long as it grew from the one in settings.js
+  // (a fresh one pasted into settings.js after a new setup wins over the saved one).
+  function savedRt() {
+    var src = store('dash.sp.src');
+    if (src == null && store('dash.sp.rt')) { src = sp.refreshToken || ''; store('dash.sp.src', src); }   // saved before this check existed
+    return src === (sp.refreshToken || '') ? store('dash.sp.rt') : null;
+  }
+  function refreshToken(cb) {
+    var rt = savedRt() || sp.refreshToken;
+    if (!sp.clientId || !rt) return cb(new Error('not set up'));
+    // Spotify swaps the refresh token on use, so only one swap may be in flight: later callers wait for it
+    if (waiting) { waiting.push(cb); return; }
+    // after a failure, wait (1, 2, 4... up to 60 minutes) instead of asking again every poll
+    if (Date.now() < tokenRetryAt) return cb(new Error('token backoff'));
+    waiting = [cb];
+    function done(err) { var w = waiting; waiting = null; for (var i = 0; i < w.length; i++) w[i](err); }
+    xhr('POST', 'https://accounts.spotify.com/api/token',
+      'grant_type=refresh_token&refresh_token=' + encodeURIComponent(rt) + '&client_id=' + encodeURIComponent(sp.clientId),
+      { 'Content-Type': 'application/x-www-form-urlencoded' },
+      function (e, s, t) {
+        var j = null;
+        if (!e && s === 200) { try { j = JSON.parse(t); } catch (er) { j = null; } }
+        if (!j || !j.access_token) {
+          tokenFails++; tokenRetryAt = Date.now() + Math.min(60, Math.pow(2, Math.min(tokenFails - 1, 6))) * 60000;
+          // Only when Spotify itself says the saved token is no good (not when the network is down, which would
+          // throw away the only working token): go back to the one in settings.js.
+          if (!e && s === 400 && /invalid_grant/.test(t || '') && rt !== sp.refreshToken) { store('dash.sp.rt', ''); tokenRetryAt = 0; }
+          return done(e || new Error('token ' + s));
+        }
+        tokenFails = 0; tokenRetryAt = 0;
+        token = j.access_token; tokenExp = Date.now() + ((+j.expires_in || 3600) - 60) * 1000;
+        if (j.refresh_token) { store('dash.sp.rt', j.refresh_token); store('dash.sp.src', sp.refreshToken || ''); }
+        done(null);
+      });
+  }
+  function withToken(cb) { if (token && Date.now() < tokenExp) return cb(null); refreshToken(cb); }
+
+  // Returns {title, artist, album, art, durationMs, progressMs, at, playing, id}
+  // The dashboard and the games' Spotify DJ both ask; answers less than 3.5 s old are shared instead of asking twice.
+  var npLast = null, npAt = 0;
+  function nowPlaying(cb) {
+    if (DEMO) return cb(null, demoTrack());
+    if (npAt && Date.now() - npAt < 3500) {
+      var c = npLast; if (c) { c = JSON.parse(JSON.stringify(c)); c.progressMs += Date.now() - c.at; c.at = Date.now(); if (!c.playing) c.progressMs = npLast.progressMs; }
+      return cb(null, c);
+    }
+    var done0 = cb; cb = function (e, t) { if (!e) { npLast = t; npAt = Date.now(); } done0(e, t); };
+    withToken(function (e) {
+      if (e) return cb(e);
+      // market=from_token leaves out the long list of countries each song is sold in (about half the answer)
+      xhr('GET', 'https://api.spotify.com/v1/me/player/currently-playing?additional_types=episode&market=from_token', null,
+        { Authorization: 'Bearer ' + token }, function (e2, s, t) {
+          if (e2) return cb(e2);
+          if (s === 204 || !t) return cb(null, null);
+          if (s === 401) { token = null; return cb(new Error('auth')); }
+          if (s !== 200) return cb(new Error('HTTP ' + s));
+          try {
+            var j = JSON.parse(t), it = j.item;
+            if (!it) return cb(null, null);
+            var imgs = (it.album && it.album.images) || it.images || [];
+            cb(null, {
+              id: it.id, title: it.name,
+              artist: it.artists ? it.artists.map(function (a) { return a.name; }).join(', ') : (it.show ? it.show.name : ''),
+              album: it.album ? it.album.name : '', art: imgs.length && /^https:\/\//.test(imgs[0].url || '') ? imgs[0].url : null,
+              durationMs: it.duration_ms, progressMs: j.progress_ms || 0, at: Date.now(), playing: !!j.is_playing
+            });
+          } catch (er) { cb(er); }
+        });
+    });
+  }
+
+  // Any Spotify Web API call (the games arcade uses it to start a playlist on a speaker, skip and pause)
+  function spotifyApi(method, path, body, cb) {
+    withToken(function (e) {
+      if (e) return cb(e);
+      xhr(method, 'https://api.spotify.com/v1' + path, body ? JSON.stringify(body) : null,
+        { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, function (e2, s, t) {
+          if (s === 401) token = null;
+          var j = null; try { j = t ? JSON.parse(t) : null; } catch (er) { }
+          cb(e2 || (s >= 400 ? new Error((j && j.error && j.error.message) || ('HTTP ' + s)) : null), j, s);
+        });
+    });
+  }
+
+  // ---------------- Lyrics (LRCLIB, free) ----------------
+  var lyricCache = {};
+  function parseLRC(text) {
+    var out = [], lines = String(text || '').split(/\r?\n/);
+    for (var i = 0; i < lines.length; i++) {
+      var m, re = /\[(\d+):(\d+(?:\.\d+)?)\]/g, times = [], last = 0;
+      while ((m = re.exec(lines[i]))) { times.push((+m[1] * 60 + parseFloat(m[2])) * 1000); last = re.lastIndex; }
+      var txt = lines[i].slice(last).replace(/^\s+|\s+$/g, '');
+      for (var j = 0; j < times.length; j++) out.push({ t: times[j], text: txt });
+    }
+    out.sort(function (a, b) { return a.t - b.t; });
+    return out;
+  }
+  function lyrics(track, cb) {
+    if (!track) return cb(null, null);
+    var key = track.id || (track.artist + '|' + track.title);
+    if (lyricCache[key] !== undefined) return cb(null, lyricCache[key]);
+    var nk = 0; for (var ck in lyricCache) if (lyricCache.hasOwnProperty(ck)) nk++;
+    if (nk > 60) lyricCache = {};   // a long day of music: start the memory over
+    if (DEMO) { lyricCache[key] = { synced: parseLRC(DEMO_LRC) }; return cb(null, lyricCache[key]); }
+    var q = 'track_name=' + encodeURIComponent(track.title) + '&artist_name=' + encodeURIComponent(track.artist.split(',')[0]) +
+      '&album_name=' + encodeURIComponent(track.album || '') + '&duration=' + Math.round((track.durationMs || 0) / 1000);
+    xhr('GET', 'https://lrclib.net/api/get?' + q, null, {}, function (e, s, t) {
+      var res = null;
+      if (!e && s === 200) {
+        try {
+          var j = JSON.parse(t);
+          if (j.instrumental) res = { instrumental: true };
+          else if (j.syncedLyrics) res = { synced: parseLRC(j.syncedLyrics) };
+          else if (j.plainLyrics) res = { plain: j.plainLyrics.split(/\r?\n/) };
+        } catch (er) { }
+      }
+      lyricCache[key] = res;
+      cb(null, res);
+    });
+  }
+
+  // ---------------- Photos ----------------
+  var ph = S.photos || {};
+  function photoList(cb) {
+    if (DEMO) return cb(null, demoPhotos());
+    var list = (ph.urls || []).slice();
+    var albums = ph.googleAlbums || (ph.googleAlbum ? [ph.googleAlbum] : []);
+    var left = albums.length;
+    if (!left) return cb(null, shuffle(list));
+    for (var i = 0; i < albums.length; i++) (function (url) {
+      // Google Photos shared albums: the page lists the photo addresses; we pick them out.
+      xhr('GET', url, null, {}, function (e, s, t) {
+        if (!e && s === 200 && t) {
+          var re = /"(https:\/\/lh3\.googleusercontent\.com\/pw\/[A-Za-z0-9_\-]+)"/g, m, seen = {};
+          while ((m = re.exec(t))) {
+            var base = m[1];
+            if (base.length < 90 || seen[base]) continue;
+            seen[base] = 1;
+            list.push(base + '=w1920-h1080');
+          }
+        }
+        if (--left === 0) cb(null, shuffle(list));
+      });
+    })(albums[i]);
+  }
+  function shuffle(a) { for (var i = a.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)), t = a[i]; a[i] = a[j]; a[j] = t; } return a; }
+
+  // ---------------- Demo content (preview only) ----------------
+  var demoStart = 0;
+  function demoTrack() {
+    if (!demoStart) return null;
+    var dur = 151000, p = Date.now() - demoStart;
+    if (p > dur) { demoStart = 0; return null; }
+    return { id: 'demo1', title: 'Saltwater Lights', artist: 'The Coastal Hours', album: 'Northern Rivers', art: demoArt(),
+      durationMs: dur, progressMs: p, at: Date.now(), playing: true };
+  }
+  var DEMO_LRC = [
+    '[00:00.50] ♪', '[00:06.00]Headlights on the highway, salt still in my hair',
+    '[00:11.50]Radio is humming like it knows I’m almost there', '[00:17.00]Jacarandas falling on a purple afternoon',
+    '[00:22.50]Every street in summer sounds a little like a tune', '[00:28.00]♪',
+    '[00:31.00]And the river keeps on turning', '[00:35.00]And the city keeps on burning bright',
+    '[00:39.50]We were singing on the rooftops', '[00:43.50]Underneath those saltwater lights',
+    '[00:48.50]♪', '[00:52.00]Storm clouds over Moreton, rolling in at four',
+    '[00:57.50]Bare feet on the verandah, thunder at the door', '[01:03.00]Someone puts the footy on, the kettle starts to sing',
+    '[01:08.50]Nothing really happens but it feels like everything', '[01:14.00]♪',
+    '[01:17.00]And the river keeps on turning', '[01:21.00]And the city keeps on burning bright',
+    '[01:25.50]We were singing on the rooftops', '[01:29.50]Underneath those saltwater lights',
+    '[01:34.50]♪', '[01:40.00]Hold on, hold on', '[01:44.00]To the warm part of the night',
+    '[01:48.50]Hold on, hold on', '[01:52.50]Till the morning comes in white', '[01:58.00]♪',
+    '[02:02.00]And the river keeps on turning', '[02:06.00]And the city keeps on burning bright',
+    '[02:10.50]We were singing on the rooftops', '[02:14.50]Underneath those saltwater lights', '[02:20.00]♪'
+  ].join('\n');
+  var artCache = null;
+  function demoArt() {
+    if (artCache) return artCache;
+    var c = document.createElement('canvas'); c.width = c.height = 600;
+    var g = c.getContext('2d');
+    var bg = g.createLinearGradient(0, 0, 0, 600); bg.addColorStop(0, '#1b2350'); bg.addColorStop(0.55, '#a8466a'); bg.addColorStop(1, '#f0a35e');
+    g.fillStyle = bg; g.fillRect(0, 0, 600, 600);
+    g.fillStyle = 'rgba(255,214,160,0.9)'; g.beginPath(); g.arc(300, 360, 120, 0, 6.283); g.fill();
+    for (var i = 0; i < 14; i++) { g.fillStyle = 'rgba(20,24,60,' + (0.5 + i * 0.03) + ')'; g.fillRect(0, 380 + i * 16, 600, 7 + i * 0.6); }
+    g.fillStyle = '#0d1030';
+    var bx = [40, 90, 130, 190, 240, 330, 380, 430, 500, 545], bh = [120, 180, 90, 230, 150, 260, 140, 200, 110, 170];
+    for (i = 0; i < bx.length; i++) g.fillRect(bx[i], 380 - bh[i], 44, bh[i]);
+    g.fillStyle = 'rgba(255,220,150,0.7)';
+    for (i = 0; i < 80; i++) g.fillRect(40 + Math.floor(Math.random() * 520), 160 + Math.floor(Math.random() * 210), 3, 4);
+    g.fillStyle = 'rgba(255,255,255,0.92)'; g.font = '600 34px Manrope, Arial'; g.fillText('THE COASTAL HOURS', 36, 64);
+    g.font = '300 26px Manrope, Arial'; g.fillText('Northern Rivers', 36, 100);
+    artCache = c.toDataURL('image/jpeg', 0.86);
+    return artCache;
+  }
+  var photoCache = null;
+  function demoPhotos() {
+    if (photoCache) return photoCache;
+    var out = [];
+    function scene(draw) { var c = document.createElement('canvas'); c.width = 1600; c.height = 900; draw(c.getContext('2d'), 1600, 900); grain(c.getContext('2d'), 1600, 900); out.push(c.toDataURL('image/jpeg', 0.84)); }
+    function grain(g, w, h) { for (var i = 0; i < 9000; i++) { g.fillStyle = 'rgba(255,255,255,' + (Math.random() * 0.05) + ')'; g.fillRect(Math.random() * w, Math.random() * h, 2, 2); } }
+    function hills(g, w, h, base, amp, col, seed) {
+      g.fillStyle = col; g.beginPath(); g.moveTo(0, h);
+      for (var x = 0; x <= w; x += 10) g.lineTo(x, base + Math.sin(x / 210 + seed) * amp + Math.sin(x / 67 + seed * 3) * amp * 0.25);
+      g.lineTo(w, h); g.fill();
+    }
+    // 1: beach sunset
+    scene(function (g, w, h) {
+      var s = g.createLinearGradient(0, 0, 0, h * 0.62); s.addColorStop(0, '#2a2d5c'); s.addColorStop(0.6, '#d0706a'); s.addColorStop(1, '#f7c27a');
+      g.fillStyle = s; g.fillRect(0, 0, w, h);
+      var sun = g.createRadialGradient(w * 0.62, h * 0.58, 0, w * 0.62, h * 0.58, 260); sun.addColorStop(0, 'rgba(255,236,190,1)'); sun.addColorStop(0.18, 'rgba(255,210,150,0.9)'); sun.addColorStop(1, 'rgba(255,170,120,0)');
+      g.fillStyle = sun; g.fillRect(0, 0, w, h);
+      var sea = g.createLinearGradient(0, h * 0.6, 0, h); sea.addColorStop(0, '#6b4f6e'); sea.addColorStop(1, '#1b2238');
+      g.fillStyle = sea; g.fillRect(0, h * 0.6, w, h * 0.4);
+      for (var i = 0; i < 60; i++) { g.fillStyle = 'rgba(255,215,160,' + (0.5 - i * 0.008) + ')'; g.fillRect(w * 0.62 - 120 + Math.random() * 240 * (1 + i / 30), h * 0.61 + i * 5.5, 60 + Math.random() * 90, 2); }
+      hills(g, w, h, h * 0.78, 18, '#d9b48a', 1); // sand
+      g.fillStyle = '#1a1420'; // two people silhouette
+      g.fillRect(w * 0.28, h * 0.6, 14, 70); g.beginPath(); g.arc(w * 0.28 + 7, h * 0.6 - 10, 11, 0, 6.283); g.fill();
+      g.fillRect(w * 0.3, h * 0.62, 13, 58); g.beginPath(); g.arc(w * 0.3 + 6, h * 0.62 - 9, 10, 0, 6.283); g.fill();
+    });
+    // 2: hinterland morning
+    scene(function (g, w, h) {
+      var s = g.createLinearGradient(0, 0, 0, h); s.addColorStop(0, '#8fb3c9'); s.addColorStop(0.5, '#e9d9b9'); s.addColorStop(1, '#c7c9a8');
+      g.fillStyle = s; g.fillRect(0, 0, w, h);
+      hills(g, w, h, h * 0.45, 40, 'rgba(110,135,140,0.55)', 0.4);
+      hills(g, w, h, h * 0.55, 50, 'rgba(80,110,100,0.7)', 2.1);
+      hills(g, w, h, h * 0.66, 45, 'rgba(55,85,70,0.85)', 4.3);
+      hills(g, w, h, h * 0.8, 30, '#2c4434', 5.9);
+      for (var i = 0; i < 3; i++) { var m = g.createLinearGradient(0, h * (0.5 + i * 0.1), 0, h * (0.58 + i * 0.1)); m.addColorStop(0, 'rgba(255,250,240,0)'); m.addColorStop(0.5, 'rgba(255,250,240,0.35)'); m.addColorStop(1, 'rgba(255,250,240,0)'); g.fillStyle = m; g.fillRect(0, h * (0.5 + i * 0.1), w, h * 0.08); }
+    });
+    // 3: city at night across the river
+    scene(function (g, w, h) {
+      var s = g.createLinearGradient(0, 0, 0, h); s.addColorStop(0, '#0b1026'); s.addColorStop(0.55, '#2b2546'); s.addColorStop(1, '#0a0d18');
+      g.fillStyle = s; g.fillRect(0, 0, w, h);
+      var x = 60;
+      while (x < w - 60) {
+        var bw = 50 + Math.random() * 90, bh = 120 + Math.random() * 330;
+        g.fillStyle = '#121528'; g.fillRect(x, h * 0.62 - bh, bw, bh);
+        for (var wy = h * 0.62 - bh + 10; wy < h * 0.62 - 8; wy += 16) for (var wx = x + 6; wx < x + bw - 8; wx += 12) if (Math.random() < 0.35) { g.fillStyle = 'rgba(255,' + (190 + Math.random() * 50 | 0) + ',120,0.85)'; g.fillRect(wx, wy, 5, 7); }
+        x += bw + 6;
+      }
+      g.fillStyle = '#070912'; g.fillRect(0, h * 0.62, w, h * 0.38);
+      for (var i = 0; i < 400; i++) { g.fillStyle = 'rgba(255,' + (170 + Math.random() * 70 | 0) + ',110,' + (Math.random() * 0.35) + ')'; g.fillRect(Math.random() * w, h * 0.63 + Math.random() * h * 0.3, 20 + Math.random() * 40, 2); }
+      for (i = 0; i < 26; i++) { var bx2 = Math.random() * w, by2 = Math.random() * h * 0.6, r = 20 + Math.random() * 50, b = g.createRadialGradient(bx2, by2, 0, bx2, by2, r); b.addColorStop(0, 'rgba(255,200,140,0.18)'); b.addColorStop(1, 'rgba(255,200,140,0)'); g.fillStyle = b; g.fillRect(bx2 - r, by2 - r, r * 2, r * 2); }
+    });
+    photoCache = out;
+    return out;
+  }
+
+  window.MEDIA = {
+    nowPlaying: nowPlaying, lyrics: lyrics, photoList: photoList, spotifyApi: spotifyApi,
+    spotifyReady: function () { return DEMO || !!(sp.clientId && (sp.refreshToken || store('dash.sp.rt'))); },
+    demoPlay: function () { demoStart = Date.now(); },
+    demoStop: function () { demoStart = 0; }
+  };
+})();

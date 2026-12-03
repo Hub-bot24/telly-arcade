@@ -1,0 +1,1145 @@
+/*
+ * PASSPORT QUEST: learn every country, continent, flag and big city on a spinning 3D globe.
+ * Made for a 7 year old: big tiles, a friendly voice, fun facts, stars, and a passport that fills with stamps.
+ *
+ * Plugs into the arcade (games/arcade.js) as game 'worldquiz'. Data: games/worldquiz/data.js (WQ_DATA),
+ * id map (games/worldquiz/idmap.png: R = country number, G = borders, B = coasts), flags, recorded voice clips.
+ * Remote: arrows choose, OK answers, BACK pauses. Every feature can be switched off in its Settings.
+ * ES5 only (Samsung Tizen).
+ */
+(function () {
+  'use strict';
+  var A = window.ARCADE, D = window.WQ_DATA;
+  if (!A || !D) return;
+  var W = 1920, H = 1080;
+  // the Fire TV build sets window.TELLY_DEVICE = { platform: 'firetv', hifx: true|false } before this file loads
+  var TD = window.TELLY_DEVICE || null;
+  var IS_CUBE = TD ? (TD.platform === 'firetv' && TD.hifx !== false) : /AFT|Android|Silk/i.test(navigator.userAgent || '');
+  var BASE = A.asset('worldquiz/');
+  var esc = A.esc;
+  function get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } }
+  function put(k, v) { try { window.localStorage.setItem(k, v); } catch (e) { } }
+  function shuffle(a) { for (var i = a.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)), t = a[i]; a[i] = a[j]; a[j] = t; } return a; }
+  function pick(a) { return a[Math.floor(Math.random() * a.length)]; }
+  function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+
+  // ------------------------------------------------------------------ settings (every feature switchable)
+  var DEF = { readTiles: 'all', magnifier: true, helper: true, tutorial: true, celebrate: true, locator: true, plane: true, voice: true, facts: true, timer: 'off', second: true, style: 'satellite', labels: true, sayNames: true, spin: true, confetti: true, quality: 'auto', unlockAll: false, music: true };
+  var SET = (function () { var s = {}; try { s = JSON.parse(get('wq.settings') || '{}') || {}; } catch (e) { } for (var k in DEF) if (!s.hasOwnProperty(k)) s[k] = DEF[k]; return s; })();
+  function saveSet() { put('wq.settings', JSON.stringify(SET)); }
+  function enabled() {
+    try { var f = JSON.parse(get('dash.features') || '{}'); if (f.hasOwnProperty('worldquiz')) return !!f.worldquiz; } catch (e) { }
+    var d = (window.DASH_SETTINGS || {}).features || {}; return d.worldquiz !== false;
+  }
+
+  // ------------------------------------------------------------------ data
+  var C = D.countries, BY = {}, Q = [], CITY = {}, CONT = {};
+  for (var i = 0; i < C.length; i++) { C[i].id = i + 1; BY[C[i].c] = C[i]; if (C[i].q) Q.push(C[i]); }
+  for (i = 0; i < D.cities.length; i++) CITY[D.cities[i].id] = D.cities[i];
+  for (i = 0; i < D.continents.length; i++) CONT[D.continents[i].c] = D.continents[i];
+  var LV = D.levels;
+  var CONT_COL = { AF: [255, 176, 60], AN: [200, 235, 255], AS: [255, 90, 120], OC: [60, 220, 150], EU: [90, 160, 255], NA: [255, 120, 210], SA: [190, 255, 90] };
+  var TILEC = ['#ff3d6e', '#3d8bff', '#ffb52e', '#25d98f'], TILERGB = [[255, 61, 110], [61, 139, 255], [255, 181, 46], [37, 217, 143]], SYM = ['★', '●', '▲', '◆'];
+  var GOLD = [255, 222, 89], RED = [255, 59, 59];
+  function theName(e) { return (e.the ? 'the ' : '') + e.n; }
+  function flagUrl(c) { return BASE + 'flags/' + c.toLowerCase() + '.png'; }
+  var RANKS = [[0, 'Rookie explorer'], [10, 'Junior explorer'], [30, 'Adventurer'], [60, 'Navigator'], [100, 'Globetrotter'], [150, 'World expert'], [197, 'World master']];
+
+  // ------------------------------------------------------------------ player progress (stored on the arcade profile)
+  function prog(p) { p = p || S.player; if (!p.wq) p.wq = { stars: {}, stamps: {}, cities: {}, best: 0 }; if (!p.wq.cities) p.wq.cities = {}; return p.wq; }
+  function stampCount(p) { var n = 0, s = prog(p).stamps; for (var k in s) if (s.hasOwnProperty(k) && BY[k] && BY[k].q) n++; return n; }
+  function rank(p) { var n = stampCount(p), r = RANKS[0][1]; for (var i = 0; i < RANKS.length; i++) if (n >= RANKS[i][0]) r = RANKS[i][1]; return r; }
+  function unlocked(li) { if (SET.unlockAll || li === 0) return true; var s = prog().stars[LV[li - 1].id] || 0; return s >= 1; }
+  function totalStars(p) { var s = prog(p).stars, n = 0; for (var k in s) if (s.hasOwnProperty(k)) n += s[k]; return n; }
+
+  // ------------------------------------------------------------------ voice: recorded clips, played one after another
+  var V = { el: null, q: [], cb: null, on: null, n: 0 };
+  // onClip(n) is told when clip number n starts (used to light up each answer tile as it is read out)
+  function say(keys, cb, onClip) {
+    hush(); if (!SET.voice || !keys || !keys.length) { if (cb) later(cb, 400); return; }
+    V.q = keys.slice(); V.cb = cb || null; V.on = onClip || null; V.n = 0; duck(true); vnext();
+  }
+  var ducked = false, duckBase = 0;
+  function duck(on) {
+    try { var b = A.musicBus, ac = A.audio(); if (!b || !ac) return;
+      if (on && !ducked) { duckBase = b.gain.value; ducked = true; b.gain.setTargetAtTime(duckBase * 0.38, ac.currentTime, 0.08); }
+      else if (!on && ducked) { ducked = false; b.gain.setTargetAtTime(duckBase, ac.currentTime, 0.35); }
+    } catch (e) { }
+  }
+  function vnext() {
+    var k = V.q.shift(), on = V.on, n = V.n++;
+    if (on) try { on(k ? n : -1); } catch (e) { }
+    if (!k) { duck(false); V.on = null; var c = V.cb; V.cb = null; if (c) c(); return; }
+    var el = V.el; if (!el) { try { el = V.el = new Audio(); } catch (e) { vnext(); return; } }
+    el.onended = vnext; el.onerror = vnext;
+    el.src = BASE + 'voice/' + k + '.mp3';
+    try { var p = el.play(); if (p && p.catch) p.catch(function () { vnext(); }); } catch (e) { vnext(); }
+  }
+  function hush() { if (V.on) try { V.on(-1); } catch (e) { } V.on = null; V.q = []; V.cb = null; duck(false); if (V.el) { V.el.onended = null; V.el.onerror = null; try { V.el.pause(); } catch (e) { } } }
+  var PRAISE = ['p_y1', 'p_y2', 'p_y3', 'p_y4', 'p_y5', 'p_y6', 'p_y7', 'p_y8'];
+
+  // ------------------------------------------------------------------ sound: synthesised through the arcade's mixer
+  function tn(f, d, ty, v, to, dl) { try { if (A.soundOn && !A.soundOn()) return; A.tone(f, d, ty, v, to, dl); } catch (e) { } }
+  // the arcade's sound pack (games/snd) first, the little synth as a fallback
+  function snd(n, o) { try { return A.play && A.play(n, o); } catch (e) { return false; } }
+  // Passport Quest's own produced sounds (games/snd/wq_*, made by passport-quest/wq_audio.py), then the arcade pack, then the synth
+  var WQS = ['wq_move', 'wq_right', 'wq_wrong', 'wq_whoosh', 'wq_plane', 'wq_stamp', 'wq_star', 'wq_streak', 'wq_fanfare', 'wq_pop', 'qz_tick'];
+  function prime() { for (var i = 0; i < WQS.length; i++) snd(WQS[i], { vol: 0 }); }
+  var FX = {
+    nav: function () { if (!snd('wq_move', { vary: 0.03 }) && !snd('qz_move')) tn(720, 0.06, 'triangle', 0.14); },
+    ok: function () { try { A.sfx.ok(); } catch (e) { } },
+    back: function () { try { A.sfx.back(); } catch (e) { } },
+    pop: function (k) { snd('wq_pop', { rate: 1 + (k || 0) * 0.12, max: 4 }); },
+    whoosh: function () { if (!snd('wq_whoosh') && !snd('qz_spin', { vol: 0.6 })) try { if (A.soundOn()) A.noise(0.7, 0.12, 300, 0, 0.8, 2400); } catch (e) { } },
+    plane: function () { if (!snd('wq_plane')) FX.whoosh(); },
+    right: function () { if (snd('wq_right') || snd('qz_right')) return; var n = [784, 988, 1175, 1568]; for (var i = 0; i < n.length; i++) { tn(n[i], 0.32, 'triangle', 0.18, 0, i * 0.075); tn(n[i] * 2, 0.2, 'sine', 0.05, 0, i * 0.075); } },
+    wrong: function () { if (snd('wq_wrong') || snd('qz_wrong', { vol: 0.7 })) return; tn(330, 0.22, 'sine', 0.16, 250); tn(247, 0.35, 'sine', 0.14, 196, 0.16); },
+    streak: function () { snd('wq_streak'); },
+    star: function (k) { if (snd('wq_star', { rate: [1, 1.122, 1.26][k] || 1 }) || snd('qz_lock', { rate: 1 + k * 0.25 })) return; var b = [1046, 1318, 1568][k] || 1046; tn(b, 0.5, 'triangle', 0.2); },
+    stamp: function () { if (snd('wq_stamp', { vary: 0.05, max: 6 }) || snd('qz_lock', { vary: 0.08, max: 6 })) return; tn(140, 0.18, 'sine', 0.3, 60); },
+    tick: function () { if (!snd('qz_tick')) tn(1400, 0.04, 'square', 0.04); },
+    fanfare: function () { if (snd('wq_fanfare') || snd('qz_fanfare')) return; var n = [523, 659, 784, 1046, 784, 1046, 1318]; for (var i = 0; i < n.length; i++) tn(n[i], 0.34, 'triangle', 0.16, 0, i * 0.13); }
+  };
+  // gentle music: a soft marimba loop on the arcade's music bus
+  var MUSIC = { bpm: 96, play: function (s, t, spb, bus, ac) {
+    if (!SET.music) return;
+    var bar = Math.floor(s / 16) % 4, st = s % 16, roots = [60, 57, 53, 55], r = roots[bar];
+    var arp = [0, 7, 12, 16, 19, 16, 12, 7];
+    if (st % 2 === 0) A.mtone(ac, bus, t, A.note(r + 12 + arp[(st / 2) % 8]), spb * 1.8, 'triangle', 0.08, 3200);
+    if (st === 0 || st === 8) A.mtone(ac, bus, t, A.note(r - 12), spb * 6, 'sine', 0.16, 600);
+    if (st === 6 || st === 14) A.mtone(ac, bus, t, A.note(r + 24 + (st === 6 ? 4 : 7)), spb * 2.5, 'sine', 0.035, 5000);
+  } };
+
+  // ------------------------------------------------------------------ DOM
+  var root = null, glc = null, ov = null, ox = null, halo = null, ui = null, timers = [];
+  function later(fn, ms) { var t = setTimeout(fn, ms); timers.push(t); return t; }
+  function clearTimers() { for (var i = 0; i < timers.length; i++) clearTimeout(timers[i]); timers = []; LENS.on = false; RG = []; }
+  function $(id) { return document.getElementById(id); }
+  function build() {
+    root = document.createElement('div'); root.id = 'wq';
+    root.innerHTML = '<div id="wq-stars"></div><div id="wq-halo"></div><canvas id="wq-gl"></canvas><canvas id="wq-ov" width="1920" height="1080"></canvas><div id="wq-ui"></div><div id="wq-cross"></div>';
+    var ar = $('arcade'); ar.insertBefore(root, $('ar-modal'));
+    glc = $('wq-gl'); ov = $('wq-ov'); ox = ov.getContext('2d'); halo = $('wq-halo'); ui = $('wq-ui');
+    // a TV can drop the WebGL context under memory pressure: keep it restorable and rebuild the globe when it comes back
+    glc.addEventListener('webglcontextlost', function (e) { e.preventDefault(); G.ok = false; }, false);
+    glc.addEventListener('webglcontextrestored', function () { G.dayOk = G.idOk = G.nightOk = G.nightReq = false; G.idImg = null; G.palDirty = true; G.init(); }, false);
+    $('wq-stars').style.backgroundImage = 'url(' + starfield() + ')';
+    G.init();
+  }
+  function starfield() {
+    var c = document.createElement('canvas'); c.width = 960; c.height = 540; var x = c.getContext('2d');
+    var g = x.createRadialGradient(300, 200, 0, 300, 200, 700); g.addColorStop(0, '#0d1a3a'); g.addColorStop(0.6, '#060a1c'); g.addColorStop(1, '#02030a');
+    x.fillStyle = g; x.fillRect(0, 0, 960, 540);
+    var n1 = x.createRadialGradient(780, 420, 0, 780, 420, 360); n1.addColorStop(0, 'rgba(120,60,200,.22)'); n1.addColorStop(1, 'rgba(120,60,200,0)'); x.fillStyle = n1; x.fillRect(0, 0, 960, 540);
+    var n2 = x.createRadialGradient(120, 470, 0, 120, 470, 300); n2.addColorStop(0, 'rgba(30,140,200,.18)'); n2.addColorStop(1, 'rgba(30,140,200,0)'); x.fillStyle = n2; x.fillRect(0, 0, 960, 540);
+    for (var i = 0; i < 700; i++) { var r = Math.random(); x.globalAlpha = 0.25 + Math.random() * 0.75; x.fillStyle = r > 0.92 ? '#ffe9c4' : r > 0.85 ? '#c4dcff' : '#fff'; var s = r > 0.97 ? 1.6 : r > 0.8 ? 1.1 : 0.6; x.beginPath(); x.arc(Math.random() * 960, Math.random() * 540, s, 0, 6.29); x.fill(); }
+    try { return c.toDataURL('image/jpeg', 0.9); } catch (e) { return ''; }
+  }
+
+  // ------------------------------------------------------------------ THE GLOBE (WebGL)
+  var G = {
+    ok: false, lat: -10, lon: 140, tLat: -10, tLon: 140, R: 430, tR: 430, cx: 1300, tcx: 1300, cy: 540, tcy: 540, t: 0, dim: 0, tDim: 0,
+    pal: new Uint8Array(1024), palDirty: true, scale: 1, F: 1 / Math.tan(16 * Math.PI / 180),
+    init: function () {
+      var gl = null, opt = { alpha: true, antialias: true, premultipliedAlpha: true, preserveDrawingBuffer: false };
+      try { gl = glc.getContext('webgl', opt) || glc.getContext('experimental-webgl', opt); } catch (e) { }
+      if (!gl) return; this.gl = gl;
+      var hp = false; try { var f = gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT); hp = f && f.precision > 0; } catch (e) { }
+      var vs = 'attribute vec3 aP;attribute vec2 aUV;uniform mat3 uR;uniform float uD,uF,uAsp;uniform vec2 uOff;varying vec2 vUV;varying vec3 vN,vO;' +
+        'void main(){vec3 p=uR*aP;vN=p;vO=aP;vUV=aUV;float w=uD-p.z;gl_Position=vec4(p.x*uF/uAsp+uOff.x*w,p.y*uF+uOff.y*w,(w-uD)*w,w);}';
+      var fs = (hp ? 'precision highp float;' : 'precision mediump float;') +
+        'uniform sampler2D uDay,uIdN,uIdL,uPal,uSty,uNight;uniform float uT,uStyle,uOut,uDim,uBd,uD,uFx;uniform vec3 uClip;varying vec2 vUV;varying vec3 vN,vO;' +
+        'float hs(vec3 p){p=fract(p*0.3183099+0.1);p*=17.0;return fract(p.x*p.y*p.z*(p.x+p.y+p.z));}' +
+        'float vn(vec3 x){vec3 i=floor(x),f=fract(x);f=f*f*(3.0-2.0*f);return mix(mix(mix(hs(i),hs(i+vec3(1.0,0.0,0.0)),f.x),mix(hs(i+vec3(0.0,1.0,0.0)),hs(i+vec3(1.0,1.0,0.0)),f.x),f.y),mix(mix(hs(i+vec3(0.0,0.0,1.0)),hs(i+vec3(1.0,0.0,1.0)),f.x),mix(hs(i+vec3(0.0,1.0,1.0)),hs(i+vec3(1.0,1.0,1.0)),f.x),f.y),f.z);}' +
+        'float fbm(vec3 p){float a=0.5,s=0.0;for(int i=0;i<5;i++){s+=a*vn(p);p=p*2.03+vec3(1.7,9.2,3.1);a*=0.5;}return s;}' +
+        'vec4 P(vec2 uv){return texture2D(uPal,vec2(texture2D(uIdN,uv).r*(255.0/256.0)+0.5/256.0,0.5));}' +
+        'void main(){if(uClip.z>0.0&&distance(gl_FragCoord.xy,uClip.xy)>uClip.z)discard;vec3 n=normalize(vN);float dm=1.0;vec3 day=texture2D(uDay,vUV).rgb;float id=texture2D(uIdN,vUV).r;vec3 L=texture2D(uIdL,vUV).rgb;' +
+        'vec3 c=day;' +
+        'if(uStyle>0.5){vec3 s=texture2D(uSty,vec2(id*(255.0/256.0)+0.5/256.0,0.5)).rgb;c=id<0.002?mix(day,vec3(0.10,0.38,0.80),0.62)+vec3(0.02,0.05,0.10):mix(day*1.1,s,0.66);}' +
+        'c=mix(c,vec3(1.0),L.g*uBd*0.5);c=mix(c,vec3(0.8,0.93,1.0),L.b*uBd*0.28);' +
+        'vec4 h=texture2D(uPal,vec2(id*(255.0/256.0)+0.5/256.0,0.5));float pu=0.78+0.22*sin(uT*3.6);float edge=0.0;' +
+        // smooth highlight edges: blend the four nearest country texels by hand (bilinear on the lookup), then sharpen
+        'if(uOut>0.5){vec2 ts=vec2(4096.0,2048.0);vec2 pp=vUV*ts-0.5;vec2 fl=floor(pp);vec2 fq=pp-fl;vec2 b0=(fl+0.5)/ts;vec2 tx=vec2(1.0/4096.0,0.0),ty=vec2(0.0,1.0/2048.0);' +
+        'vec4 h00=P(b0),h10=P(b0+tx),h01=P(b0+ty),h11=P(b0+tx+ty);vec4 hb=mix(mix(h00,h10,fq.x),mix(h01,h11,fq.x),fq.y);' +
+        'float am=max(max(h00.a,h10.a),max(h01.a,h11.a));float an=min(min(h00.a,h10.a),min(h01.a,h11.a));' +
+        'vec3 hc=h00.rgb;hc=h10.a>h00.a?h10.rgb:hc;hc=h01.a>max(h00.a,h10.a)?h01.rgb:hc;hc=h11.a>max(max(h00.a,h10.a),h01.a)?h11.rgb:hc;' +
+        'float k=am>0.001?smoothstep(0.3,0.7,hb.a/am):0.0;edge=(am-an)>0.05?clamp(1.0-abs(hb.a/am*2.0-1.0)*1.25,0.0,1.0):0.0;h=vec4(hc,am*k);}' +
+        'c=mix(c*(1.0-uDim*0.55*(1.0-h.a)),h.rgb*(0.75+0.45*pu),h.a*0.8);' +
+        'c=mix(c,vec3(1.0),edge*0.85);' +
+        'vec3 Ls=normalize(vec3(-0.78,0.30,0.55));float dl=dot(n,Ls);' +
+        'if(uFx>0.5){vec3 q=vO*3.4+vec3(uT*0.010,0.0,uT*0.006);float wq=fbm(q*0.6+vec3(4.0,1.0,7.0));float cl=smoothstep(0.50,0.78,fbm(q+vec3(wq*2.2,wq*0.6,-wq*1.4)))*smoothstep(0.05,0.35,abs(vO.y)+0.12)*(1.0-h.a)*(1.0-uDim*0.6)*(0.3+0.7*smoothstep(1.8,3.6,uD));' +
+        'dm=smoothstep(-0.10,0.28,dl);vec3 nt=texture2D(uNight,vUV).rgb;' +
+        'vec3 dayc=mix(c,vec3(1.0),cl*0.85)*(0.36+0.82*max(dl,0.0));vec3 ngt=c*0.06+nt*vec3(1.3,1.0,0.62)*1.5*(1.0-cl)+vec3(0.02,0.03,0.06)*cl;' +
+        'c=mix(ngt,dayc,dm);c=mix(c,h.rgb*(0.75+0.45*pu),h.a*0.6*(1.0-dm));' +
+        'c+=vec3(1.0,0.55,0.25)*pow(max(0.0,1.0-abs(dl+0.02)*7.0),2.0)*0.18*(1.0-h.a);}' +
+        'else{c*=0.42+0.68*max(dl,0.0);}' +
+        'vec3 v=normalize(vec3(0.0,0.0,uD)-n);float fr=pow(1.0-max(dot(n,v),0.0),2.6);c=mix(c,vec3(0.45,0.7,1.0),fr*0.55);' +
+        'if(id<0.002){float sp=pow(max(dot(reflect(-Ls,n),v),0.0),uFx>0.5?60.0:28.0);c+=vec3(1.0,0.92,0.75)*sp*(uFx>0.5?0.45:0.3)*smoothstep(2.2,4.0,uD)*dm;}' +
+        'gl_FragColor=vec4(c,1.0);}';
+      function sh(t, s) { var o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) { try { console.log('wq shader', gl.getShaderInfoLog(o)); } catch (e) { } return null; } return o; }
+      var v = sh(gl.VERTEX_SHADER, vs), f2 = sh(gl.FRAGMENT_SHADER, fs); if (!v || !f2) return;
+      var pr = gl.createProgram(); gl.attachShader(pr, v); gl.attachShader(pr, f2); gl.linkProgram(pr);
+      if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) return;
+      this.pr = pr; gl.useProgram(pr);
+      // sphere
+      var LA = 72, LO = 144, pos = [], uv = [], idx = [];
+      for (var a = 0; a <= LA; a++) { var lat = 90 - a * 180 / LA, cl = Math.cos(lat * Math.PI / 180), sl = Math.sin(lat * Math.PI / 180);
+        for (var b = 0; b <= LO; b++) { var lon = -180 + b * 360 / LO, r = lon * Math.PI / 180; pos.push(cl * Math.sin(r), sl, cl * Math.cos(r)); uv.push(b / LO, a / LA); } }
+      for (a = 0; a < LA; a++) for (b = 0; b < LO; b++) { var p0 = a * (LO + 1) + b, p1 = p0 + LO + 1; idx.push(p0, p1, p0 + 1, p0 + 1, p1, p1 + 1); }
+      this.n = idx.length;
+      function buf(t, d) { var o = gl.createBuffer(); gl.bindBuffer(t, o); gl.bufferData(t, d, gl.STATIC_DRAW); return o; }
+      this.bp = buf(gl.ARRAY_BUFFER, new Float32Array(pos)); this.bu = buf(gl.ARRAY_BUFFER, new Float32Array(uv)); this.bi = buf(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(idx));
+      this.aP = gl.getAttribLocation(pr, 'aP'); this.aUV = gl.getAttribLocation(pr, 'aUV');
+      var U = this.U = {}; ['uR', 'uD', 'uF', 'uAsp', 'uOff', 'uDay', 'uIdN', 'uIdL', 'uPal', 'uSty', 'uT', 'uStyle', 'uOut', 'uDim', 'uBd', 'uNight', 'uFx', 'uClip'].forEach(function (k) { U[k] = gl.getUniformLocation(pr, k); });
+      gl.uniform1i(U.uDay, 0); gl.uniform1i(U.uIdN, 1); gl.uniform1i(U.uIdL, 2); gl.uniform1i(U.uPal, 3); gl.uniform1i(U.uSty, 4); gl.uniform1i(U.uNight, 5);
+      this.tDay = this.tex(0, null, true); this.tIdN = this.tex(1, null, false); this.tIdL = this.tex(2, null, true); this.tPal = this.tex(3, null, false); this.tSty = this.tex(4, null, false); this.tNight = this.tex(5, null, true);
+      // pastel colours for the colourful map style
+      var sty = new Uint8Array(1024);
+      for (var k = 0; k < C.length; k++) { var cc = CONT_COL[C[k].k] || [200, 200, 200], h = (k * 0.618) % 1, j = 0.55 + 0.45 * h;
+        sty[(k + 1) * 4] = Math.min(255, cc[0] * j + 60 * (1 - j)); sty[(k + 1) * 4 + 1] = Math.min(255, cc[1] * j + 70 * (1 - j)); sty[(k + 1) * 4 + 2] = Math.min(255, cc[2] * j + 60 * (1 - j)); sty[(k + 1) * 4 + 3] = 255; }
+      sty[255 * 4] = sty[255 * 4 + 1] = sty[255 * 4 + 2] = 200;
+      gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, this.tSty); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, sty);
+      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, this.tPal); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, this.pal);
+      var self = this, day = new Image(), idm = new Image();
+      day.onload = function () { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, self.tDay); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, day); self.dayOk = true; };
+      idm.onload = function () {
+        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, self.tIdN); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, idm);
+        gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, self.tIdL); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, idm);
+        self.idOk = true; self.idImg = idm;
+      };
+      day.src = BASE + '../../img/earth-day.jpg'; this.loadNight = function () { if (self.nightReq) return; self.nightReq = true; var ni = new Image(); ni.onload = function () { gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, self.tNight); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, ni); self.nightOk = true; }; ni.src = BASE + '../../img/earth-night.jpg'; }; idm.src = BASE + 'idmap.png';
+      gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK); gl.frontFace(gl.CCW);
+      this.ok = true; this.resize();
+    },
+    tex: function (unit, img, linear) {
+      var gl = this.gl, t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t);
+      var f = linear ? gl.LINEAR : gl.NEAREST;
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, f); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, f);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([10, 30, 70, 255]));
+      return t;
+    },
+    // Max effects (night side, city lights, clouds, sun glint): on for the Fire TV Cube, off for the Samsung, or as chosen
+    fx: function () { return SET.quality === 'high' || (SET.quality === 'auto' && IS_CUBE && (TD && TD.hifx ? true : !this.autoLow)); },
+    resize: function () {
+      var q = SET.quality === 'low' || (SET.quality === 'auto' && this.autoLow) ? 0.62 : 1;
+      this.scale = q; glc.width = Math.round(W * q); glc.height = Math.round(H * q);
+      if (this.gl) this.gl.viewport(0, 0, glc.width, glc.height);
+    },
+    dist: function () { var k = (H / 2) * this.F / this.R; return Math.sqrt(k * k + 1); },
+    mat: function (lat, lon) {
+      var la = (lat == null ? this.lat : lat) * Math.PI / 180, lo = -(lon == null ? this.lon : lon) * Math.PI / 180, ca = Math.cos(la), sa = Math.sin(la), co = Math.cos(lo), so = Math.sin(lo);
+      // R = Rx(lat) * Ry(-lon); column-major for GL
+      return [co, sa * so, -ca * so, 0, ca, sa, so, -sa * co, ca * co];
+    },
+    // project lat/lon to screen. returns [x, y, facing] (facing > 0 means on the near side)
+    proj: function (lat, lon, m, alt) {
+      m = m || this.mat(); var la = lat * Math.PI / 180, lo = lon * Math.PI / 180, cl = Math.cos(la), k = 1 + (alt || 0);
+      var x = cl * Math.sin(lo) * k, y = Math.sin(la) * k, z = cl * Math.cos(lo) * k;
+      var px = m[0] * x + m[3] * y + m[6] * z, py = m[1] * x + m[4] * y + m[7] * z, pz = m[2] * x + m[5] * y + m[8] * z;
+      var d = this.dist(), w = d - pz, s = (H / 2) * this.F / w;
+      return [this.cx + px * s, this.cy - py * s, pz - 1 / d];
+    },
+    // what lat/lon is under a screen point (for exploring). null if space.
+    unproj: function (sx, sy) {
+      var d = this.dist(), k = (H / 2) * this.F, X = (sx - this.cx) / k, Y = -(sy - this.cy) / k;
+      // ray from camera (0,0,d) through (X, Y, -1) direction in view space
+      var dx = X, dy = Y, dz = -1, a = dx * dx + dy * dy + dz * dz, b = 2 * dz * d, c = d * d - 1, disc = b * b - 4 * a * c;
+      if (disc < 0) return null; var t = (-b - Math.sqrt(disc)) / (2 * a), px = dx * t, py = dy * t, pz = d + dz * t;
+      var m = this.mat(); // inverse = transpose
+      var x = m[0] * px + m[1] * py + m[2] * pz, y = m[3] * px + m[4] * py + m[5] * pz, z = m[6] * px + m[7] * py + m[8] * pz;
+      return [Math.asin(clamp(y, -1, 1)) * 180 / Math.PI, Math.atan2(x, z) * 180 / Math.PI];
+    },
+    idAt: function (lat, lon) {
+      if (!this.idImg) return 0;
+      if (!this.pk) { this.pk = document.createElement('canvas'); this.pk.width = this.pk.height = 1; this.pkx = this.pk.getContext('2d'); }
+      var x = Math.floor((lon + 180) / 360 * 4096) % 4096, y = clamp(Math.floor((90 - lat) / 180 * 2048), 0, 2047);
+      try { this.pkx.clearRect(0, 0, 1, 1); this.pkx.drawImage(this.idImg, x, y, 1, 1, 0, 0, 1, 1); return this.pkx.getImageData(0, 0, 1, 1).data[0]; } catch (e) { return 0; }
+    },
+    // what is inside the explore crosshair ring: the middle wins, but a teeny tiny country anywhere in the ring beats a big one
+    // (and any land beats ocean), so islands and microstates can be found with the arrows. One small read-back per check.
+    pickRing: function (sx, sy, rad) {
+      if (!this.idImg) return 0;
+      var xy = [], x0 = 1e9, x1 = -1, y0 = 1e9, y1 = -1, k, q;
+      for (k = 0; k < 9; k++) {
+        q = this.unproj(sx + (k ? Math.cos(k * Math.PI / 4) * rad : 0), sy + (k ? Math.sin(k * Math.PI / 4) * rad : 0));
+        if (!q) { xy.push(null); continue; }
+        var x = Math.floor((q[1] + 180) / 360 * 4096) % 4096, y = clamp(Math.floor((90 - q[0]) / 180 * 2048), 0, 2047); xy.push([x, y]);
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      }
+      if (!xy[0]) return 0;
+      if (x1 - x0 > 95 || y1 - y0 > 95) { var c0 = this.unproj(sx, sy); return c0 ? this.idAt(c0[0], c0[1]) : 0; }
+      var w = x1 - x0 + 1, h = y1 - y0 + 1, d;
+      if (!this.pr2) { this.pr2 = document.createElement('canvas'); this.pr2.width = this.pr2.height = 96; this.pr2x = this.pr2.getContext('2d'); }
+      try { this.pr2x.clearRect(0, 0, 96, 96); this.pr2x.drawImage(this.idImg, x0, y0, w, h, 0, 0, w, h); d = this.pr2x.getImageData(0, 0, w, h).data; } catch (e) { return 0; }
+      // every map pixel inside the ring: over the sea, a tiny country (else the most land) in the ring wins; over land, what is under the middle
+      var cx0 = xy[0][0] - x0, cy0 = xy[0][1] - y0, best = d[(cy0 * w + cx0) * 4], tiny = 0, tinyD = 1e9, cnt = {}, top = 0, topN = 0, hx = (x1 - x0) / 2 + 0.5, hy = (y1 - y0) / 2 + 0.5;
+      if (best === 255) best = 0;
+      for (var py = 0; py < h; py++) for (var px = 0; px < w; px++) {
+        var id = d[(py * w + px) * 4]; if (!id || id === 255 || !C[id - 1]) continue;
+        var ux = (px - cx0) / hx, uy = (py - cy0) / hy, dd = ux * ux + uy * uy; if (dd > 1) continue;
+        if (C[id - 1].px < 400) { if (dd < tinyD) { tinyD = dd; tiny = id; } }
+        else if (!best) { cnt[id] = (cnt[id] || 0) + 1; if (cnt[id] > topN) { topN = cnt[id]; top = id; } }
+      }
+      // (over a big country, a tiny one has to be near the middle of the ring, or Italy would keep turning into San Marino)
+      if (tiny && !(best && C[best - 1] && C[best - 1].px < 400) && (!best || tinyD <= 0.16)) best = tiny;
+      if (!best) best = top;
+      return best;
+    },
+    look: function (lat, lon, span, cx, cy) {
+      this.tLat = clamp(lat, -75, 75); this.tLon = lon;
+      // Joel: questions zoomed in too far to tell where you are. Never show less than about 42 degrees of the world,
+      // so the continent and its neighbours stay in view (tiny countries get a ring marker instead).
+      // (max 520 px so the whole globe fits between the top and bottom of the screen and never runs under the answer tiles;
+      // tiny places get the magnifying glass instead of a closer camera)
+      var R = 400 / Math.max(0.01, Math.max(span, 42) * Math.PI / 180);
+      this.tR = clamp(R, 400, 520);
+      if (cx != null) this.tcx = cx; if (cy != null) this.tcy = cy;
+    },
+    // the magnifying glass: the same globe drawn again, much closer, into a round window (scissor + circle clip in the shader)
+    drawLens: function () {
+      var gl = this.gl, U = this.U, L = LENS, q = this.scale, pop = 0.6 + 0.4 * L.a, lr = L.r * pop;
+      var x0 = Math.round((L.x - lr) * q), y0 = Math.round((H - L.y - lr) * q), sz = Math.round(lr * 2 * q);
+      if (sz < 8) return;
+      // camera distance so the middle of the glass shows L.span degrees across (scale at the centre = F * lr / (d - 1))
+      var d = 1 + this.F * (L.span * Math.PI / 180) / 2;
+      gl.enable(gl.SCISSOR_TEST); gl.scissor(x0, y0, sz, sz); gl.viewport(x0, y0, sz, sz); gl.clear(gl.DEPTH_BUFFER_BIT);
+      gl.uniformMatrix3fv(U.uR, false, new Float32Array(this.mat(L.lat, L.lon)));
+      gl.uniform1f(U.uD, d); gl.uniform1f(U.uAsp, 1); gl.uniform2f(U.uOff, 0, 0); gl.uniform1f(U.uFx, 0); gl.uniform1f(U.uDim, 0); gl.uniform1f(U.uBd, 0); gl.uniform1f(U.uStyle, 1);
+      gl.uniform3f(U.uClip, x0 + sz / 2, y0 + sz / 2, sz / 2 - 1);
+      gl.drawElements(gl.TRIANGLES, this.n, gl.UNSIGNED_SHORT, 0);
+      gl.disable(gl.SCISSOR_TEST); gl.viewport(0, 0, glc.width, glc.height); gl.uniform3f(U.uClip, 0, 0, 0); gl.uniform1f(U.uBd, this.idOk ? 1 : 0);
+    },
+    palClear: function () { for (var i = 0; i < 1024; i++) this.pal[i] = 0; this.palDirty = true; },
+    palSet: function (id, rgb, a) { var o = id * 4; this.pal[o] = rgb[0]; this.pal[o + 1] = rgb[1]; this.pal[o + 2] = rgb[2]; this.pal[o + 3] = a == null ? 255 : a; this.palDirty = true; },
+    step: function (dt) {
+      var k = 1 - Math.exp(-dt / 1000 * 2.6), dl = this.tLon - this.lon;
+      while (dl > 180) dl -= 360; while (dl < -180) dl += 360;
+      this.lon += dl * k; this.lat += (this.tLat - this.lat) * k;
+      if (this.lon > 180) this.lon -= 360; if (this.lon < -180) this.lon += 360;
+      this.R += (this.tR - this.R) * k; this.cx += (this.tcx - this.cx) * k; this.cy += (this.tcy - this.cy) * k; this.dim += (this.tDim - this.dim) * k;
+      this.t += dt / 1000;
+    },
+    draw: function () {
+      if (!this.ok) return; var gl = this.gl, U = this.U;
+      gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      if (!this.dayOk) return;
+      if (this.palDirty) { gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, this.tPal); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 256, 1, gl.RGBA, gl.UNSIGNED_BYTE, this.pal); this.palDirty = false; }
+      gl.useProgram(this.pr);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.bp); gl.enableVertexAttribArray(this.aP); gl.vertexAttribPointer(this.aP, 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.bu); gl.enableVertexAttribArray(this.aUV); gl.vertexAttribPointer(this.aUV, 2, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.bi);
+      gl.uniformMatrix3fv(U.uR, false, new Float32Array(this.mat()));
+      gl.uniform1f(U.uD, this.dist()); gl.uniform1f(U.uF, this.F); gl.uniform1f(U.uAsp, W / H);
+      gl.uniform2f(U.uOff, (this.cx - W / 2) / (W / 2), -(this.cy - H / 2) / (H / 2));
+      gl.uniform1f(U.uT, this.t); gl.uniform1f(U.uStyle, SET.style === 'colourful' ? 1 : 0); gl.uniform3f(U.uClip, 0, 0, 0);
+      gl.uniform1f(U.uOut, this.scale < 1 ? 0 : 1); gl.uniform1f(U.uDim, this.dim); gl.uniform1f(U.uBd, this.idOk ? 1 : 0);
+      var fx = this.fx(); if (fx && !this.nightReq) this.loadNight(); gl.uniform1f(U.uFx, fx && this.nightOk ? 1 : 0);
+      gl.drawElements(gl.TRIANGLES, this.n, gl.UNSIGNED_SHORT, 0);
+      if (LENS.a > 0.02) this.drawLens();
+      // halo behind the globe follows size and position (CSS, so it costs nothing)
+      var r = this.R * 1.32;
+      halo.style.width = halo.style.height = Math.round(r * 2) + 'px';
+      halo.style.webkitTransform = halo.style.transform = 'translate(' + Math.round(this.cx - r) + 'px,' + Math.round(this.cy - r) + 'px)';
+    }
+  };
+
+  // ------------------------------------------------------------------ overlay: pins, rings, labels, confetti
+  var MK = [], LB = [], PT = [], RG = [], ovDirty = false, FL = null, FLdone = false;
+  // magnifying glass for teeny tiny places (Vatican, Singapore, Caribbean islands): the globe stays zoomed out so you never get lost,
+  // and a round lens next to it shows the tiny place up close. Setting: magnifier.
+  var LENS = { on: false, a: 0, lat: 0, lon: 0, span: 8, x: 990, y: 300, r: 165, label: '' };
+  function lensOn(ll, span, label, cluster) {
+    if (!SET.magnifier || !G.ok) { LENS.on = false; return; }
+    var same = LENS.on && Math.abs(LENS.lat - ll[0]) < 0.01 && Math.abs(LENS.lon - ll[1]) < 0.01;
+    LENS.on = true; LENS.lat = ll[0]; LENS.lon = ll[1]; LENS.label = label || ''; LENS.cluster = !!cluster;
+    // a group of small neighbours ("where is Belgium?"): fit them all in the glass, each with its own badge
+    LENS.span = cluster ? clamp(span * 1.7 + 3, 9, 20) : clamp(Math.max((span || 0) * 4, 11), 11, 18);
+    if (!same) LENS.a = 0;
+  }
+  function lensOff() { LENS.on = false; }
+  function drawLens(dt, m) {
+    var L = LENS, p = G.proj(L.lat, L.lon, m);
+    // pop in once the camera has arrived over the place, fade out when switched off
+    var arrived = p[2] > 0.3 && Math.abs(p[0] - G.tcx) < 70 && Math.abs(p[1] - G.tcy) < 70;
+    var ta = L.on && arrived ? 1 : 0; if (!L.on) ta = 0;
+    L.a += (ta - L.a) * Math.min(1, dt / 1000 * (ta ? 7 : 10)); if (L.a < 0.02 && !ta) { L.a = 0; return; }
+    var pop = 0.6 + 0.4 * L.a, r = L.r * pop, x = L.x, y = L.y, t = G.t;
+    ox.globalAlpha = Math.min(1, L.a * 1.4);
+    // a soft beam from the place to the glass
+    var dx = x - p[0], dy = y - p[1], dd = Math.sqrt(dx * dx + dy * dy);
+    if (dd > r + 30 && p[2] > 0) {
+      var ang = Math.atan2(dy, dx), be = Math.acos(r / dd);
+      var g = ox.createLinearGradient(p[0], p[1], x, y); g.addColorStop(0, 'rgba(255,222,89,.55)'); g.addColorStop(1, 'rgba(255,222,89,.08)');
+      ox.fillStyle = g; ox.beginPath(); ox.moveTo(p[0], p[1]); ox.lineTo(x + r * Math.cos(ang + Math.PI - be), y + r * Math.sin(ang + Math.PI - be)); ox.lineTo(x + r * Math.cos(ang + Math.PI + be), y + r * Math.sin(ang + Math.PI + be)); ox.closePath(); ox.fill();
+    }
+    // the glass itself is drawn by WebGL underneath: clear anything above it
+    ox.save(); ox.globalCompositeOperation = 'destination-out'; ox.globalAlpha = 1; ox.fillStyle = '#000'; ox.beginPath(); ox.arc(x, y, r, 0, 6.29); ox.fill(); ox.restore();
+    ox.globalAlpha = Math.min(1, L.a * 1.4);
+    // handle, pointing away from the place
+    var ha = dd > 1 ? Math.atan2(dy, dx) : 0.8, hx = Math.cos(ha), hy = Math.sin(ha);
+    ox.lineCap = 'round'; ox.lineWidth = 40; ox.strokeStyle = '#3a2a1a'; ox.beginPath(); ox.moveTo(x + hx * (r + 18), y + hy * (r + 18)); ox.lineTo(x + hx * (r + 110 * pop), y + hy * (r + 110 * pop)); ox.stroke();
+    ox.lineWidth = 26; ox.strokeStyle = '#ff7a3d'; ox.stroke(); ox.lineWidth = 8; ox.strokeStyle = 'rgba(255,255,255,.35)'; ox.beginPath(); ox.moveTo(x + hx * (r + 26) - hy * 5, y + hy * (r + 26) + hx * 5); ox.lineTo(x + hx * (r + 100 * pop) - hy * 5, y + hy * (r + 100 * pop) + hx * 5); ox.stroke(); ox.lineCap = 'butt';
+    // rim
+    var rg = ox.createLinearGradient(x - r, y - r, x + r, y + r); rg.addColorStop(0, '#fff3b0'); rg.addColorStop(0.5, '#ffc93d'); rg.addColorStop(1, '#d98a12');
+    ox.lineWidth = 16; ox.strokeStyle = rg; ox.beginPath(); ox.arc(x, y, r + 8, 0, 6.29); ox.stroke();
+    ox.lineWidth = 3; ox.strokeStyle = 'rgba(255,255,255,.9)'; ox.beginPath(); ox.arc(x, y, r, 0, 6.29); ox.stroke();
+    // glass shine
+    ox.lineWidth = 10; ox.strokeStyle = 'rgba(255,255,255,.28)'; ox.beginPath(); ox.arc(x, y, r - 22, Math.PI * 1.08, Math.PI * 1.42); ox.stroke();
+    if (L.cluster) {
+      // the coloured badges again, inside the glass where they no longer overlap
+      var lm = G.mat(L.lat, L.lon), d = 1 + G.F * (L.span * Math.PI / 180) / 2;
+      for (var bi = 0; bi < MK.length; bi++) {
+        var k = MK[bi]; if (k.kind !== 'badge') continue;
+        var la = k.lat * Math.PI / 180, lo = k.lon * Math.PI / 180, cl = Math.cos(la), X = cl * Math.sin(lo), Y = Math.sin(la), Z = cl * Math.cos(lo);
+        var px = lm[0] * X + lm[3] * Y + lm[6] * Z, py = lm[1] * X + lm[4] * Y + lm[7] * Z, pz = lm[2] * X + lm[5] * Y + lm[8] * Z;
+        if (pz < 1 / d) continue; var sc = r * G.F / (d - pz), bx = x + px * sc, by = y - py * sc;
+        if ((bx - x) * (bx - x) + (by - y) * (by - y) > (r - 20) * (r - 20)) continue;
+        badge(bx, by, k.color, k.sym);
+      }
+      ox.globalAlpha = 1; return;
+    }
+    // the exact spot, pulsing in the middle of the glass
+    var rr = 16 + 5 * Math.sin(t * 5); ox.lineWidth = 5; ox.strokeStyle = '#ffde59'; ox.beginPath(); ox.arc(x, y, rr, 0, 6.29); ox.stroke();
+    ox.globalAlpha *= 0.4; ox.beginPath(); ox.arc(x, y, rr + 12 + 10 * ((t * 1.4) % 1), 0, 6.29); ox.stroke(); ox.globalAlpha = Math.min(1, L.a * 1.4);
+    if (L.label) { ox.font = '800 34px Manrope, sans-serif'; ox.textAlign = 'center'; ox.lineJoin = 'round'; ox.lineWidth = 9; ox.strokeStyle = 'rgba(4,8,24,.9)'; ox.strokeText(L.label, x, y + r + 58); ox.fillStyle = '#fff'; ox.fillText(L.label, x, y + r + 58); }
+    ox.globalAlpha = 1;
+  }
+  // celebration shockwaves that ripple out from a place on the globe
+  function ripple(ll, col, n) { if (!SET.celebrate) return; for (var i = 0; i < (n || 3); i++) RG.push({ lat: ll[0], lon: ll[1], t: -i * 0.18, c: col || '#3dff8c' }); }
+  function drawRipples(dt, m) {
+    for (var i = RG.length - 1; i >= 0; i--) {
+      var q = RG[i]; q.t += dt / 1000; if (q.t > 1.3) { RG.splice(i, 1); continue; } if (q.t < 0) continue;
+      var p = G.proj(q.lat, q.lon, m); if (p[2] < 0.05) continue;
+      var u = q.t / 1.3, e = 1 - Math.pow(1 - u, 3);
+      ox.globalAlpha = (1 - u) * 0.9; ox.lineWidth = 14 * (1 - u) + 2; ox.strokeStyle = q.c; ox.beginPath(); ox.arc(p[0], p[1], 20 + e * 260, 0, 6.29); ox.stroke();
+    }
+    ox.globalAlpha = 1;
+  }
+  // the little plane: flies a great-circle arc from the last place to the next, leaving a dotted trail
+  function v3(ll) { var la = ll[0] * Math.PI / 180, lo = ll[1] * Math.PI / 180; return [Math.cos(la) * Math.sin(lo), Math.sin(la), Math.cos(la) * Math.cos(lo)]; }
+  function slerp(a, b, om, t) { if (om < 1e-4) return a; var s0 = Math.sin((1 - t) * om) / Math.sin(om), s1 = Math.sin(t * om) / Math.sin(om); return [a[0] * s0 + b[0] * s1, a[1] * s0 + b[1] * s1, a[2] * s0 + b[2] * s1]; }
+  function ll3(v) { return [Math.asin(clamp(v[1], -1, 1)) * 180 / Math.PI, Math.atan2(v[0], v[2]) * 180 / Math.PI]; }
+  function flyPlane(from, to) {
+    if (!SET.plane) return; var a = v3(from), b = v3(to), om = Math.acos(clamp(a[0] * b[0] + a[1] * b[1] + a[2] * b[2], -1, 1));
+    if (om < 0.14) return; FX.plane(); FL = { a: a, b: b, om: om, t: 0, dur: clamp(om * 1400, 1300, 2600), fade: 1 };
+  }
+  function drawPlane(dt, m) {
+    var f = FL; f.t += dt; var u = Math.min(1, f.t / f.dur); u = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
+    if (f.t > f.dur) { f.fade -= dt / 1400; if (f.fade <= 0) { FL = null; ovDirty = true; return; } }
+    var n = 40, last = null, head = null, prev = null, alt = Math.min(0.14, f.om * 0.06);
+    for (var i = 0; i <= n; i++) {
+      var s = u * i / n, ll = ll3(slerp(f.a, f.b, f.om, s)), p = G.proj(ll[0], ll[1], m, alt * Math.sin(Math.PI * s));
+      if (i === n) { head = p; prev = last; }
+      last = p; if (p[2] < 0 || i === n) continue;
+      if (i % 2) continue; ox.globalAlpha = f.fade * (0.35 + 0.65 * i / n); ox.fillStyle = 'rgba(255,214,110,.35)'; ox.beginPath(); ox.arc(p[0], p[1], 11, 0, 6.29); ox.fill(); ox.fillStyle = '#fff6d8'; ox.beginPath(); ox.arc(p[0], p[1], 5.5, 0, 6.29); ox.fill();
+    }
+    if (head && prev && head[2] > -0.02 && f.t <= f.dur + 200) {
+      var ang = Math.atan2(head[1] - prev[1], head[0] - prev[0]);
+      ox.globalAlpha = 1; ox.save(); ox.translate(head[0], head[1]); ox.rotate(ang + Math.PI / 4);
+      ox.font = '58px sans-serif'; ox.textAlign = 'center'; ox.textBaseline = 'middle'; ox.shadowColor = 'rgba(0,0,0,.6)'; ox.shadowBlur = 12; ox.fillText('\u2708\uFE0F', 0, 0); ox.restore();
+      ox.textBaseline = 'alphabetic';
+    }
+    ox.globalAlpha = 1;
+  }
+  function drawOverlay(dt) {
+    if (!MK.length && !LB.length && !PT.length && !RG.length && !FL && !ovDirty && !LENS.a && !(S.screen === 'explore') && !(S.screen === 'q')) return;
+    ox.clearRect(0, 0, W, H); ovDirty = false;
+    var m = G.mat(), t = G.t, i, p;
+    // labels
+    for (i = 0; i < LB.length; i++) {
+      var l = LB[i]; p = G.proj(l.lat, l.lon, m); if (p[2] < 0.06) continue;
+      var a = clamp((p[2] - 0.06) * 6, 0, 1) * (l.a == null ? 1 : l.a);
+      ox.globalAlpha = a; ox.font = (l.b ? '800 ' : '700 ') + (l.size || 30) + 'px Manrope, sans-serif'; ox.textAlign = 'center';
+      ox.lineWidth = l.b ? 9 : 6; ox.strokeStyle = 'rgba(4,8,24,.85)'; ox.lineJoin = 'round'; ox.strokeText(l.text, p[0], p[1] + (l.dy || 0)); ox.fillStyle = l.color || '#fff'; ox.fillText(l.text, p[0], p[1] + (l.dy || 0));
+    }
+    ox.globalAlpha = 1;
+    if (RG.length) drawRipples(dt, m);
+    if (FL && (LENS.on || LENS.a)) { drawPlane(dt, m); FLdone = true; } else FLdone = false;
+    if (LENS.on || LENS.a) drawLens(dt, m);
+    // markers
+    var placed = [];
+    for (i = 0; i < MK.length; i++) {
+      var k = MK[i]; p = G.proj(k.lat, k.lon, m); if (p[2] < 0.02) continue;
+      var col = k.color || '#ffde59';
+      if (k.kind === 'ring') {
+        var rr = 22 + 8 * Math.sin(t * 4 + i); ox.lineWidth = 6; ox.strokeStyle = col; ox.beginPath(); ox.arc(p[0], p[1], rr, 0, 6.29); ox.stroke();
+        ox.globalAlpha = 0.35; ox.beginPath(); ox.arc(p[0], p[1], rr + 16 + 10 * ((t * 1.5) % 1), 0, 6.29); ox.stroke(); ox.globalAlpha = 1;
+        if (k.sym) badge(p[0], p[1] - rr - 34, col, k.sym);
+      } else if (k.kind === 'badge') { badge(p[0], p[1], col, k.sym); ox.globalAlpha = 1;
+      } else if (k.kind === 'dot') { if (p[1] > 940 || p[1] < 120) continue; var clash = false; for (var u = 0; u < placed.length; u++) if (Math.abs(placed[u][0] - p[0]) < 120 && Math.abs(placed[u][1] - p[1]) < 34) clash = true; if (clash) continue; placed.push(p); ox.fillStyle = '#fff'; ox.beginPath(); ox.arc(p[0], p[1], 6, 0, 6.29); ox.fill(); ox.font = '700 24px Manrope, sans-serif'; ox.textAlign = 'left'; ox.lineWidth = 6; ox.strokeStyle = 'rgba(4,8,24,.8)'; ox.strokeText(k.label, p[0] + 12, p[1] + 8); ox.fillStyle = '#fff'; ox.fillText(k.label, p[0] + 12, p[1] + 8);
+      } else {
+        // pin: bouncing drop with a symbol
+        var bob = Math.sin(t * 3 + i) * 5, y = p[1] - 18 + bob;
+        ox.fillStyle = 'rgba(0,0,0,.35)'; ox.beginPath(); ox.ellipse ? ox.ellipse(p[0], p[1] + 4, 12, 5, 0, 0, 6.29) : ox.arc(p[0], p[1] + 4, 8, 0, 6.29); ox.fill();
+        ox.fillStyle = col; ox.beginPath(); ox.moveTo(p[0], p[1]); ox.bezierCurveTo(p[0] - 30, y - 30, p[0] - 30, y - 72, p[0], y - 72); ox.bezierCurveTo(p[0] + 30, y - 72, p[0] + 30, y - 30, p[0], p[1]); ox.fill();
+        ox.lineWidth = 4; ox.strokeStyle = 'rgba(255,255,255,.9)'; ox.stroke();
+        ox.fillStyle = '#fff'; ox.font = '800 30px Manrope, sans-serif'; ox.textAlign = 'center'; ox.fillText(k.sym || '', p[0], y - 38);
+        if (k.label) { ox.font = '800 30px Manrope, sans-serif'; ox.lineWidth = 8; ox.strokeStyle = 'rgba(4,8,24,.85)'; ox.strokeText(k.label, p[0], p[1] + 42); ox.fillStyle = '#fff'; ox.fillText(k.label, p[0], p[1] + 42); }
+      }
+    }
+    if (FL && !FLdone) drawPlane(dt, m);
+    if (SET.locator && (S.screen === 'q' || S.screen === 'explore') && !(S.big && !S.done)) locator(m);
+    // particles
+    var g = dt / 1000;
+    for (i = PT.length - 1; i >= 0; i--) {
+      var q = PT[i]; q.life -= g; if (q.life <= 0) { PT.splice(i, 1); continue; }
+      q.vy += (q.grav || 900) * g; q.x += q.vx * g; q.y += q.vy * g; q.r += q.vr * g;
+      ox.globalAlpha = Math.min(1, q.life * 2); ox.fillStyle = q.c;
+      if (q.star) { star(q.x, q.y, q.s, q.r); }
+      else { ox.save(); ox.translate(q.x, q.y); ox.rotate(q.r); ox.fillRect(-q.s, -q.s * 0.45, q.s * 2, q.s * 0.9); ox.restore(); }
+    }
+    ox.globalAlpha = 1;
+  }
+  // "you are here" mini globe in the corner: the whole Earth, turned the same way, with the view marked on it
+  var LOC = { x: 165, y: 255, r: 92 };
+  function locator(m) {
+    if (!land) loadLand();
+    var x = LOC.x, y = LOC.y, r = LOC.r, t = G.t;
+    if (S.screen === 'explore') { x = 165; y = 940; }
+    var g = ox.createRadialGradient(x - r * 0.3, y - r * 0.35, r * 0.1, x, y, r * 1.35);
+    g.addColorStop(0, 'rgba(90,170,255,.35)'); g.addColorStop(0.7, 'rgba(40,100,255,.18)'); g.addColorStop(1, 'rgba(40,100,255,0)');
+    ox.fillStyle = g; ox.beginPath(); ox.arc(x, y, r * 1.35, 0, 6.29); ox.fill();
+    ox.fillStyle = '#0d2f74'; ox.beginPath(); ox.arc(x, y, r, 0, 6.29); ox.fill();
+    ox.lineWidth = 3; ox.strokeStyle = 'rgba(255,255,255,.55)'; ox.stroke();
+    // land, same turn as the big globe (orthographic), redrawn only when the globe has turned
+    if (!LOC.cv) { LOC.cv = document.createElement('canvas'); LOC.cv.width = LOC.cv.height = r * 2 + 4; LOC.cx = LOC.cv.getContext('2d'); LOC.la = 999; }
+    if (Math.abs(LOC.la - G.lat) > 0.4 || Math.abs(LOC.lo - G.lon) > 0.4 || LOC.n !== fine.length) {
+      LOC.la = G.lat; LOC.lo = G.lon; LOC.n = fine.length; var q = LOC.cx, o = r + 2; q.clearRect(0, 0, o * 2, o * 2);
+      var la0 = G.lat * Math.PI / 180, cs = Math.cos(la0), sn = Math.sin(la0);
+      for (var i = 0; i < fine.length; i++) {
+        var la = fine[i][0] * Math.PI / 180, lo = (fine[i][1] - G.lon) * Math.PI / 180, cl = Math.cos(la);
+        var X = cl * Math.sin(lo), Y = Math.sin(la), Z = cl * Math.cos(lo), Y2 = Y * cs - Z * sn, Z2 = Y * sn + Z * cs;
+        if (Z2 < 0) continue; var sh = 0.55 + 0.45 * Z2;
+        q.fillStyle = 'rgb(' + Math.round(120 * sh) + ',' + Math.round(225 * sh) + ',' + Math.round(150 * sh) + ')';
+        q.fillRect(o + X * r - 1.3, o - Y2 * r - 1.3, 2.6, 2.6);
+      }
+    }
+    ox.drawImage(LOC.cv, x - r - 2, y - r - 2);
+    // the part the big globe shows: a glowing circle in the middle
+    var vis = Math.min(1, (H / 2) / G.R), vr = Math.max(9, r * vis);
+    ox.lineWidth = 4; ox.strokeStyle = '#ffde59'; ox.beginPath(); ox.arc(x, y, vr, 0, 6.29); ox.stroke();
+    ox.fillStyle = '#ffde59'; ox.beginPath(); ox.arc(x, y, 5 + Math.sin(t * 5) * 1.5, 0, 6.29); ox.fill();
+    // name of the continent we're looking at
+    // (reading a pixel back from the id map stalls the GPU, so only when the globe has really turned, and never during a question)
+    var k = null;
+    if (S.screen === 'q' && S.q) { var tq = S.q.e || (S.q.city && BY[S.q.city.c]); if (tq) k = tq.k; else if (S.q.k) k = S.q.k.c; }
+    else { if (LOC.kla == null || !G.idImg || Math.abs(LOC.kla - G.lat) > 0.4 || Math.abs(LOC.klo - G.lon) > 0.4) { LOC.kla = G.lat; LOC.klo = G.lon; var id = G.idAt(G.lat, G.lon); LOC.kk = id > 0 && id < 255 ? C[id - 1].k : null; } k = LOC.kk; }
+    var nm = k && CONT[k] ? CONT[k].n : 'Ocean';
+    if (nm !== LOC.nm) { LOC.nm = nm; }
+    ox.font = '800 22px Manrope, sans-serif'; ox.textAlign = 'center'; ox.lineWidth = 6; ox.strokeStyle = 'rgba(4,8,24,.85)';
+    if (S.screen === 'q' && S.q && S.q.kind === 'cont' && !S.done) nm = 'Where?';
+    ox.strokeText(nm, x, y - r - 14); ox.fillStyle = '#fff'; ox.fillText(nm, x, y - r - 14);
+  }
+  function badge(x, y, col, s) { ox.fillStyle = col; ox.beginPath(); ox.arc(x, y, 24, 0, 6.29); ox.fill(); ox.lineWidth = 4; ox.strokeStyle = '#fff'; ox.stroke(); ox.fillStyle = '#fff'; ox.font = '800 26px Manrope, sans-serif'; ox.textAlign = 'center'; ox.fillText(s, x, y + 9); }
+  function star(x, y, s, r) { ox.save(); ox.translate(x, y); ox.rotate(r); ox.beginPath(); for (var i = 0; i < 10; i++) { var a = i * Math.PI / 5 - Math.PI / 2, d = i % 2 ? s * 0.45 : s; ox.lineTo(Math.cos(a) * d, Math.sin(a) * d); } ox.closePath(); ox.fill(); ox.restore(); }
+  function confetti(x, y, n, big) {
+    if (!SET.confetti) return;
+    var cols = ['#ff3d6e', '#3d8bff', '#ffb52e', '#25d98f', '#b48cff', '#fff', '#7af7ff'];
+    for (var i = 0; i < n; i++) { var a = Math.random() * Math.PI * 2, v = (big ? 500 : 300) + Math.random() * (big ? 900 : 500);
+      PT.push({ x: x, y: y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - (big ? 500 : 300), r: Math.random() * 6, vr: (Math.random() - 0.5) * 14, s: 6 + Math.random() * 9, c: pick(cols), life: 1.4 + Math.random() * 1.2, star: Math.random() < 0.3 }); }
+    if (PT.length > 400) PT.splice(0, PT.length - 400);
+  }
+  function sparkle(x, y) { if (!SET.confetti) return; for (var i = 0; i < 26; i++) { var a = Math.random() * 6.29, v = 120 + Math.random() * 260; PT.push({ x: x, y: y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, grav: 60, r: 0, vr: 3, s: 7 + Math.random() * 8, c: pick(['#ffe066', '#fff', '#ffd1f0']), life: 0.7 + Math.random() * 0.6, star: true }); } }
+
+  // ------------------------------------------------------------------ game state
+  var S = { screen: 'title', player: null };
+  function players() { return A.profiles(); }
+  function setPlayer(p) { S.player = p; put('wq.player', p.id); }
+
+  // ---------- TITLE ----------
+  var TITLE_OPTS = [{ id: 'play', t: 'Go on a quest', s: 'Levels from continents to every country' }, { id: 'explore', t: 'Explore the globe', s: 'Spin the world and discover places' }, { id: 'passport', t: 'My passport', s: 'Every stamp you have collected' }, { id: 'settings', t: 'Settings', s: 'Voice, facts, timer, map style and more' }];
+  function title() {
+    S.screen = 'title'; S.ti = S.ti || 1; clearTimers(); hush(); MK = []; LB = []; FL = null; ovDirty = true;
+    G.palClear(); G.tDim = 0; G.look(-12, 135, 200, 1290, 560); G.tR = 470;
+    S.spin = true; render();
+  }
+  function renderTitle() {
+    var p = S.player, h = '<div class="wq-title"><div class="wq-eyebrow">The telly arcade presents</div><div class="wq-logo">Passport <i>Quest</i></div><div class="wq-tag">Learn every country in the whole wide world</div></div>';
+    h += '<div class="wq-tmenu">';
+    h += '<div class="wq-trow wq-player' + (S.ti === 0 ? ' sel' : '') + '"><span class="wq-av" style="' + avStyle(p) + '">' + (p.avatar ? '' : esc(p.name.charAt(0))) + '</span><span class="wq-pn"><em>‹</em>' + esc(p.name) + '<em>›</em><small>' + rank(p) + ' · ' + stampCount(p) + ' stamps · ' + totalStars(p) + ' ★</small></span></div>';
+    for (var i = 0; i < TITLE_OPTS.length; i++) { var o = TITLE_OPTS[i]; h += '<div class="wq-trow' + (S.ti === i + 1 ? ' sel' : '') + '"><b>' + o.t + '</b><small>' + o.s + '</small></div>'; }
+    h += '</div><div class="wq-hints"><b>▲ ▼</b>choose<b>◀ ▶</b>change player<b>OK</b>go<b>BACK</b>arcade</div>';
+    ui.innerHTML = h;
+  }
+  function avStyle(p) { return p.avatar ? 'background-image:url(' + A.asset(p.avatar) + ');border-color:' + p.color : 'background:' + p.color; }
+  function inTitle(a) {
+    var n = TITLE_OPTS.length + 1;
+    if (a === 'U') { S.ti = (S.ti + n - 1) % n; FX.nav(); }
+    else if (a === 'D') { S.ti = (S.ti + 1) % n; FX.nav(); }
+    else if ((a === 'L' || a === 'R') && S.ti === 0) { var l = players(), j = l.indexOf(S.player); setPlayer(l[(j + (a === 'R' ? 1 : l.length - 1)) % l.length]); FX.nav(); }
+    else if (a === 'A' || a === 'X' || a === 'START') {
+      FX.ok(); var id = S.ti === 0 ? 'play' : TITLE_OPTS[S.ti - 1].id;
+      if (id === 'play') levels(); else if (id === 'explore') explore(); else if (id === 'passport') passport(); else settings();
+      return;
+    } else if (a === 'BACK' || a === 'B') { FX.back(); quit(); return; }
+    else return;
+    renderTitle();
+  }
+
+  // ---------- LEVELS ----------
+  function levels() {
+    S.screen = 'levels'; clearTimers(); hush(); MK = []; LB = []; FL = null; ovDirty = true; G.palClear();
+    if (S.li == null) { S.li = 0; for (var i = 0; i < LV.length; i++) if (unlocked(i)) S.li = i; }
+    G.look(0, G.tLon, 200, 960, 1250); G.tR = 760; G.tDim = 0;
+    render();
+  }
+  function renderLevels() {
+    var p = S.player, h = '<div class="wq-lvtop"><div class="wq-eyebrow">' + esc(p.name) + ' · ' + rank(p) + '</div><div class="wq-h1">Choose your quest</div></div><div class="wq-lvgrid">';
+    for (var i = 0; i < LV.length; i++) {
+      var l = LV[i], st = prog().stars[l.id] || 0, un = unlocked(i);
+      h += '<div class="wq-lv' + (i === S.li ? ' sel' : '') + (un ? '' : ' locked') + (st === 3 ? ' gold' : '') + '"><span class="wq-lvi">' + (un ? l.icon : '🔒') + '</span><span class="wq-lvn">' + (i + 1) + '. ' + esc(l.name) + '</span><span class="wq-lvs">' + stars(st) + '</span></div>';
+    }
+    h += '</div><div class="wq-hints"><b>◀ ▶ ▲ ▼</b>choose<b>OK</b>play<b>BACK</b>back</div>';
+    ui.innerHTML = h;
+  }
+  function stars(n) { var s = ''; for (var i = 0; i < 3; i++) s += '<i class="' + (i < n ? 'on' : '') + '">★</i>'; return s; }
+  function inLevels(a) {
+    var c = 4;
+    if (a === 'L') S.li = (S.li + LV.length - 1) % LV.length; else if (a === 'R') S.li = (S.li + 1) % LV.length;
+    else if (a === 'U') S.li = (S.li + LV.length - c) % LV.length; else if (a === 'D') S.li = (S.li + c) % LV.length;
+    else if (a === 'A' || a === 'X' || a === 'START') { if (!unlocked(S.li)) { FX.wrong(); A.toast('Get a star on the level before to unlock this one'); return; } FX.ok(); startLevel(S.li); return; }
+    else if (a === 'BACK' || a === 'B') { FX.back(); title(); return; }
+    else return;
+    FX.nav(); renderLevels();
+  }
+
+  // ---------- QUESTIONS ----------
+  function pool(name) {
+    var out = [], i;
+    if (name === 'city1' || name === 'cityall') { for (i = 0; i < D.cities.length; i++) if (name === 'cityall' || D.cities[i].t === 1) out.push(D.cities[i]); return out; }
+    for (i = 0; i < Q.length; i++) {
+      var e = Q[i], ok = name === 'all' || (name === 'tier1' && e.t === 1) || (name === 'tier2' && e.t === 2) || (name === 'tier12' && e.t <= 2) ||
+        (name === e.k) || (name === 'NASA' && (e.k === 'NA' || e.k === 'SA')) || (name === 'tiny' && e.px < 400);
+      if (ok) out.push(e);
+    }
+    return out;
+  }
+  // targets: things not yet stamped come first, with a little shuffle
+  function choose(list, n, isCity) {
+    var st = isCity ? prog().cities : prog().stamps, a = shuffle(list.slice(0));
+    a.sort(function (x, y) { return (st[isCity ? x.id : x.c] ? 1 : 0) - (st[isCity ? y.id : y.c] ? 1 : 0) + (Math.random() - 0.5) * 0.9; });
+    return a.slice(0, n);
+  }
+  function startLevel(li) {
+    var L = LV[li], q = [], i;
+    S.L = L; S.li = li; S.qi = 0; S.tl = 0; S.tinySaid = 0; S.stampHtml = null; S.score = 0; S.right = 0; S.streak = 0; S.best = 0; S.newStamps = [];
+    if (L.kind === 'cont') { var cs = shuffle(D.continents.slice(0)); for (i = 0; i < cs.length; i++) q.push({ kind: 'cont', k: cs[i] }); }
+    else if (L.kind === 'city') { var cp = choose(pool(L.pool), L.n, true); for (i = 0; i < cp.length; i++) q.push({ kind: pick(['cityfind', 'citywhich', 'citycountry']), city: cp[i] }); }
+    else {
+      var P = pool(L.pool), ts = choose(P, L.n);
+      for (i = 0; i < ts.length; i++) {
+        var kind = L.kind;
+        if (kind === 'mix') kind = pick(['country', 'country', 'flag', 'capital']);
+        if (kind === 'country') kind = ts[i].px < 400 ? 'name' : pick(['name', 'find']);
+        if (kind === 'flag') kind = pick(['flag', 'flag', 'flagpick']);
+        q.push({ kind: kind, e: ts[i], pool: P });
+      }
+      // start gently: the biggest (easiest to see) of the first three goes first
+      var bi = 0; for (i = 1; i < Math.min(3, q.length); i++) if (q[i].e && q[bi].e && q[i].e.px > q[bi].e.px) bi = i;
+      if (bi) { var tq = q[0]; q[0] = q[bi]; q[bi] = tq; }
+      if (L.kind === 'mix') { var cc = choose(pool('cityall'), 3, true); for (i = 0; i < cc.length && q.length > 3; i++) q[q.length - 1 - i] = { kind: pick(['cityfind', 'citycountry']), city: cc[i] }; shuffle(q); }
+    }
+    S.qs = q; S.screen = 'q'; S.wait = true;
+    say(['p_ready']); MUSIC_ON(); later(function () { ask(); }, 900);
+  }
+  function MUSIC_ON() { try { if (SET.music) A.music(A.play ? { track: 'mu_wq', bpm: 104, play: function () { } } : MUSIC, 96); else A.musicStop(); } catch (e) { } }
+  function others(e, P, n, near) {
+    // n distractor countries: near ones (neighbours) or from the level's pool
+    var c = [], i, seen = {}; seen[e.c] = 1;
+    // flags that are the same picture to a child's eye never sit side by side (Chad and Romania, Indonesia and Monaco, the Netherlands and Luxembourg)
+    var twin = LOOKALIKE[e.c]; if (twin) seen[twin] = 1;
+    var src = near || P.length < 8 ? (e.nb || []).map(function (x) { return BY[x]; }) : shuffle(P.slice(0));
+    // early levels: only big, easy-to-see neighbours as the other choices
+    var minPx = S.li != null && S.li < 5 ? 300 : 60;
+    if (near) src = src.filter(function (o) { return o && o.px >= minPx; }).slice(0, 7);
+    shuffle(src);
+    for (i = 0; i < src.length && c.length < n; i++) if (src[i] && !seen[src[i].c]) { seen[src[i].c] = 1; c.push(src[i]); }
+    var all = shuffle(Q.slice(0));
+    for (i = 0; c.length < n && i < all.length; i++) if (!seen[all[i].c] && all[i].k === e.k) { seen[all[i].c] = 1; c.push(all[i]); }
+    return c;
+  }
+  var LOOKALIKE = { TD: 'RO', RO: 'TD', ID: 'MC', MC: 'ID', NL: 'LU', LU: 'NL' };
+  function centreOf(pts) {
+    var x = 0, y = 0, z = 0, i;
+    for (i = 0; i < pts.length; i++) { var la = pts[i][0] * Math.PI / 180, lo = pts[i][1] * Math.PI / 180; x += Math.cos(la) * Math.sin(lo); y += Math.sin(la); z += Math.cos(la) * Math.cos(lo); }
+    var lat = Math.atan2(y, Math.sqrt(x * x + z * z)) * 180 / Math.PI, lon = Math.atan2(x, z) * 180 / Math.PI, sp = 0;
+    for (i = 0; i < pts.length; i++) sp = Math.max(sp, gc([lat, lon], pts[i]));
+    return [lat, lon, sp * 2];
+  }
+  function gc(a, b) { var r = Math.PI / 180, s = Math.pow(Math.sin((b[0] - a[0]) * r / 2), 2) + Math.cos(a[0] * r) * Math.cos(b[0] * r) * Math.pow(Math.sin((b[1] - a[1]) * r / 2), 2); return 2 * Math.asin(Math.sqrt(Math.min(1, s))) / r; }
+  function contIds(k) { var o = []; for (var i = 0; i < C.length; i++) if (C[i].k === k) o.push(C[i].id); return o; }
+  var GX = 700; // globe centre during questions
+
+  function ask() {
+    clearTimers(); hush(); MK = []; LB = []; FL = null; ovDirty = true; G.palClear(); G.tDim = 0; G.tcy = 540;
+    var q = S.qs[S.qi]; S.q = q; S.fact = null; S.wait = false; var from = [G.tLat, G.tLon]; S.sel = 0; S.tried = {}; S.done = false; S.t0 = Date.now();
+    var tiles = [], voice = [], text = '', big = null, i, e = q.e, tiny = false;
+    if (q.kind === 'cont') {
+      var ids = contIds(q.k.c); for (i = 0; i < ids.length; i++) G.palSet(ids[i], GOLD, 255);
+      G.look(q.k.ct[0], q.k.ct[1], q.k.span, GX); text = 'Which continent is glowing?'; voice = ['p_cont'];
+      var cs = shuffle(D.continents.filter(function (k) { return k.c !== q.k.c; })).slice(0, 3).concat([q.k]);
+      shuffle(cs); for (i = 0; i < 4; i++) tiles.push({ txt: cs[i].n, ok: cs[i] === q.k, k: cs[i] });
+    } else if (q.kind === 'name') {
+      G.palSet(e.id, GOLD, 255); G.look(e.ct[0], e.ct[1], Math.max(e.span * 1.3, 22), GX);
+      if (e.px < 400) { MK.push({ lat: e.ct[0], lon: e.ct[1], kind: 'ring', color: '#ffde59' }); lensOn(e.ct, e.span); tiny = true; }
+      text = 'Which country is this?'; voice = ['p_which'];
+      var o = others(e, q.pool, 3).concat([e]); shuffle(o);
+      for (i = 0; i < 4; i++) tiles.push({ txt: o[i].n, flag: o[i].c, ok: o[i] === e, e: o[i] });
+    } else if (q.kind === 'find') {
+      var n = others(e, q.pool, 3, true).concat([e]); shuffle(n);
+      var pts = []; for (i = 0; i < 4; i++) { G.palSet(n[i].id, TILERGB[i], 255); pts.push(n[i].ct); if (n[i].px < 400) MK.push({ lat: n[i].ct[0], lon: n[i].ct[1], kind: 'ring', color: TILEC[i] }); MK.push({ lat: n[i].ct[0], lon: n[i].ct[1], kind: 'badge', color: TILEC[i], sym: SYM[i] }); }
+      var c = centreOf(pts); G.look(c[0], c[1], Math.max(c[2] + 6, 16), GX);
+      // small countries bunched together: show them big in the magnifying glass too
+      var small = 0; for (i = 0; i < 4; i++) if (n[i].px < 1500) small++;
+      if (small >= 2 && c[2] < 16) lensOn([c[0], c[1]], c[2], '', true);
+      text = 'Where is ' + esc(theName(e)) + '?'; voice = ['q_' + e.c, 'p_pickc'];
+      for (i = 0; i < 4; i++) tiles.push({ col: i, ok: n[i] === e, e: n[i] });
+    } else if (q.kind === 'flag') {
+      big = e.c; G.tDim = 0.6; G.look(G.tLat, G.tLon + 40, 200, GX); text = 'Whose flag is this?'; voice = ['p_flag'];
+      var f = others(e, q.pool, 3).concat([e]); shuffle(f);
+      for (i = 0; i < 4; i++) tiles.push({ txt: f[i].n, ok: f[i] === e, e: f[i] });
+    } else if (q.kind === 'flagpick') {
+      G.palSet(e.id, GOLD, 255); G.look(e.ct[0], e.ct[1], Math.max(e.span * 1.3, 22), GX);
+      if (e.px < 400) { MK.push({ lat: e.ct[0], lon: e.ct[1], kind: 'ring', color: '#ffde59' }); lensOn(e.ct, e.span); tiny = true; }
+      LB.push({ lat: e.ct[0], lon: e.ct[1], text: e.n, size: 38, b: 1 });
+      text = 'Find the flag of ' + esc(theName(e)); voice = ['n_' + e.c, 'p_findflag'];
+      var g = others(e, q.pool, 3).concat([e]); shuffle(g);
+      for (i = 0; i < 4; i++) tiles.push({ bigflag: g[i].c, ok: g[i] === e, e: g[i] });
+    } else if (q.kind === 'capital') {
+      G.palSet(e.id, GOLD, 255); G.look(e.ct[0], e.ct[1], Math.max(e.span * 1.3, 22), GX);
+      if (e.px < 400) { MK.push({ lat: e.ct[0], lon: e.ct[1], kind: 'ring', color: '#ffde59' }); lensOn(e.ct, e.span); tiny = true; }
+      LB.push({ lat: e.ct[0], lon: e.ct[1], text: e.n, size: 38, b: 1 });
+      text = 'What is the capital city of ' + esc(theName(e)) + '?'; voice = ['cq_' + e.c];
+      var h = others(e, q.pool, 3).concat([e]); shuffle(h);
+      for (i = 0; i < 4; i++) tiles.push({ txt: h[i].cap, ok: h[i] === e, e: h[i], cap: 1 });
+    } else {
+      var ct = q.city, ce = BY[ct.c];
+      if (q.kind === 'cityfind') {
+        var near = D.cities.filter(function (x) { return x !== ct && gc(x.ll, ct.ll) < 45 && gc(x.ll, ct.ll) > 1.5; });
+        if (near.length < 3) q.kind = 'citywhich';
+        else {
+          var cc = shuffle(near).slice(0, 3).concat([ct]); shuffle(cc); var pp = [];
+          for (i = 0; i < 4; i++) { MK.push({ lat: cc[i].ll[0], lon: cc[i].ll[1], kind: 'pin', color: TILEC[i], sym: SYM[i] }); pp.push(cc[i].ll); tiles.push({ col: i, ok: cc[i] === ct, city: cc[i] }); }
+          var cn = centreOf(pp); G.look(cn[0], cn[1], Math.max(cn[2] + 8, 18), GX);
+          text = 'Where is ' + esc(ct.n) + '?'; voice = ['q_c_' + ct.id, 'p_pickc'];
+        }
+      }
+      if (q.kind === 'citywhich') {
+        MK.push({ lat: ct.ll[0], lon: ct.ll[1], kind: 'pin', color: '#ffde59', sym: '?' }); G.palSet(ce.id, [255, 255, 255], 70);
+        G.look(ct.ll[0], ct.ll[1], 26, GX); text = 'Which city is this?'; voice = ['p_whichcity'];
+        var oc = shuffle(D.cities.filter(function (x) { return x !== ct && x.c !== ct.c; })).slice(0, 3).concat([ct]); shuffle(oc);
+        for (i = 0; i < 4; i++) tiles.push({ txt: oc[i].n, ok: oc[i] === ct, city: oc[i] });
+      } else if (q.kind === 'citycountry') {
+        MK.push({ lat: ct.ll[0], lon: ct.ll[1], kind: 'pin', color: '#ffde59', label: ct.n });
+        G.look(ct.ll[0], ct.ll[1], 40, GX); text = 'Which country is ' + esc(ct.n) + ' in?'; voice = ['w_c_' + ct.id];
+        var od = others(ce, Q, 3, true).concat([ce]); shuffle(od);
+        for (i = 0; i < 4; i++) tiles.push({ txt: od[i].n, flag: od[i].c, ok: od[i] === ce, e: od[i] });
+      }
+    }
+    if (tiny && LENS.on && !S.tinySaid) { S.tinySaid = 1; voice = voice.concat(['p_tiny']); }
+    S.tiles = tiles; S.text = text; S.big = big; S.voice = voice;
+    // first quest ever for this player: a friendly how-to-play coach (voice + pointing hand). Setting: tutorial.
+    S.coach = SET.tutorial && !prog().tut && S.qi === 0;
+    if (!big) flyPlane(from, [G.tLat, G.tLon]);
+    if (!FL || FL.t > 50) FX.whoosh(); renderQ(true);
+    for (var pi = 0; pi < 4; pi++) (function (pi) { later(function () { FX.pop(pi); }, 120 + pi * 90); })(pi);
+    // voice first: the question, then (setting readTiles = all) each answer read out while its tile lights up
+    var vq = (S.coach ? ['p_tut1'] : []).concat(voice), tags = [];
+    if (SET.readTiles === 'all') { var rk = readKeys(); for (i = 0; i < rk.length; i++) { if (rk[i]) { tags[vq.length] = i; vq.push(rk[i]); } } }
+    if (S.coach) vq = vq.concat(['p_tut2', 'p_tut3']);
+    S.vq = vq; S.vtags = tags;
+    say(vq, null, function (n) { glowTile(tags[n]); });
+    if (SET.timer !== 'off') { S.tl = SET.timer === 'quick' ? 12 : 25; S.tmax = S.tl; }
+    else S.tl = 0;
+  }
+  // the recorded clip that says a tile's answer (null when saying it would give the answer away, e.g. flag pictures or colours)
+  function tileKey(t) { if (!t || t.col != null || t.bigflag) return null; if (t.e) return t.cap ? 'cap_' + t.e.c : 'n_' + t.e.c; if (t.city) return 'n_c_' + t.city.id; if (t.k) return 'n_k_' + t.k.c; return null; }
+  function readKeys() { var o = []; for (var i = 0; i < 4; i++) o.push(tileKey(S.tiles[i])); return o; }
+  function glowTile(j) {
+    var el = ui.querySelectorAll('.wq-tile');
+    for (var i = 0; i < el.length; i++) { var on = i === j; if (on !== (el[i].className.indexOf(' read') >= 0)) el[i].className = on ? el[i].className + ' read' : el[i].className.replace(' read', ''); }
+  }
+  function renderQ(fresh) {
+    var L = S.L, h = '<div class="wq-hud"><span class="wq-chip">' + L.icon + ' ' + esc(L.name) + '</span><span class="wq-dots">';
+    for (var i = 0; i < S.qs.length; i++) h += '<i class="' + (i < S.qi ? (S.qs[i].good ? 'g' : 'r') : i === S.qi ? 'c' : '') + '"></i>';
+    h += '</span><span class="wq-score"><span class="wq-av sm" style="' + avStyle(S.player) + '">' + (S.player.avatar ? '' : esc(S.player.name.charAt(0))) + '</span>' + S.score + (S.streak >= 3 ? ' <em class="wq-fire">🔥 ' + S.streak + '</em>' : '') + '</span></div>';
+    h += '<div class="wq-panel' + (fresh ? ' in' : '') + '"><div class="wq-q">' + S.text + '</div>';
+    if (S.tl) h += '<div class="wq-timer"><i id="wq-tbar"></i></div>';
+    h += '<div class="wq-tiles">';
+    for (var j = 0; j < 4; j++) {
+      var t = S.tiles[j], cls = 'wq-tile' + (j === S.sel && !S.done ? ' sel' : '') + (S.tried[j] ? (S.tried[j] === 'help' ? ' no gone' : ' no') : '') + (S.done && t.ok ? ' yes' + (S.q.good ? ' first' : '') : '');
+      if (t.col != null) h += '<div class="' + cls + ' colr" style="--c:' + TILEC[t.col] + '"><span class="wq-sym">' + SYM[t.col] + '</span>' + (S.done || S.tried[j] ? '<span class="wq-tn">' + esc(t.e ? t.e.n : t.city.n) + '</span>' : '') + '</div>';
+      else if (t.bigflag) h += '<div class="' + cls + ' bf"><img src="' + flagUrl(t.bigflag) + '">' + (S.done || S.tried[j] ? '<span class="wq-tn">' + esc(t.e.n) + '</span>' : '') + '</div>';
+      else h += '<div class="' + cls + '">' + (t.flag ? '<img class="wq-tf" src="' + flagUrl(t.flag) + '">' : '') + '<span class="wq-tn' + (t.txt.length > 16 ? ' long' : '') + (t.txt.length > 24 ? ' xl' : '') + '">' + esc(t.txt) + '</span></div>';
+    }
+    h += '</div></div>';
+    if (S.big) h += '<div class="wq-bigflag' + (S.done ? ' out' : '') + '"><img src="' + flagUrl(S.big) + '"></div>';
+    if (S.fact) h += S.fact;
+    if (S.stampHtml) h += S.stampHtml;
+    if (S.coach && !S.done) {
+      var xy = tileXY(S.sel);
+      h += '<div class="wq-hand" style="left:' + (xy[0] + 40) + 'px;top:' + (xy[1] + 10) + 'px">\uD83D\uDC46</div>' +
+        '<div class="wq-coach"><div class="wq-pad"><i class="u">\u25B2</i><i class="l">\u25C0</i><i class="ok">OK</i><i class="r">\u25B6</i><i class="d">\u25BC</i></div><div><b>Arrows</b> to choose<br><b>OK</b> to answer</div></div>';
+    }
+    h += '<div class="wq-hints">' + (S.done ? '<b>OK</b>next' : '<b>◀ ▶ ▲ ▼</b>choose<b>OK</b>answer<b>▶❚❚</b>hear again') + '<b>BACK</b>pause</div>';
+    ui.innerHTML = h; hiCls();
+  }
+  function inQ(a) {
+    // between questions (the next one is on its way) only BACK does anything, so a double press can't skip a question
+    if (S.wait) { if (a === 'BACK' || a === 'B') pause(); return; }
+    if (S.done) { if (a === 'A' || a === 'X' || a === 'START' || a === 'R') { FX.ok(); nextQ(); } else if (a === 'BACK' || a === 'B') pause(); return; }
+    var s = S.sel;
+    if (a === 'L' || a === 'R') s = s ^ 1; else if (a === 'U' || a === 'D') s = s ^ 2;
+    else if (a === 'A' || a === 'X' || a === 'START') { answer(S.sel); return; }
+    else if (a === 'BACK' || a === 'B') { pause(); return; }
+    else if (a === 'Y') { say(S.voice); return; }
+    else return;
+    if (S.tried[s]) { var alt = [s ^ 1, s ^ 2, s ^ 3]; for (var i = 0; i < 3; i++) if (!S.tried[alt[i]]) { s = alt[i]; break; } }
+    if (s !== S.sel) {
+      S.sel = s; FX.nav(); renderQ();
+      // voice first: say the answer you land on (setting readTiles)
+      if (SET.readTiles !== 'off') { var k = tileKey(S.tiles[s]); if (k) say([k]); }
+    }
+  }
+  function tileXY(j) { return [1250 + (j & 1) * 330 + 155, 470 + (j >> 1) * 250 + 110]; }
+  function thingOf(t) { return t.e || t.city || t.k; }
+  function answer(j) {
+    var q = S.q, t = S.tiles[j]; if (S.tried[j] || S.done) return;
+    if (S.coach) { S.coach = false; prog().tut = 1; }
+    if (t.ok) {
+      var first = !Object.keys(S.tried).length;
+      S.done = true; q.good = first; FX.right();
+      var xy = tileXY(j); confetti(xy[0], xy[1], first ? 70 : 30);
+      if (first) { S.right++; S.streak++; S.best = Math.max(S.best, S.streak); if (S.streak >= 3) later(FX.streak, 450); } else S.streak = 0;
+      var pts = first ? 100 + Math.min(100, (S.streak - 1) * 20) : 50;
+      if (S.tl && first) pts += Math.round(50 * S.tl / S.tmax);
+      S.score += pts; S.tl = 0; S.gain = pts;
+      reveal(true, first);
+      // the score flies up to the score bubble
+      if (SET.celebrate) { var fl = document.createElement('div'); fl.className = 'wq-plus'; fl.style.left = (xy[0] - 90) + 'px'; fl.style.top = (xy[1] - 60) + 'px'; fl.innerHTML = '+' + pts; ui.appendChild(fl); }
+    } else {
+      FX.wrong(); S.streak = 0; S.tried[j] = true;
+      var th = thingOf(t);
+      // gently show where the one you picked really is, with its name, so a wrong answer still teaches something
+      if (t.e && q.kind !== 'find') {
+        G.palSet(t.e.id, [255, 150, 90], 190); var lb = { lat: t.e.ct[0], lon: t.e.ct[1], text: (t.cap ? t.e.cap + ' (' + t.e.n + ')' : t.e.n), size: 34, b: 1, color: '#ffc8a0' }; LB.push(lb);
+        later(function () { if (!S.done) { G.palSet(t.e.id, RED, 0); LB = LB.filter(function (x) { return x !== lb; }); } }, 2600);
+      }
+      var canRetry = SET.second && Object.keys(S.tried).length < 2;
+      var nameKey = tileKey(t);
+      if (canRetry) {
+        // helping hand: take one more wrong answer away, so the second go is easier (setting helper)
+        var helped = false;
+        if (SET.helper) { var wr = []; for (var w = 0; w < 4; w++) if (!S.tiles[w].ok && !S.tried[w]) wr.push(w); if (wr.length > 1) { S.tried[pick(wr)] = 'help'; helped = true; } }
+        S.sel = 0; while (S.tried[S.sel]) S.sel++;
+        renderQ(); var sh = ui.querySelectorAll('.wq-tile')[j]; if (sh) sh.className += ' shake';
+        var g = pick(['p_g1', 'p_g2', 'p_g3']);
+        var v = (nameKey || t.col != null) && (t.e || t.city) ? ['p_thatis', t.e ? (t.cap ? 'cap_' + t.e.c : 'n_' + t.e.c) : 'n_c_' + t.city.id, g] : [g];
+        if (helped) v.push('p_help');
+        say(v);
+      } else {
+        S.done = true; q.good = false; reveal(false);
+      }
+    }
+  }
+  // a round ink passport stamp with the flag in the middle (used on the answer card and in the passport)
+  function stampHtml(e, cls) {
+    var col = CONT_COL[e.k] || [255, 214, 110], c = 'rgb(' + col.join(',') + ')';
+    var nm = e.n.length > 16 ? ' long' : '';
+    return '<div class="wq-ink ' + (cls || '') + '" style="--ink:' + c + '"><svg viewBox="0 0 200 200"><defs><path id="wqa' + e.c + '" d="M100,100 m-74,0 a74,74 0 1,1 148,0 a74,74 0 1,1 -148,0"/></defs>' +
+      '<circle cx="100" cy="100" r="92" fill="none" stroke="' + c + '" stroke-width="7"/><circle cx="100" cy="100" r="58" fill="none" stroke="' + c + '" stroke-width="3" stroke-dasharray="6 5"/>' +
+      '<text font-size="19" font-weight="800" fill="' + c + '" letter-spacing="2"><textPath href="#wqa' + e.c + '" startOffset="25%" text-anchor="middle">' + esc(e.n.toUpperCase()) + '</textPath></text>' +
+      '<text font-size="15" font-weight="800" fill="' + c + '" letter-spacing="3"><textPath href="#wqa' + e.c + '" startOffset="75%" text-anchor="middle">\u2605 PASSPORT QUEST \u2605</textPath></text></svg>' +
+      '<img src="' + flagUrl(e.c) + '"></div>';
+  }
+  function reveal(ok, first) {
+    var q = S.q, e = q.e, ct = q.city, key, name, fact = '', flag = null, i;
+    MK = MK.filter(function (m) { return m.kind === 'ring' && false; }); LB = []; lensOff();
+    G.palClear(); G.tDim = 0.25;
+    if (q.kind === 'cont') {
+      var ids = contIds(q.k.c); for (i = 0; i < ids.length; i++) G.palSet(ids[i], ok ? [80, 255, 150] : GOLD, 255);
+      key = 'n_k_' + q.k.c; name = q.k.n; fact = q.k.f; G.look(q.k.ct[0], q.k.ct[1], q.k.span, GX);
+      LB.push({ lat: q.k.ct[0], lon: q.k.ct[1], text: q.k.n, size: 52, b: 1 });
+      if (ok) ripple(q.k.ct, '#3dff8c');
+      if (SET.facts) say(praise(ok, first).concat([key, 'f_k_' + q.k.c])); else say(praise(ok, first).concat([key]));
+    } else if (ct) {
+      var ce = BY[ct.c]; G.palSet(ce.id, ok ? [80, 255, 150] : GOLD, 150);
+      MK = [{ lat: ct.ll[0], lon: ct.ll[1], kind: 'pin', color: ok ? '#3dff8c' : '#ffde59', sym: '★', label: ct.n }];
+      LB.push({ lat: ce.ct[0], lon: ce.ct[1], text: ce.n, size: 34, dy: 60, a: 0.85 });
+      G.look(ct.ll[0], ct.ll[1], 22, GX); key = 'n_c_' + ct.id; name = ct.n + ', ' + ce.n; fact = ct.f; flag = ce.c;
+      say(praise(ok, first).concat([key], SET.facts ? ['f_c_' + ct.id] : []));
+      if (ok && first) prog().cities[ct.id] = 1;
+      if (ok) ripple(ct.ll, '#3dff8c');
+    } else {
+      G.palSet(e.id, ok ? [80, 255, 150] : GOLD, 255); G.look(e.ct[0], e.ct[1], Math.max(e.span * 1.3, 24), GX);
+      if (e.px < 400) { MK.push({ lat: e.ct[0], lon: e.ct[1], kind: 'ring', color: ok ? '#3dff8c' : '#ffde59' }); lensOn(e.ct, e.span, e.n); }
+      if (!(e.px < 400 && LENS.on)) LB.push({ lat: e.ct[0], lon: e.ct[1], text: e.n, size: 44, b: 1, dy: e.px < 400 ? -60 : q.kind === 'capital' ? 110 : 0 });
+      flag = e.c; name = ok ? e.n : theName(e); fact = e.f;
+      if (q.kind === 'capital') { MK.push({ lat: (e.cl || e.ct)[0], lon: (e.cl || e.ct)[1], kind: 'pin', color: '#ffde59', sym: '★', label: e.cap }); name = e.cap + ', ' + e.n; }
+      var isNew = ok && first && !prog().stamps[e.c];
+      if (isNew) { prog().stamps[e.c] = 1; S.newStamps.push(e.c); }
+      say(praise(ok, first).concat(ok && e.span > 50 ? ['p_huge'] : [], isNew && SET.celebrate ? ['p_stamp'] : [], q.kind === 'capital' ? ['cap_' + e.c] : ['n_' + e.c], SET.facts ? ['f_' + e.c] : []));
+      if (ok) ripple(e.ct, '#3dff8c');
+      // a brand new passport stamp slams down on the card (setting celebrate)
+      if (isNew && SET.celebrate) {
+        S.stampHtml = stampHtml(e, 'wq-slam');
+        later(function () { FX.stamp(); var r2 = $('wq'); if (r2) { r2.className = r2.className.replace(' wq-thud', '') + ' wq-thud'; later(function () { r2.className = r2.className.replace(' wq-thud', ''); }, 400); } }, 1150);
+      }
+    }
+    S.fact = '<div class="wq-fact' + (ok ? ' good' : '') + '">' + (flag ? '<img src="' + flagUrl(flag) + '">' : '<span class="wq-fi">' + (q.k ? '🌍' : '') + '</span>') + '<div><b>' + (ok ? (first ? '✔ ' : '') : 'It’s ') + esc(name) + '</b>' + (SET.facts ? '<p>' + esc(fact) + '</p>' : '') + '</div><span class="wq-next">OK \u25B6 ' + (S.qi + 1 >= S.qs.length ? 'finish' : 'next') + '</span></div>';
+    renderQ();
+    if (ok) later(function () { var p = G.proj(G.tLat, G.tLon); sparkle(GX, 540); }, 700);
+    try { A.saveProfiles(); } catch (er) { }
+  }
+  function praise(ok, first) {
+    if (!ok) return ['p_here'];
+    if (first && S.streak > 0 && S.streak % 5 === 0) return ['p_fire'];
+    if (first && S.streak === 3) return ['p_row3'];
+    return [pick(PRAISE)];
+  }
+  function nextQ() {
+    S.fact = null; S.stampHtml = null; S.qi++; S.wait = true;
+    if (S.qi >= S.qs.length) { results(); return; }
+    if (S.qi === S.qs.length - 1) say(['p_last']);
+    later(ask, S.qi === S.qs.length - 1 ? 700 : 0);
+  }
+  function pause() {
+    FX.back(); hush();
+    A.menu({ eyebrow: esc(S.L.name), title: 'Paused', opts: [
+      { label: 'Keep going', go: true, run: function () { A.closeModal(); } },
+      { label: 'Hear the question again', run: function () { A.closeModal(); say(S.voice); } },
+      { label: 'Start this level again', run: function () { A.closeModal(); startLevel(S.li); } },
+      { label: 'Settings', run: function () { A.closeModal(); settings(function () { renderQ(); }); } },
+      { label: 'Back to the levels', run: function () { A.closeModal(); A.musicStop(); levels(); } }], back: function () { A.closeModal(); } });
+  }
+
+  // ---------- RESULTS ----------
+  function results() {
+    S.screen = 'results'; clearTimers(); MK = []; LB = []; FL = null; ovDirty = true; G.palClear(); G.tDim = 0;
+    var n = S.qs.length, r = S.right / n, st = r >= 0.9 ? 3 : r >= 0.7 ? 2 : r >= 0.5 ? 1 : 0, pr = prog(), was = pr.stars[S.L.id] || 0;
+    var wasUnl = S.li + 1 < LV.length && unlocked(S.li + 1);
+    if (st > was) pr.stars[S.L.id] = st;
+    var nb = false; try { nb = A.record('worldquiz', S.player.id, S.score, st === 3); } catch (e) { }
+    pr.best = Math.max(pr.best || 0, S.score); try { A.saveProfiles(); } catch (e) { }
+    var unl = S.li + 1 < LV.length && !wasUnl && unlocked(S.li + 1);
+    S.res = { st: st, nb: nb, unl: unl }; S.resAt = Date.now();
+    G.look(10, G.tLon + 90, 200, 1460, 560); G.tR = 430;
+    var h = '<div class="wq-res"><div class="wq-eyebrow">' + esc(S.L.name) + '</div><div class="wq-h1">' + (st ? 'Level complete!' : 'Good try!') + '</div>' +
+      '<div class="wq-bigstars">' + [0, 1, 2].map(function (i) { return '<i id="wq-s' + i + '">★</i>'; }).join('') + '</div>' +
+      '<div class="wq-rs"><span><b>' + S.right + '/' + n + '</b>right first time</span><span><b>' + S.score + '</b>points' + (nb ? ' · best ever!' : '') + '</span><span><b>' + S.best + '</b>best streak</span></div>';
+    if (S.newStamps.length) { h += '<div class="wq-eyebrow" style="margin-top:34px">New passport stamps</div><div class="wq-stamps">'; for (var i = 0; i < S.newStamps.length && i < 12; i++) h += '<span class="wq-stamp" style="-webkit-animation-delay:' + (2 + i * 0.25) + 's;animation-delay:' + (2 + i * 0.25) + 's"><img src="' + flagUrl(S.newStamps[i]) + '"><em>' + esc(BY[S.newStamps[i]].n) + '</em></span>'; h += '</div>'; }
+    if (unl) h += '<div class="wq-unl">🔓 New level unlocked: ' + esc(LV[S.li + 1].icon + ' ' + LV[S.li + 1].name) + '</div>';
+    h += '</div><div class="wq-hints"><b>OK</b>' + (st && S.li + 1 < LV.length ? 'next level' : 'play again') + '<b>▲</b>play again<b>BACK</b>levels</div>';
+    ui.innerHTML = h; MUSIC_STOP();
+    FX.fanfare(); confetti(560, 300, st ? 160 : 40, true);
+    for (var k = 0; k < st; k++) (function (k) { later(function () { var el = $('wq-s' + k); if (el) el.className = 'on'; FX.star(k); confetti(420 + k * 150, 400, 40); }, 700 + k * 500); })(k);
+    if (S.newStamps.length) for (var m = 0; m < Math.min(S.newStamps.length, 12); m++) later(FX.stamp, 2000 + m * 250);
+    var v = ['p_s' + st]; if (S.newStamps.length) v.push('p_stamps'); if (unl) v.push('p_unlock'); if (nb && S.score > 0) v.push('p_record');
+    later(function () { say(v); }, 600);
+  }
+  function MUSIC_STOP() { try { A.musicStop(); } catch (e) { } }
+  function inResults(a) {
+    if (Date.now() - (S.resAt || 0) < 1500 && a !== 'BACK' && a !== 'B') return;   // a mashed OK from the last answer shouldn't skip the stars
+    if (a === 'A' || a === 'X' || a === 'START') { FX.ok(); if (S.res.st && S.li + 1 < LV.length) startLevel(S.li + 1); else startLevel(S.li); }
+    else if (a === 'U') { FX.ok(); startLevel(S.li); }
+    else if (a === 'BACK' || a === 'B') { FX.back(); levels(); }
+  }
+
+  // ---------- EXPLORE ----------
+  function explore() {
+    S.screen = 'explore'; clearTimers(); hush(); MK = []; LB = []; FL = null; ovDirty = true; G.palClear(); G.tDim = 0;
+    G.tcx = 960; G.tcy = 540; G.tR = 520; S.exId = -1; S.exT = 0; S.spinV = [0, 0];
+    var cl = D.cities.slice(0).sort(function (x, y) { return (y.id === 'gc') - (x.id === 'gc'); });
+    if (SET.labels) for (var i = 0; i < cl.length; i++) if (cl[i].t === 1) MK.push({ lat: cl[i].ll[0], lon: cl[i].ll[1], kind: 'dot', label: cl[i].n, city: 1 });
+    render(); say(['p_explore']);
+  }
+  function renderExplore() {
+    var e = S.exId > 0 ? C[S.exId - 1] : null;
+    var h = '<div class="wq-extop"><div class="wq-eyebrow">Explore the globe</div><div class="wq-h2">Spin it and find a country</div></div>';
+    h += '<div class="wq-exname' + (e ? ' on' : '') + '">' + (e ? (e.q ? '<img src="' + flagUrl(e.c) + '">' : '') + '<span><b>' + esc(e.n) + '</b><small>' + esc((CONT[e.k] || {}).n || '') + (e.q && e.cap ? ' · capital ' + esc(e.cap) : '') + '</small></span>' : '<span><b>Ocean</b><small>Keep spinning!</small></span>') + '</div>';
+    if (S.exFact) h += S.exFact;
+    h += '<div class="wq-hints"><b>◀ ▶ ▲ ▼</b>spin<b>CH + / −</b>zoom<b>OK</b>tell me about it<b>BACK</b>back</div>';
+    ui.innerHTML = h;
+  }
+  function inExplore(a, ev) {
+    var step = 9 * 470 / G.tR + 0.2;   // about the same distance on screen at every zoom (a whole extra degree made fine aiming impossible zoomed in)
+    if (a === 'L') G.tLon -= step; else if (a === 'R') G.tLon += step;
+    else if (a === 'U') G.tLat = clamp(G.tLat + step, -70, 75); else if (a === 'D') G.tLat = clamp(G.tLat - step, -70, 75);
+    else if (a === 'RB' || a === 'Y') { G.tR = clamp(G.tR / 1.35, 420, 2600); FX.nav(); }
+    else if (a === 'LB' || a === 'X') { G.tR = clamp(G.tR * 1.35, 420, 2600); FX.nav(); }
+    else if (a === 'A' || a === 'START') {
+      var e = S.exId > 0 ? C[S.exId - 1] : null;
+      if (!e) { say(['p_ocean']); return; }
+      FX.ok(); if (e.q) { S.exFact = '<div class="wq-fact ex"><img src="' + flagUrl(e.c) + '"><div><b>' + esc(e.n) + '</b><p>' + esc(e.f) + '</p></div></div>'; say(['n_' + e.c, 'f_' + e.c]); }
+      else { S.exFact = '<div class="wq-fact ex"><div><b>' + esc(e.n) + '</b><p>This place is part of another country, or a territory.</p></div></div>'; }
+      renderExplore(); return;
+    }
+    else if (a === 'BACK' || a === 'B') { FX.back(); title(); return; }
+    if (!ev.repeat && (a === 'L' || a === 'R' || a === 'U' || a === 'D')) tn(500, 0.05, 'sine', 0.05);
+  }
+  function exploreFrame(dt) {
+    S.exP = (S.exP || 0) + dt; if (S.exP < 120 && S.exId !== -1) { if (S.exId > 0 && S.exT >= 0) S.exT += dt; return; } S.exP = 0;
+    var id = G.pickRing(960, 540, 24);
+    if (id === 255) id = 0;
+    if (id !== S.exId) {
+      if (S.exId > 0) G.palSet(S.exId, GOLD, 0);
+      S.exId = id; S.exT = 0; S.exFact = null; if (id > 0) G.palSet(id, GOLD, 200);
+      LB = []; if (id > 0) { var e = C[id - 1]; LB.push({ lat: e.ct[0], lon: e.ct[1], text: e.n, size: 40, b: 1, a: 0.95 }); }
+      renderExplore();
+    } else if (id > 0 && S.exT >= 0) {
+      if (S.exT > 900 && SET.sayNames) { S.exT = -1; if (C[id - 1].q) say(['n_' + C[id - 1].c]); }
+    }
+  }
+
+  // ---------- PASSPORT ----------
+  // a real passport book: one page per continent with ink stamps, the chosen stamp big on the left page
+  var PP = null, PPK = ['OC', 'AS', 'EU', 'AF', 'NA', 'SA'], PPC = 10;
+  var PPN = { OC: ['🦘', 'Oceania'], AS: ['🐼', 'Asia'], EU: ['🏰', 'Europe'], AF: ['🦁', 'Africa'], NA: ['🦅', 'North America'], SA: ['🦜', 'South America'] };
+  function passport() {
+    S.screen = 'passport'; clearTimers(); hush(); MK = []; LB = []; FL = null; ovDirty = true; G.palClear();
+    if (!PP) { PP = {}; for (var k = 0; k < PPK.length; k++) PP[PPK[k]] = Q.filter(function (e) { return e.k === PPK[k]; }).sort(function (a, b) { return a.n < b.n ? -1 : 1; }); }
+    if (S.pg == null) { S.pg = 0; S.pi = 0; }
+    G.tDim = 0.7; G.look(G.tLat, G.tLon, 200, 960, 540); G.tR = 560; S.turn = 0;
+    render(); if (!S.ppSaid) { S.ppSaid = 1; say(['p_passport', 'p_pages']); }
+  }
+  function ppHas(e) { return !!prog().stamps[e.c]; }
+  function renderPassport() {
+    var st = prog().stamps, n = stampCount(), K = PPK[S.pg], list = PP[K], e = list[S.pi], has = ppHas(e), i;
+    var nx = null; for (i = 0; i < RANKS.length; i++) if (RANKS[i][0] > n) { nx = RANKS[i]; break; }
+    var col = CONT_COL[e.k] || [255, 214, 110];
+    var h = '<div class="wq-book"><div class="wq-page wq-left">';
+    h += '<div class="wq-pphead"><span class="wq-av" style="' + avStyle(S.player) + '">' + (S.player.avatar ? '' : esc(S.player.name.charAt(0))) + '</span><div><div class="wq-ppeye">Passport</div><div class="wq-ppname">' + esc(S.player.name) + '</div><div class="wq-pprank">' + rank() + '</div></div></div>';
+    h += '<div class="wq-ppbig' + (has ? ' has' : '') + '">' + (has ? stampHtml(e, 'big') : '<div class="wq-ppnone">?</div>') + '</div>';
+    h += '<div class="wq-ppinfo"><b>' + esc(e.n) + '</b><span>' + (has ? 'Capital: ' + esc(e.cap) : 'Not stamped yet. Win it in a quest!') + '</span></div>';
+    h += '<div class="wq-pptotal"><div class="wq-ppcount"><b>' + n + '</b> of ' + Q.length + ' stamps</div><div class="wq-ppbar"><i style="width:' + Math.max(1, Math.round(100 * n / Q.length)) + '%"></i></div>' +
+      (nx ? '<div class="wq-ppnext">' + (nx[0] - n) + ' more to become <b>' + nx[1] + '</b></div>' : '<div class="wq-ppnext">You stamped the whole world!</div>') + '</div>';
+    h += '</div><div class="wq-page wq-right"><div class="wq-tabs">';
+    for (i = 0; i < PPK.length; i++) {
+      var kk = PPK[i], c2 = CONT_COL[kk], got = 0; for (var j = 0; j < PP[kk].length; j++) if (st[PP[kk][j].c]) got++;
+      h += '<span class="wq-tab' + (i === S.pg ? ' on' : '') + (got === PP[kk].length ? ' full' : '') + '" style="--tc:rgb(' + c2.join(',') + ')"><em>' + PPN[kk][0] + '</em>' + PPN[kk][1] + '<small>' + got + '/' + PP[kk].length + '</small></span>';
+    }
+    h += '</div><div class="wq-ppgrid' + (S.turn ? (S.turn > 0 ? ' tn' : ' tp') : '') + '" style="--ink:rgb(' + col.join(',') + ')">';
+    for (i = 0; i < list.length; i++) {
+      var f = list[i], hs = !!st[f.c], rot = ((i * 37) % 23) - 11;
+      h += '<span class="wq-ms' + (hs ? ' has' : '') + (i === S.pi ? ' sel' : '') + '"><i style="-webkit-transform:rotate(' + rot + 'deg);transform:rotate(' + rot + 'deg)">' + (hs ? '<img src="' + flagUrl(f.c) + '">' : '?') + '</i></span>';
+    }
+    h += '</div></div></div>';
+    h += '<div class="wq-hints"><b>◀ ▶ ▲ ▼</b>look · turn the page<b>OK</b>hear about it<b>BACK</b>back</div>';
+    ui.innerHTML = h; S.turn = 0;
+  }
+  function inPassport(a) {
+    var list = PP[PPK[S.pg]], c = S.pi % PPC, pg = S.pg;
+    if (a === 'L') { if (c === 0 || S.pi === 0) { pg = (S.pg + PPK.length - 1) % PPK.length; S.pg = pg; S.pi = Math.min(PP[PPK[pg]].length - 1, S.pi + PPC - 1); S.turn = -1; } else S.pi--; }
+    else if (a === 'R') { if (c === PPC - 1 || S.pi === list.length - 1) { var row = S.pi - c; pg = (S.pg + 1) % PPK.length; S.pg = pg; S.pi = Math.min(PP[PPK[pg]].length - 1, row); S.turn = 1; } else S.pi++; }
+    else if (a === 'U') { if (S.pi >= PPC) S.pi -= PPC; else return; }
+    else if (a === 'D') { if (S.pi + PPC < list.length) S.pi += PPC; else if (Math.floor(S.pi / PPC) < Math.floor((list.length - 1) / PPC)) S.pi = list.length - 1; else return; }
+    else if (a === 'A' || a === 'X') {
+      var e = list[S.pi]; FX.ok(); G.palClear(); G.palSet(e.id, GOLD, 255); G.look(e.ct[0], e.ct[1], 60, 960, 540);
+      if (ppHas(e)) { say(['n_' + e.c, 'f_' + e.c]); FX.stamp(); } else say(['n_' + e.c, 'p_none']); return;
+    }
+    else if (a === 'BACK' || a === 'B') { FX.back(); title(); return; }
+    else return;
+    if (S.turn) FX.whoosh(); else FX.nav();
+    renderPassport();
+    if (SET.readTiles !== 'off') say(['n_' + PP[PPK[S.pg]][S.pi].c]);
+  }
+
+  // ---------- SETTINGS ----------
+  function onoff(k, label) { return { label: label, value: function () { return SET[k] ? 'On' : 'Off'; }, change: function () { SET[k] = !SET[k]; saveSet(); apply(); } }; }
+  function cyc(k, label, vals, names) { return { label: label, value: function () { return names[vals.indexOf(SET[k])] || names[0]; }, change: function (d) { var i = vals.indexOf(SET[k]); SET[k] = vals[(i + (d || 1) + vals.length) % vals.length]; saveSet(); apply(); } }; }
+  function apply() { G.resize(); if (!SET.music) MUSIC_STOP(); if (!SET.voice) hush(); }
+  function settings(done) {
+    var back = function () { A.closeModal(); if (done) done(); else render(); };
+    A.menu({ eyebrow: 'Passport Quest', title: 'Settings', wide: true, opts: [
+      onoff('voice', 'Talking voice'), cyc('readTiles', 'Read the answers out loud', ['all', 'focus', 'off'], ['Every answer, then as I move', 'Only as I move', 'Off']),
+      onoff('magnifier', 'Magnifying glass for tiny countries'), onoff('helper', 'Helping hand after a wrong answer'), onoff('celebrate', 'Big celebrations and stamp slams'),
+      { label: 'How-to-play coach on the first quest', value: function () { return SET.tutorial ? (prog().tut ? 'On (seen)' : 'On') : 'Off'; }, change: function () { if (SET.tutorial && prog().tut) { prog().tut = 0; try { A.saveProfiles(); } catch (e) { } } else SET.tutorial = !SET.tutorial; saveSet(); } },
+      onoff('facts', 'Fun facts after each answer'), cyc('timer', 'Countdown timer', ['off', 'relaxed', 'quick'], ['Off', 'Relaxed (25 s)', 'Speedy (12 s)']),
+      onoff('second', 'Second chance on a wrong answer'), cyc('style', 'Map style', ['satellite', 'colourful'], ['Satellite photo', 'Colourful map']),
+      onoff('labels', 'City names when exploring'), onoff('sayNames', 'Say country names while exploring'), onoff('spin', 'Globe spins by itself'),
+      onoff('confetti', 'Confetti and sparkles'), cyc('quality', 'Globe effects', ['auto', 'high', 'low'], [IS_CUBE ? 'Auto (max on this Fire TV)' : 'Auto (lighter on this TV)', 'Max: night lights, clouds', 'Low (fastest)']), onoff('plane', 'Little plane flies between places'), onoff('locator', 'Mini globe showing where you are'),
+      onoff('unlockAll', 'Unlock every level'), onoff('music', 'Quest music')].concat(A.soundOpts ? A.soundOpts().slice(1) : []).concat([
+      { label: 'Done', go: true, run: back }]), back: back });
+  }
+
+  // ------------------------------------------------------------------ render + loop
+  // heavy CSS effects (spinning light rays) only with high effects on (arcade A.fxHigh()) and celebrations on
+  function hiCls() { var hi = false; try { hi = A.fxHigh() && SET.celebrate; } catch (e) { } ui.className = hi ? 'wq-hi' : ''; }
+  function render() {
+    root.className = 'wq-' + S.screen; hiCls();
+    if (S.screen === 'title') renderTitle(); else if (S.screen === 'levels') renderLevels(); else if (S.screen === 'explore') renderExplore(); else if (S.screen === 'passport') renderPassport();
+  }
+  var fpsN = 0, fpsT = 0;
+  var arcClear = false;
+  function frame(dt, x) {
+    if (!arcClear) { x.clearRect(0, 0, W, H); arcClear = true; }   // nothing is drawn on the arcade's canvas: clear it once, not every frame
+    if ((S.screen === 'title' || S.screen === 'levels' || S.screen === 'results' || (S.screen === 'passport' && !A.modalOpen())) && SET.spin) G.tLon += dt * 0.004;
+    if (S.screen === 'q' && SET.spin && S.q && S.q.kind === 'flag' && !S.done) G.tLon += dt * 0.006;
+    G.step(dt); G.draw(); drawOverlay(dt);
+    if (S.screen === 'explore') exploreFrame(dt);
+    if (S.screen === 'q' && S.tl && !S.done && !A.modalOpen()) {
+      var before = Math.ceil(S.tl); S.tl = Math.max(0, S.tl - dt / 1000); var bar = $('wq-tbar'); if (bar) bar.style.width = (100 * S.tl / S.tmax) + '%';
+      if (Math.ceil(S.tl) !== before && S.tl < 5) FX.tick();
+      if (S.tl <= 0) { S.tl = 0; S.done = true; S.q.good = false; S.streak = 0; FX.wrong(); reveal(false); }
+    }
+    // auto quality: if the first seconds run slowly, drop the resolution
+    if (SET.quality === 'auto' && !G.autoLow && G.ok) { fpsN++; fpsT += dt; if (fpsT > 3000) { if (fpsN / fpsT * 1000 < 38) { G.autoLow = true; G.resize(); } fpsN = 0; fpsT = -1e12; } }
+  }
+  function input(ev) {
+    var a = ev.act;
+    if (S.screen === 'title') inTitle(a); else if (S.screen === 'levels') inLevels(a); else if (S.screen === 'q') inQ(a);
+    else if (S.screen === 'results') inResults(a); else if (S.screen === 'explore') inExplore(a, ev); else if (S.screen === 'passport') inPassport(a);
+  }
+  function start() {
+    if (!root) build();
+    try { if (A.soundPack) A.soundPack('qz'); prime(); } catch (e) { }
+    root.style.display = 'block';
+    var l = players(), id = get('wq.player'), p = null; for (var i = 0; i < l.length; i++) if (l[i].id === id) p = l[i];
+    setPlayer(p || l[0]); S.ti = 1; fpsT = 0; fpsN = 0; arcClear = false;
+    A.padRepeatUp = true;
+    if (!G.ok) { ui.innerHTML = '<div class="wq-res"><div class="wq-h1">This TV can’t draw the 3D globe</div></div>'; }
+    title(); say(['p_welcome']);
+  }
+  function stop() {
+    clearTimers(); hush(); MUSIC_STOP(); A.padRepeatUp = false;
+    if (root) { root.style.display = 'none'; ui.innerHTML = ''; }
+    PT = []; MK = []; LB = []; FL = null;
+  }
+  function quit() { A.exitGame('home'); }
+
+  // ------------------------------------------------------------------ arcade card: a dotted globe turning
+  var land = null, fine = [];
+  function loadLand() {
+    land = []; var im = new Image();
+    im.onload = function () { try { var c = document.createElement('canvas'); c.width = 180; c.height = 90; var x = c.getContext('2d'); x.drawImage(im, 0, 0, 180, 90); var d = x.getImageData(0, 0, 180, 90).data;
+      for (var y = 2; y < 88; y += 2) for (var xx = 0; xx < 180; xx += 2) if (d[(y * 180 + xx) * 4] > 0) land.push([90 - (y + 0.5) * 2, xx * 2 - 180 + 1]);
+      for (var y2 = 0; y2 < 90; y2++) for (var x2 = 0; x2 < 180; x2++) if (d[(y2 * 180 + x2) * 4] > 0) fine.push([90 - (y2 + 0.5) * 2 + (x2 % 2) * 0.6, x2 * 2 - 180 + 1 + (y2 % 2)]); } catch (e) { } };
+    im.src = BASE + 'idmap.png';
+  }
+  function card(slot) {
+    slot.draw = function (x, t, sel, w) {
+      if (!land) loadLand();
+      var cx = w / 2, cy = 150, r = 112, rot = t / 60 % 360;
+      var g = x.createRadialGradient(cx - 30, cy - 40, 10, cx, cy, r * 1.5); g.addColorStop(0, 'rgba(70,140,255,.55)'); g.addColorStop(0.65, 'rgba(20,50,140,.35)'); g.addColorStop(1, 'rgba(10,20,60,0)');
+      x.fillStyle = g; x.beginPath(); x.arc(cx, cy, r * 1.4, 0, 6.29); x.fill();
+      x.fillStyle = '#0b2a6b'; x.beginPath(); x.arc(cx, cy, r, 0, 6.29); x.fill();
+      var tilt = 0.35, ct = Math.cos(tilt), st = Math.sin(tilt);
+      for (var i = 0; i < land.length; i++) {
+        var la = land[i][0] * Math.PI / 180, lo = (land[i][1] + rot) * Math.PI / 180, cl = Math.cos(la);
+        var X = cl * Math.sin(lo), Y = Math.sin(la), Z = cl * Math.cos(lo), Y2 = Y * ct - Z * st, Z2 = Y * st + Z * ct;
+        if (Z2 < 0) continue;
+        x.fillStyle = Z2 > 0.5 ? '#9cf7c4' : 'rgba(120,230,170,' + (0.3 + Z2) + ')';
+        x.fillRect(cx + X * r - 1.3, cy - Y2 * r - 1.3, 2.6, 2.6);
+      }
+      // orbiting plane
+      var a = t / 900; x.save(); x.translate(cx + Math.cos(a) * (r + 26), cy + Math.sin(a) * (r + 26) * 0.42); x.font = '30px sans-serif'; x.textAlign = 'center'; x.fillText('✈️', 0, 10); x.restore();
+    };
+  }
+
+  // dom: the globe and pages cover the whole screen, so the arcade skips painting its own background underneath
+  A.register('worldquiz', { start: start, frame: frame, input: input, stop: stop, card: card, dom: true });
+  // the arcade home screen picks up extra games from this list
+  (window.ARCADE_EXTRA = window.ARCADE_EXTRA || []).push({ id: 'worldquiz', w: 340, name: 'Passport Quest', desc: 'Spin the globe and learn every country, flag and big city.', tag: '1 player · ages 5+', glow: 'rgba(80,200,255,.45)', enabled: enabled });
+  window.WORLDQUIZ = { S: S, G: G, SET: SET, go: { title: title, levels: levels, explore: explore, passport: passport, startLevel: startLevel, results: results, render: render } };
+})();
