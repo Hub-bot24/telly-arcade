@@ -1,0 +1,253 @@
+/*
+ * Spotify DJ for the arcade: real music from your Spotify while you play.
+ * When a game starts it puts your chosen playlist on a speaker (an Echo, the Fire TV Cube, a phone: any
+ * Spotify Connect device), shuffled, and the game's own music steps aside. Skip and pause from any pause menu.
+ * Uses the dashboard's Spotify sign-in (js/media.js, spotify-setup.html). Settings live in localStorage 'arcade.sp'.
+ * Switch it off in the arcade's Sound menu (▲ on the arcade home) or with games.spotifyDJ: false in settings.js.
+ */
+(function () {
+  'use strict';
+  var A = window.ARCADE; if (!A) return;
+  var G = (window.DASH_SETTINGS || {}).games || {};
+  if (G.spotifyDJ === false) return;
+  var KEY = 'arcade.sp';
+  var cfg = { on: true, uri: '', name: '', dev: '', devName: '', devPicked: false, scope: 'shardfall', stages: true, endPause: true };
+  try { var saved = JSON.parse(localStorage.getItem(KEY) || 'null'); if (saved) for (var k in saved) if (saved.hasOwnProperty(k)) cfg[k] = saved[k]; } catch (e) { }
+  function save() { try { localStorage.setItem(KEY, JSON.stringify(cfg)); } catch (e) { } }
+  var lists = null, devices = null, started = false, track = null, lastErr = '';
+
+  function M() { return window.MEDIA; }
+  function ready() { var m = M(); return !!(m && m.spotifyApi && m.spotifyReady && m.spotifyReady()); }
+  function api(method, path, body, cb, tries) {
+    cb = cb || function () { }; tries = tries || 0;
+    M().spotifyApi(method, path, body, function (e, j, s) {
+      if (e && tries < 2 && (s >= 500 || /upstream|timeout|network/i.test(String(e.message || e)))) return setTimeout(function () { api(method, path, body, cb, tries + 1); }, 700 * (tries + 1));
+      if (e) { lastErr = why(e); try { localStorage.setItem('arcade.sp.err', new Date().toISOString().slice(0, 16) + ' ' + method + ' ' + path.split('?')[0] + ': ' + String(e.message || e)); } catch (x) { } }
+      cb(e, j, s);
+    });
+  }
+  // play on a speaker; an idle speaker (an Echo that's been asleep) sometimes needs playback moved to it first
+  function playOn(d, body, cb) {
+    var url = '/me/player/play?device_id=' + encodeURIComponent(d.id);
+    api('PUT', url, body, function (e, j, s) {
+      if (!e || !(s === 404 || /device/i.test(String(e.message || e)))) return cb(e);
+      api('PUT', '/me/player', { device_ids: [d.id], play: false }, function () { setTimeout(function () { api('PUT', url, body, cb); }, 800); });
+    });
+  }
+  function why(e) {
+    var s = String(e && e.message || e || '');
+    if (/scope|permission/i.test(s)) return 'Spotify needs one more permission. Redo the Spotify sign-in (spotify-setup.html) and paste the new line into settings.js.';
+    if (/premium/i.test(s)) return 'Spotify only lets Premium accounts control playback.';
+    if (/device|NO_ACTIVE/i.test(s)) return 'No speaker found. Open Spotify on your Echo, Fire TV or phone once, then try again.';
+    return 'Spotify: ' + s;
+  }
+
+  function loadLists(cb, small) {
+    // Spotify has been lowering how many results one call may ask for: fall back to 10 if 50 is refused
+    api('GET', '/me/playlists?limit=' + (small ? 10 : 50), null, function (e, j, s) {
+      if (e && !small && (s === 400 || /limit/i.test(String(e.message || e)))) return loadLists(cb, true);
+      if (e) { lastErr = why(e); return cb(e); }
+      lists = ((j && j.items) || []).filter(function (p) { return p && p.uri; }).map(function (p) { return { uri: p.uri, name: p.name }; });
+      cb(null, lists);
+    });
+  }
+  var devAt = 0, shuffled = '';   // when the speaker list was fetched; the speaker already set to shuffle this run
+  function loadDevices(cb) {
+    api('GET', '/me/player/devices', null, function (e, j) {
+      if (e) { devAt = 0; lastErr = why(e); return cb(e); }
+      devAt = Date.now();
+      devices = ((j && j.devices) || []).filter(function (d) { return !d.is_restricted; }).map(function (d) { return { id: d.id, name: d.name, type: d.type, active: d.is_active }; });
+      cb(null, devices);
+    });
+  }
+  var TD = window.TELLY_DEVICE || {}, ONCUBE = TD.platform === 'firetv';
+  function NAT() { return window.TellyNative || null; }
+  function cubeDevice() {
+    if (!devices) return null;
+    var model = String(TD.model || (NAT() && NAT().model && NAT().model()) || '');
+    for (var i = 0; i < devices.length; i++) { var d = devices[i]; if (/fire\s*tv|cube|amazon/i.test(d.name) || (model && d.name.indexOf(model) >= 0)) return d; }
+    return null;
+  }
+  function pickDevice() {
+    if (!devices || !devices.length) return null;
+    if (ONCUBE && !cfg.devPicked) { var c = cubeDevice(); if (c) return c; }
+    for (var i = 0; i < devices.length; i++) if (devices[i].id === cfg.dev || (cfg.devName && devices[i].name === cfg.devName)) return devices[i];
+    for (var j = 0; j < devices.length; j++) if (devices[j].active) return devices[j];
+    return devices[0];
+  }
+
+  // Get a speaker to play on. On the Cube, if Spotify isn't running there yet, start it quietly in the
+  // background (the Fire TV app's TellyNative.wakeSpotify) and look again once it has signed in.
+  var wakeOk = false, askNow = false, hinted = false;
+  function withDevice(cb) {
+    // each new Shardfall stage switches playlist: a speaker list from the last minute is still good, so don't ask again
+    if (devices && devices.length && Date.now() - devAt < 60000) { var d0 = pickDevice(); if (d0 && (!ONCUBE || cfg.devPicked || cubeDevice())) return cb(null, d0); }
+    loadDevices(function (e) {
+      if (e) return cb(e);
+      // Waking Spotify on the Cube brings its app in front of the game, so only do it when asked (Spotify menu > Play it now)
+      if (ONCUBE && !cfg.devPicked && !cubeDevice() && NAT() && NAT().wakeSpotify && wakeOk) {
+        wakeOk = false;
+        try { NAT().wakeSpotify(); } catch (x) { }
+        var tries = 0;
+        (function again() { setTimeout(function () { loadDevices(function () { if (cubeDevice() || ++tries >= 4) cb(null, pickDevice()); else again(); }); }, 2500); })();
+        return;
+      }
+      cb(null, pickDevice());
+    });
+  }
+  // ---- genre playlists for Shardfall's stages (found with Spotify search, cached for the session)
+  var genreCache = {};
+  function findGenre(q, cb) {
+    if (genreCache[q]) return cb(null, genreCache[q]);
+    api('GET', '/search?type=playlist&limit=10&q=' + encodeURIComponent(q), null, function (e, j) {
+      if (e) return cb(e);
+      var items = ((j && j.playlists && j.playlists.items) || []).filter(function (p) { return p && p.uri; });
+      // Spotify's own editorial lists can't be played by personal apps, so prefer lists made by people
+      var mine = items.filter(function (p) { return !(p.owner && p.owner.id === 'spotify'); });
+      var big = mine.filter(function (p) { return p.tracks && p.tracks.total >= 30; });
+      var pick = big[0] || mine[0];
+      if (!pick) return cb(new Error('no playlist found for ' + q));
+      genreCache[q] = { uri: pick.uri, name: pick.name, n: (pick.tracks && pick.tracks.total) || 0 }; cb(null, genreCache[q]);
+    });
+  }
+  var playSeq = 0;
+  function playUri(uri, label, n, dropIn) {
+    var seq = ++playSeq;
+    withDevice(function (e2, d) {
+      if (seq !== playSeq) return;   // a newer stage already took over
+      if (e2) return A.toast(A.esc(lastErr));
+      // On the Cube, Spotify's own app jumps in front of the game when it is told to start playing from cold (Cube test,
+      // Dec 3: within seconds of starting Shardfall). So the music only starts by itself when Spotify is already playing
+      // on the Cube; otherwise Spotify > Play it now does it once, on purpose.
+      if (d && ONCUBE && !askNow && !started && d === cubeDevice() && !d.active) {
+        if (!hinted) { hinted = true; A.toast('\u266a Spotify is ready. To hear it in games, choose Spotify \u203a Play it now in the menu once.'); }
+        return;
+      }
+      askNow = false;
+      if (!d) return A.toast(ONCUBE ? 'Spotify isn\u2019t running on the Cube yet. Open Spotify once from the Home screen (or Spotify \u203a Play it now in the menu), then come back.' : 'Spotify: no speaker found. Open Spotify on your Echo, Fire TV or phone once, then start again.');
+      var body = uri ? { context_uri: uri } : null;
+      if (uri && n > 1) body.offset = { position: Math.floor(Math.random() * Math.min(n, 100)) };
+      if (uri && dropIn) body.position_ms = 20000;   // a new stage lands on the song's energy, not its intro
+      var go = function () {
+        playOn(d, body, function (e3) {
+          if (e3 && body && body.offset) { delete body.offset; return playOn(d, body, done); }
+          done(e3);
+        });
+      };
+      // shuffle stays on for the speaker, so it is only switched on once per run of the DJ
+      if (shuffled === d.id) go(); else api('PUT', '/me/player/shuffle?state=true&device_id=' + encodeURIComponent(d.id), null, function (es) { if (!es) shuffled = d.id; go(); });
+      function done(e3) {
+        if (e3) { devAt = 0; shuffled = ''; return A.toast(A.esc(why(e3))); }
+        started = true; ownPlay = true; if (A.spotifyNow) A.spotifyNow(true);
+        A.toast('♪ ' + A.esc(label || 'Spotify') + (ONCUBE && d === cubeDevice() ? '' : ' on ' + A.esc(d.name)));
+        setTimeout(poll, 1500);
+      }
+    });
+  }
+  function playGenre(q, label, dropIn) {
+    findGenre(q, function (e, pl) {
+      if (e) { if (cfg.uri) return playUri(cfg.uri, cfg.name); return A.toast(A.esc(why(e))); }   // fall back to your own playlist
+      playUri(pl.uri, (label ? label + ' · ' : '') + pl.name, pl.n, dropIn);
+    });
+  }
+  // look up every stage's playlist while the first stage plays, so later switches land right on the banner
+  function prefetch(qs) { var i = 0; (function next() { if (i >= qs.length) return; findGenre(qs[i++], function () { setTimeout(next, 300); }); })(); }
+  var ownPlay = false;
+  // a game moved to a new stage: switch Spotify to that stage's genre (only if the DJ is running)
+  function genre(q, label) {
+    if (!cfg.on || !cfg.stages || !ready() || !started) return;
+    playGenre(q, label, true);
+  }
+
+  // Start the music for a game (called by games when a round begins). q: a genre for games with stages.
+  var warned = false;
+  function startFor(game, q, label, all) {
+    if (!cfg.on || (cfg.scope !== 'all' && game !== cfg.scope)) return;
+    if (!ready()) { if (!warned) { warned = true; A.toast('Spotify isn\u2019t connected on this TV, so the game\u2019s own music is playing'); } return; }
+    if (q && cfg.stages) { playGenre(q, label); if (all) setTimeout(function () { prefetch(all); }, 2500); return; }
+    api('GET', '/me/player', null, function (e, st) {
+      if (!e && st && st.is_playing) { started = true; if (A.spotifyNow) A.spotifyNow(true); poll(); return; }   // already playing: leave it be
+      withDevice(function (e2, d) {
+        if (e2) return A.toast(A.esc(lastErr));
+        if (!d) return A.toast('Spotify: no speaker found. Open Spotify on your Echo, Fire TV or phone once, then start again.');
+        var body = cfg.uri ? { context_uri: cfg.uri } : null;
+        playOn(d, body, function (e3) {
+          if (e3) { devAt = 0; return A.toast(A.esc(why(e3))); }
+          started = true; ownPlay = true; if (A.spotifyNow) A.spotifyNow(true);
+          if (cfg.uri) api('PUT', '/me/player/shuffle?state=true&device_id=' + encodeURIComponent(d.id), null);
+          A.toast('♪ ' + A.esc(cfg.name || 'Spotify') + ' on ' + A.esc(d.name));
+          setTimeout(poll, 1500);
+        });
+      });
+    });
+  }
+  function stopFor() {
+    if (!started || !ownPlay || !cfg.endPause || !ready()) return;
+    ++playSeq; started = false; ownPlay = false; track = null; shuffled = ''; render();
+    api('PUT', '/me/player/pause', null, function () { });
+    if (A.spotifyNow) A.spotifyNow(false);
+  }
+  function skip() { if (!ready()) return; api('POST', '/me/player/next', null, function (e) { if (e) A.toast(A.esc(why(e))); else { A.toast('♪ Next song'); setTimeout(poll, 900); } }); }
+  function playPause() {
+    if (!ready()) return;
+    var playing = track && track.playing;
+    api('PUT', '/me/player/' + (playing ? 'pause' : 'play'), null, function (e) { if (e) A.toast(A.esc(why(e))); else { if (track) track.playing = !playing; if (A.spotifyNow) A.spotifyNow(!playing); render(); } });
+  }
+
+  // ---- the little "now playing" pill shown over the games
+  var el = null, pollT = 0;
+  function render() {
+    if (!el) { var root = document.getElementById('arcade'); if (!root) return; el = document.createElement('div'); el.id = 'ar-np'; root.appendChild(el); }
+    var show = started && cfg.on && track && track.title && A.isOpen && A.isOpen();
+    el.className = show ? 'on' + (track.playing ? '' : ' paused') : '';
+    if (show) el.innerHTML = '<i></i><b>' + A.esc(track.title) + '</b><span>' + A.esc(track.artist || '') + '</span>';
+  }
+  // a quick look right after the DJ starts or skips a song; after that the arcade's own 15 s now-playing check hands each
+  // answer over (A.dj.seen), so the pill never costs a second request. The 12 s loop is only a fallback without it.
+  function poll() {
+    clearTimeout(pollT);
+    if (!started || !ready() || !(A.isOpen && A.isOpen())) return;
+    M().nowPlaying(function (e, t) { if (!e) track = t; render(); if (!A.feedsDj) pollT = setTimeout(poll, 12000); });
+  }
+  function seen(t) { if (!started) return; track = t; render(); }
+
+  // ---- menus
+  function cycle(arr, cur, d, key) { if (!arr || !arr.length) return null; var i = 0; for (var k = 0; k < arr.length; k++) if (arr[k][key] === cur) i = k; return arr[(i + d + arr.length) % arr.length]; }
+  function djMenu() {
+    if (!ready()) {
+      A.menu({ eyebrow: 'Spotify DJ', title: 'Connect Spotify first', sub: 'Do the one-off Spotify sign-in from SETUP.md on your PC, then real music plays while you game.', opts: [{ label: 'OK', go: true, run: function () { A.closeModal(); } }], back: function () { A.closeModal(); } });
+      return;
+    }
+    A.toast('Loading your playlists and speakers…');
+    var done = 0, fin = function () { if (++done < 2) return; open(); };
+    loadLists(fin); loadDevices(fin);
+    function open() {
+      if (!cfg.uri && lists && lists.length) { cfg.uri = lists[0].uri; cfg.name = lists[0].name; save(); }
+      var d = pickDevice(); if (d && !cfg.devPicked) { cfg.dev = d.id; cfg.devName = d.name; }
+      A.menu({ eyebrow: 'Spotify DJ', title: 'Real music while you play', sub: lastErr ? 'Last problem: ' + A.esc(lastErr) : 'Music plays on the speaker below when a game begins, and the game music steps aside.', wide: true, opts: [
+        { label: 'Spotify in games', value: function () { return cfg.on ? 'On' : 'Off'; }, change: function () { cfg.on = !cfg.on; save(); } },
+        { label: 'Shardfall stages', value: function () { return cfg.stages ? 'Genre per stage' : 'My playlist'; }, change: function () { cfg.stages = !cfg.stages; save(); } },
+        { label: 'Which games', value: function () { return cfg.scope === 'all' ? 'All games' : 'Shardfall'; }, change: function () { cfg.scope = cfg.scope === 'all' ? 'shardfall' : 'all'; save(); } },
+        { label: 'Playlist', value: function () { return A.esc(cfg.name || (lists && lists.length ? 'choose' : 'none found')); }, change: function (dd) { var p = cycle(lists, cfg.uri, dd || 1, 'uri'); if (p) { cfg.uri = p.uri; cfg.name = p.name; save(); } } },
+        { label: 'Play on', value: function () { return A.esc(cfg.devName || (devices && devices.length ? 'choose' : 'no speaker open')); }, change: function (dd) { var v = cycle(devices, cfg.dev, dd || 1, 'id'); if (v) { cfg.dev = v.id; cfg.devName = v.name; cfg.devPicked = !(ONCUBE && v === cubeDevice()); save(); } } },
+        { label: 'When you quit a game', value: function () { return cfg.endPause ? 'Pause Spotify' : 'Keep playing'; }, change: function () { cfg.endPause = !cfg.endPause; save(); } },
+        { label: 'Play it now', run: function () { A.closeModal(); wakeOk = true; askNow = true; var sc = cfg.scope; cfg.scope = 'all'; var was = cfg.on; cfg.on = true; startFor('any'); cfg.scope = sc; cfg.on = was; } },
+        { label: 'Done', go: true, run: function () { A.closeModal(); } }], back: function () { A.closeModal(); } });
+    }
+  }
+  // rows added to every pause menu and the arcade's Sound menu
+  function opts() {
+    var o = [{ label: 'Spotify DJ', value: function () { return !ready() ? 'not connected' : cfg.on ? A.esc(cfg.name || 'On') : 'Off'; }, run: function () { A.closeModal(); djMenu(); } }];
+    if (started && ready()) {
+      o.push({ label: 'Skip song', run: function () { skip(); } });
+      o.push({ label: 'Spotify', value: function () { return track && track.playing === false ? 'Paused' : 'Playing'; }, change: function () { playPause(); } });
+    }
+    return o;
+  }
+
+  A.dj = { ready: ready, startFor: startFor, stopFor: stopFor, genre: genre, skip: skip, playPause: playPause, menu: djMenu, opts: opts, seen: seen, config: function () { return cfg; } };
+  // keep the pill in step with the arcade opening and closing
+  var open0 = A.open, close0 = A.close;
+  A.open = function () { open0.apply(this, arguments); if (started) poll(); };
+  A.close = function () { close0.apply(this, arguments); clearTimeout(pollT); render(); };
+})();
