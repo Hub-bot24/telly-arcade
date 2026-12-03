@@ -75,6 +75,10 @@ html, body { margin: 0; height: 100%; background: #04050a; overflow: hidden; tou
     if (e.target.closest && e.target.closest('#tc .z')) e.preventDefault();
   }
   ['touchstart', 'touchmove', 'touchend', 'touchcancel'].forEach(function (n) { document.addEventListener(n, touch, { passive: false }); });
+  // a call, a notification or switching apps can swallow the touchend: let go of everything so nothing stays held
+  function releaseAll() { owner = {}; for (var a in held) if (held.hasOwnProperty(a)) press(a, false); }
+  addEventListener('blur', releaseAll);
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState !== 'visible') releaseAll(); });
   document.addEventListener('mousedown', function (e) { var a = hit(e.clientX, e.clientY); if (a) { press(a, true); var up = function () { press(a, false); removeEventListener('mouseup', up); }; addEventListener('mouseup', up); } });
   // there's no dashboard behind it here, so the arcade simply stays open
   var close0 = ARCADE.close; ARCADE.close = function () { close0(); setTimeout(ARCADE.open, 50); };
