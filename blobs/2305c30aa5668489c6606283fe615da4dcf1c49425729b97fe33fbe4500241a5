@@ -1,0 +1,2476 @@
+/*
+ * BREACHPOINT world (part 1 of games/breachpoint.js): buildings, geometry, line of sight, path finding.
+ * A building is drawn on a 48 x 27 grid of 40 px cells (one TV screen). Walls run through cell centres,
+ * so rooms are thin-walled like a real floor plan. Doors are real hinged panels that swing when pushed.
+ */
+(function () {
+  'use strict';
+  var BP = window.BREACHPOINT = window.BREACHPOINT || {};
+  var CW = 48, CH = 27, C = 40;
+  BP.CW = CW; BP.CH = CH; BP.C = C;
+
+  // ------------------------------------------------------------------ building DSL
+  function Builder() {
+    var g = []; for (var y = 0; y < CH; y++) { g.push([]); for (var x = 0; x < CW; x++) g[y].push('.'); }
+    var b = { g: g, marks: [] };
+    function set(x, y, c) { if (x >= 0 && y >= 0 && x < CW && y < CH) g[y][x] = c; }
+    b.h = function (y, x0, x1) { for (var x = x0; x <= x1; x++) set(x, y, '#'); return b; };
+    b.v = function (x, y0, y1) { for (var y = y0; y <= y1; y++) set(x, y, '#'); return b; };
+    b.box = function (x0, y0, x1, y1) { b.h(y0, x0, x1); b.h(y1, x0, x1); b.v(x0, y0, y1); b.v(x1, y0, y1); return b; };
+    b.d = function (x, y) { set(x, y, 'D'); return b; };            // an 80 px door (wall cell either side)
+    b.win = function (x0, y0, x1, y1) { for (var y = y0; y <= y1; y++) for (var x = x0; x <= x1; x++) set(x, y, '='); return b; };
+    b.f = function (ch, x0, y0, x1, y1) { for (var y = y0; y <= (y1 == null ? y0 : y1); y++) for (var x = x0; x <= (x1 == null ? x0 : x1); x++) set(x, y, ch); return b; };
+    b.m = function (ch, x, y, extra) { b.marks.push({ k: ch, x: x, y: y, o: extra || null }); return b; };
+    return b;
+  }
+  BP.Builder = Builder;
+
+  // furniture kinds: tall blocks sight and bullets; low only blocks walking
+  var FURN = {
+    S: { n: 'shelf', tall: true }, K: { n: 'cabinet', tall: true }, P: { n: 'pillar', tall: true },
+    t: { n: 'table' }, k: { n: 'counter' }, c: { n: 'sofa' }, b: { n: 'bed' }, x: { n: 'crate' }, d: { n: 'desk' }, p: { n: 'plant' }, v: { n: 'car', tall: false }
+  };
+  BP.FURN = FURN;
+  function isWallC(c) { return c === '#' || c === 'D' || c === '='; }
+
+  // ------------------------------------------------------------------ compile a building into geometry
+  BP.compile = function (def, rnd) {
+    var b = Builder(); def.build(b);
+    var g = b.g, L = { def: def, g: g, segs: [], walls: [], wins: [], doors: [], furn: [], rooms: [], marks: b.marks };
+    function cx(x) { return x * C + C / 2; }
+    function at(x, y) { return x >= 0 && y >= 0 && x < CW && y < CH ? g[y][x] : '.'; }
+    // horizontal and vertical runs of wall/door/window edges between neighbouring wall cells
+    function runs(horiz) {
+      var A = horiz ? CH : CW, B = horiz ? CW : CH;
+      for (var a = 0; a < A; a++) {
+        var cur = null;
+        for (var i = 0; i < B - 1; i++) {
+          var c1 = horiz ? at(i, a) : at(a, i), c2 = horiz ? at(i + 1, a) : at(a, i + 1);
+          var t = null;
+          if (isWallC(c1) && isWallC(c2)) t = (c1 === 'D' || c2 === 'D') ? 'door' : (c1 === '=' || c2 === '=') ? 'win' : 'wall';
+          if (t && cur && cur.t === t && !(t === 'door' && c1 !== 'D' && cur.n > 0 && cur.closed)) { cur.i1 = i + 1; cur.n++; if (t === 'door' && c2 !== 'D') cur.closed = true; }
+          else { if (cur) emit(cur); cur = t ? { t: t, i0: i, i1: i + 1, n: 1, closed: t === 'door' && c2 !== 'D' } : null; }
+        }
+        if (cur) emit(cur);
+      }
+      function emit(r) {
+        var x1, y1, x2, y2;
+        if (horiz) { x1 = cx(r.i0); x2 = cx(r.i1); y1 = y2 = cx(a); } else { y1 = cx(r.i0); y2 = cx(r.i1); x1 = x2 = cx(a); }
+        if (r.t === 'wall') L.walls.push({ x1: x1, y1: y1, x2: x2, y2: y2 });
+        else if (r.t === 'win') L.wins.push({ x1: x1, y1: y1, x2: x2, y2: y2, broken: 0 });
+        else L.doors.push(makeDoor(x1, y1, x2, y2, horiz));
+      }
+    }
+    runs(true); runs(false);
+    // furniture: group same-letter cells into rectangles
+    var used = {};
+    for (var y = 0; y < CH; y++) for (var x = 0; x < CW; x++) {
+      var ch = g[y][x]; if (!FURN[ch] || used[x + ',' + y]) continue;
+      var x2 = x; while (x2 + 1 < CW && g[y][x2 + 1] === ch && !used[(x2 + 1) + ',' + y]) x2++;
+      var y2 = y, ok = true;
+      while (ok && y2 + 1 < CH) { for (var k = x; k <= x2; k++) if (g[y2 + 1][k] !== ch || used[k + ',' + (y2 + 1)]) { ok = false; break; } if (ok) y2++; }
+      for (var yy = y; yy <= y2; yy++) for (var xx = x; xx <= x2; xx++) used[xx + ',' + yy] = 1;
+      var inset = ch === 'p' ? 9 : 4;
+      L.furn.push({ k: ch, tall: !!FURN[ch].tall, x0: x * C + inset, y0: y * C + inset, x1: (x2 + 1) * C - inset, y1: (y2 + 1) * C - inset, cx0: x, cy0: y, cx1: x2, cy1: y2, seed: (x * 31 + y * 17) % 97 });
+    }
+    // rooms: flood fill floor cells (doors and furniture count as floor for room membership; walls don't)
+    var room = new Int16Array(CW * CH).fill(-1), nr = 0;
+    for (var sy = 0; sy < CH; sy++) for (var sx = 0; sx < CW; sx++) {
+      if (room[sy * CW + sx] >= 0 || isWallC(g[sy][sx])) continue;
+      var q = [sx, sy], r = { id: nr, cells: 0, x0: 99, y0: 99, x1: 0, y1: 0, out: false, sx: 0, sy: 0 }; room[sy * CW + sx] = nr;
+      while (q.length) {
+        var qy = q.pop(), qx = q.pop(); r.cells++; r.sx += qx; r.sy += qy;
+        if (qx < r.x0) r.x0 = qx; if (qy < r.y0) r.y0 = qy; if (qx > r.x1) r.x1 = qx; if (qy > r.y1) r.y1 = qy;
+        if (qx === 0 || qy === 0 || qx === CW - 1 || qy === CH - 1) r.out = true;
+        var nb = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+        for (var n = 0; n < 4; n++) { var nx = qx + nb[n][0], ny = qy + nb[n][1]; if (nx < 0 || ny < 0 || nx >= CW || ny >= CH) continue; var j = ny * CW + nx; if (room[j] >= 0 || isWallC(g[ny][nx])) continue; room[j] = nr; q.push(nx, ny); }
+      }
+      r.cx = (r.sx / r.cells) * C + C / 2; r.cy = (r.sy / r.cells) * C + C / 2;
+      L.rooms.push(r); nr++;
+    }
+    L.room = room;
+    L.roomAt = function (px, py) { var x = Math.floor(px / C), y = Math.floor(py / C); if (x < 0 || y < 0 || x >= CW || y >= CH) return -1; var r = room[y * CW + x]; if (r >= 0) return r; for (var k = 0; k < 4; k++) { var x2 = Math.floor((px + [-14, 14, 0, 0][k]) / C), y2 = Math.floor((py + [0, 0, -14, 14][k]) / C); if (x2 >= 0 && y2 >= 0 && x2 < CW && y2 < CH && room[y2 * CW + x2] >= 0) return room[y2 * CW + x2]; } return -1; };
+    // each door knows the two rooms it joins and its two stack sides
+    for (var di = 0; di < L.doors.length; di++) {
+      var d = L.doors[di], nx2 = d.horiz ? 0 : 1, ny2 = d.horiz ? 1 : 0, mx = (d.x1 + d.x2) / 2, my = (d.y1 + d.y2) / 2;
+      d.id = di; d.mx = mx; d.my = my; d.nx = nx2; d.ny = ny2;
+      d.ra = L.roomAt(mx - nx2 * 30, my - ny2 * 30); d.rb = L.roomAt(mx + nx2 * 30, my + ny2 * 30);
+    }
+    // sight / bullet / movement segment lists (doors are added live; they move)
+    L.lights = []; L.spawns = []; L.exits = [];
+    for (var mi = 0; mi < b.marks.length; mi++) {
+      var mk = b.marks[mi], px = cx(mk.x), py = cx(mk.y);
+      if (mk.k === 'L') L.lights.push({ x: px, y: py, r: (mk.o && mk.o.r) || 360, c: (mk.o && mk.o.c) || def.lamp || [1, 0.86, 0.66], i: (mk.o && mk.o.i) || 1 });
+      else if (mk.k === '1') L.spawns.push({ x: px, y: py });
+      else if (mk.k === 'E') L.exits.push({ x: px, y: py });
+    }
+    L.static = [];
+    for (var w = 0; w < L.walls.length; w++) L.static.push(L.walls[w]);
+    L.tallSegs = [];
+    for (var fi = 0; fi < L.furn.length; fi++) { var fu = L.furn[fi]; if (!fu.tall) continue; L.tallSegs.push({ x1: fu.x0, y1: fu.y0, x2: fu.x1, y2: fu.y0 }, { x1: fu.x1, y1: fu.y0, x2: fu.x1, y2: fu.y1 }, { x1: fu.x1, y1: fu.y1, x2: fu.x0, y2: fu.y1 }, { x1: fu.x0, y1: fu.y1, x2: fu.x0, y2: fu.y0 }); }
+    buildGrid(L);
+    return L;
+  };
+
+  function makeDoor(x1, y1, x2, y2, horiz) {
+    // hinge on the first end; closed angle points along the wall
+    var len = Math.sqrt((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1));
+    return { hx: x1, hy: y1, len: len, ang0: Math.atan2(y2 - y1, x2 - x1), a: 0, av: 0, horiz: horiz, broken: false, armed: [], hp: 1, lockT: 0, creak: 0, x1: x1, y1: y1, x2: x2, y2: y2, moved: 0 };
+  }
+  BP.doorEnd = function (d) { var an = d.ang0 + d.a; d.x1 = d.hx; d.y1 = d.hy; d.x2 = d.hx + Math.cos(an) * d.len; d.y2 = d.hy + Math.sin(an) * d.len; };
+  BP.doorOpen = function (d) { return d.broken || Math.abs(d.a) > 0.5; };
+
+  // ------------------------------------------------------------------ the segment soup used by sight, bullets and bodies
+  // kinds: 1 wall, 2 door, 3 window, 4 tall furniture
+  BP.Soup = function (L) {
+    var me = { n: 0, x1: new Float32Array(512), y1: new Float32Array(512), dx: new Float32Array(512), dy: new Float32Array(512), k: new Uint8Array(512), ref: [] };
+    function add(s, k, ref) { var i = me.n++; me.x1[i] = s.x1; me.y1[i] = s.y1; me.dx[i] = s.x2 - s.x1; me.dy[i] = s.y2 - s.y1; me.k[i] = k; me.ref[i] = ref; }
+    me.rebuild = function () {
+      me.n = 0;
+      for (var i = 0; i < L.walls.length; i++) add(L.walls[i], 1, null);
+      for (var j = 0; j < L.tallSegs.length; j++) add(L.tallSegs[j], 4, null);
+      for (var w = 0; w < L.wins.length; w++) add(L.wins[w], 3, L.wins[w]);
+      me.nStatic = me.n;
+      me.doors();
+    };
+    me.doors = function () {
+      me.n = me.nStatic;
+      for (var d = 0; d < L.doors.length; d++) { var dr = L.doors[d]; if (dr.broken) continue; BP.doorEnd(dr); add(dr, 2, dr); }
+    };
+    me.rebuild();
+    return me;
+  };
+
+  // nearest hit along a ray (ox,oy)+(dx,dy)*t, t in (0,maxT]; mask bit per kind (1<<k). Returns t (or maxT) and sets me.hit index
+  BP.rayCast = function (S, ox, oy, dx, dy, maxT, mask) {
+    var best = maxT, hit = -1;
+    for (var i = 0; i < S.n; i++) {
+      if (!(mask & (1 << S.k[i]))) continue;
+      var ex = S.dx[i], ey = S.dy[i], den = dx * ey - dy * ex; if (den > -1e-9 && den < 1e-9) continue;
+      var ax = S.x1[i] - ox, ay = S.y1[i] - oy, t = (ax * ey - ay * ex) / den; if (t <= 0.0001 || t >= best) continue;
+      var u = (ax * dy - ay * dx) / den; if (u < -0.0001 || u > 1.0001) continue;
+      best = t; hit = i;
+    }
+    S.hit = hit; return best;
+  };
+  // clear line between two points?
+  BP.los = function (S, x1, y1, x2, y2, mask) { var dx = x2 - x1, dy = y2 - y1; return BP.rayCast(S, x1, y1, dx, dy, 1, mask) >= 0.999; };
+  var SIGHT = (1 << 1) | (1 << 2) | (1 << 4);   // walls, doors, tall furniture (windows are see-through)
+  var SOLID = (1 << 1) | (1 << 2) | (1 << 3);   // what bodies bump into (furniture boxes handled separately)
+  var BULLET = (1 << 1) | (1 << 2) | (1 << 4);  // bullets go through glass (and break it)
+  BP.SIGHT = SIGHT; BP.SOLID = SOLID; BP.BULLET = BULLET;
+
+  // ------------------------------------------------------------------ visibility polygon (exact, from segment endpoints)
+  // Returns a flat array [x0,y0,x1,y1,...] of the polygon around (ox,oy), clipped to a square of half size R.
+  // With a0/a1 given, only that arc (a wedge, origin included) is built: torch cones and muzzle flashes cost little.
+  var cand = new Int32Array(512), angs = new Float64Array(4096), out = [];
+  BP.visPoly = function (S, ox, oy, R, mask, a0, a1, res) {
+    var nc = 0, i;
+    var bx0 = ox - R, by0 = oy - R, bx1 = ox + R, by1 = oy + R;
+    for (i = 0; i < S.n; i++) {
+      if (!(mask & (1 << S.k[i]))) continue;
+      var x1 = S.x1[i], y1 = S.y1[i], x2 = x1 + S.dx[i], y2 = y1 + S.dy[i];
+      if ((x1 < bx0 && x2 < bx0) || (x1 > bx1 && x2 > bx1) || (y1 < by0 && y2 < by0) || (y1 > by1 && y2 > by1)) continue;
+      cand[nc++] = i;
+    }
+    var wedge = a0 != null, na = 0;
+    function pushA(a) { if (wedge) { var d = a - a0; d -= Math.floor(d / (2 * Math.PI)) * 2 * Math.PI; if (d > a1 - a0) return; angs[na++] = a0 + d; } else angs[na++] = a; }
+    for (i = 0; i < nc; i++) {
+      var s = cand[i], ex = S.x1[s], ey = S.y1[s];
+      var aa = Math.atan2(ey - oy, ex - ox); pushA(aa - 0.0004); pushA(aa + 0.0004);
+      ex += S.dx[s]; ey += S.dy[s];
+      var ab = Math.atan2(ey - oy, ex - ox); pushA(ab - 0.0004); pushA(ab + 0.0004);
+    }
+    // square corners, and an even spread so long straight edges stay round-ish at the range limit
+    var spread = wedge ? Math.max(3, Math.ceil((a1 - a0) / 0.2)) : 24;
+    for (i = 0; i <= spread; i++) pushA(wedge ? a0 + (a1 - a0) * i / spread : -Math.PI + 2 * Math.PI * i / spread);
+    if (wedge) { angs[na++] = a0; angs[na++] = a1; }
+    var sorted = Array.prototype.slice.call(angs.subarray(0, na)).sort(function (p, q) { return p - q; });
+    out = res || []; out.length = 0;
+    if (wedge) out.push(ox, oy);
+    var lastx = 1e9, lasty = 1e9;
+    for (i = 0; i < sorted.length; i++) {
+      var a = sorted[i], dx = Math.cos(a), dy = Math.sin(a);
+      // distance to the square edge
+      var tx = dx > 0 ? (bx1 - ox) / dx : dx < 0 ? (bx0 - ox) / dx : 1e9, ty = dy > 0 ? (by1 - oy) / dy : dy < 0 ? (by0 - oy) / dy : 1e9;
+      var best = Math.min(tx, ty);
+      for (var k = 0; k < nc; k++) {
+        var j = cand[k], sx = S.dx[j], sy = S.dy[j], den = dx * sy - dy * sx; if (den > -1e-9 && den < 1e-9) continue;
+        var qx = S.x1[j] - ox, qy = S.y1[j] - oy, t = (qx * sy - qy * sx) / den; if (t <= 0 || t >= best) continue;
+        var u = (qx * dy - qy * dx) / den; if (u < 0 || u > 1) continue;
+        best = t;
+      }
+      var px = ox + dx * best, py = oy + dy * best;
+      if (Math.abs(px - lastx) + Math.abs(py - lasty) < 0.5) continue;
+      out.push(px, py); lastx = px; lasty = py;
+    }
+    return out;
+  };
+  // point inside a star-shaped polygon (flat array)
+  BP.inPoly = function (P, x, y) {
+    var c = false, n = P.length;
+    for (var i = 0, j = n - 2; i < n; j = i, i += 2) { var yi = P[i + 1], yj = P[j + 1]; if ((yi > y) !== (yj > y) && x < (P[j] - P[i]) * (y - yi) / (yj - yi) + P[i]) c = !c; }
+    return c;
+  };
+
+  // ------------------------------------------------------------------ bodies against walls, doors and furniture
+  // Pushes a circle out of everything solid. Doors get pushed back (they swing): returns nothing, updates door av.
+  BP.collide = function (L, S, e, r, pushDoors) {
+    for (var it = 0; it < 2; it++) {
+      for (var i = 0; i < S.n; i++) {
+        if (!(SOLID & (1 << S.k[i]))) continue;
+        var x1 = S.x1[i], y1 = S.y1[i], dx = S.dx[i], dy = S.dy[i], l2 = dx * dx + dy * dy;
+        var t = l2 > 0 ? ((e.x - x1) * dx + (e.y - y1) * dy) / l2 : 0; t = t < 0 ? 0 : t > 1 ? 1 : t;
+        var px = x1 + dx * t, py = y1 + dy * t, ox = e.x - px, oy = e.y - py, d2 = ox * ox + oy * oy, rr = r + (S.k[i] === 2 ? 4 : 6);
+        if (d2 >= rr * rr) continue;
+        var d = Math.sqrt(d2) || 0.001, pen = rr - d, nx = ox / d, ny = oy / d;
+        if (S.k[i] === 2 && pushDoors) {
+          // swing the door: torque from the push at distance t*len from the hinge
+          var dr = S.ref[i], lever = Math.max(0.25, t), sgn = (dx * (-ny) - dy * (-nx)) > 0 ? 1 : -1;
+          dr.av += sgn * pen * 0.09 * lever * (pushDoors || 1); dr.touch = 0.2;
+          e.x += nx * pen * 0.55; e.y += ny * pen * 0.55;
+        } else { e.x += nx * pen; e.y += ny * pen; }
+      }
+      for (var f = 0; f < L.furn.length; f++) {
+        var fu = L.furn[f], qx = e.x < fu.x0 ? fu.x0 : e.x > fu.x1 ? fu.x1 : e.x, qy = e.y < fu.y0 ? fu.y0 : e.y > fu.y1 ? fu.y1 : e.y;
+        var ex = e.x - qx, ey = e.y - qy, dd = ex * ex + ey * ey; if (dd >= r * r) continue;
+        if (dd < 0.0001) { // centre inside: push out the short way
+          var l = e.x - fu.x0, rt = fu.x1 - e.x, tp = e.y - fu.y0, bt = fu.y1 - e.y, m = Math.min(l, rt, tp, bt);
+          if (m === l) e.x = fu.x0 - r; else if (m === rt) e.x = fu.x1 + r; else if (m === tp) e.y = fu.y0 - r; else e.y = fu.y1 + r; continue;
+        }
+        var dl = Math.sqrt(dd); e.x += ex / dl * (r - dl); e.y += ey / dl * (r - dl);
+      }
+      if (e.x < r) e.x = r; if (e.y < r) e.y = r; if (e.x > CW * C - r) e.x = CW * C - r; if (e.y > CH * C - r) e.y = CH * C - r;
+    }
+  };
+
+  // ------------------------------------------------------------------ path finding on the cell grid (A*, 8-way, no corner cutting)
+  function buildGrid(L) {
+    var g = L.g, w = new Uint8Array(CW * CH);   // 0 blocked, 1 floor, 2 door
+    for (var y = 0; y < CH; y++) for (var x = 0; x < CW; x++) { var c = g[y][x]; w[y * CW + x] = c === 'D' ? 2 : (c === '#' || c === '=' || FURN[c]) ? 0 : 1; }
+    L.walk = w;
+  }
+  var openH = new Int32Array(CW * CH), gS = new Float32Array(CW * CH), came = new Int32Array(CW * CH), stamp = new Int32Array(CW * CH), closedS = new Int32Array(CW * CH), runN = 0;
+  BP.path = function (L, x0, y0, x1, y1, avoid) {
+    var sx = Math.floor(x0 / C), sy = Math.floor(y0 / C), tx = Math.floor(x1 / C), ty = Math.floor(y1 / C);
+    var w = L.walk;
+    function ok(x, y) { return x >= 0 && y >= 0 && x < CW && y < CH && w[y * CW + x] > 0; }
+    if (!ok(tx, ty)) { var best = null, bd = 1e9; for (var oy = -2; oy <= 2; oy++) for (var ox = -2; ox <= 2; ox++) if (ok(tx + ox, ty + oy)) { var dd = ox * ox + oy * oy; if (dd < bd) { bd = dd; best = [tx + ox, ty + oy]; } } if (!best) return null; tx = best[0]; ty = best[1]; }
+    if (!ok(sx, sy)) { for (var k = 0; k < 8 && !ok(sx, sy); k++) { var a = k * Math.PI / 4; var nx = Math.floor((x0 + Math.cos(a) * 30) / C), ny = Math.floor((y0 + Math.sin(a) * 30) / C); if (ok(nx, ny)) { sx = nx; sy = ny; } } }
+    runN++;
+    var s = sy * CW + sx, t = ty * CW + tx, nO = 0;
+    stamp[s] = runN; gS[s] = 0; came[s] = -1; openH[nO++] = s;
+    var fS = {}; fS[s] = h(sx, sy);
+    function h(x, y) { var dx = Math.abs(x - tx), dy = Math.abs(y - ty); return (dx + dy) + (1.414 - 2) * Math.min(dx, dy); }
+    var guard = 0;
+    while (nO > 0 && guard++ < 3000) {
+      // pop lowest f (open set is small; linear scan is fine)
+      var bi = 0, bf = 1e9; for (var i = 0; i < nO; i++) { var fv = gS[openH[i]] + h(openH[i] % CW, (openH[i] / CW) | 0); if (fv < bf) { bf = fv; bi = i; } }
+      var cur = openH[bi]; openH[bi] = openH[--nO];
+      if (cur === t) break;
+      closedS[cur] = runN;
+      var cxx = cur % CW, cyy = (cur / CW) | 0;
+      for (var dy = -1; dy <= 1; dy++) for (var dx = -1; dx <= 1; dx++) {
+        if (!dx && !dy) continue;
+        var nx2 = cxx + dx, ny2 = cyy + dy; if (!ok(nx2, ny2)) continue;
+        if (dx && dy && (!ok(cxx + dx, cyy) || !ok(cxx, cyy + dy) || w[cyy * CW + cxx + dx] === 2 || w[(cyy + dy) * CW + cxx] === 2)) continue;
+        var ni = ny2 * CW + nx2; if (closedS[ni] === runN) continue;
+        var cost = (dx && dy ? 1.414 : 1) + (w[ni] === 2 ? 0.6 : 0) + (avoid ? avoid(nx2, ny2) : 0);
+        var ng = gS[cur] + cost;
+        if (stamp[ni] !== runN || ng < gS[ni]) { var was = stamp[ni] === runN; stamp[ni] = runN; gS[ni] = ng; came[ni] = cur; if (!was) openH[nO++] = ni; }
+      }
+    }
+    if (stamp[t] !== runN) return null;
+    var pts = [], c2 = t, g2 = 0;
+    while (c2 !== -1 && g2++ < 2000) { pts.push((c2 % CW) * C + C / 2, ((c2 / CW) | 0) * C + C / 2); if (c2 === s) break; c2 = came[c2]; }
+    // reverse into [x,y] pairs from start to target
+    var res = []; for (var p = pts.length - 2; p >= 0; p -= 2) res.push([pts[p], pts[p + 1]]);
+    res.push([x1, y1]);
+    return res;
+  };
+})();
+/*
+ * BREACHPOINT renderer (part 2 of games/breachpoint.js).
+ * Per frame: 1) light map (quarter/half size): every light is its own line-of-sight polygon, so walls cast real shadows;
+ *            the squad's shared sight goes in the alpha channel (fog of war).
+ *            2) main: the building (two baked pictures, "lit" and "blueprint") mixed by sight and multiplied by light,
+ *            then one batched draw for everything that moves (bodies, doors, walls, tracers, sparks, smoke).
+ *            3) optional glow (bloom) and a final pass: slow-motion grade, flash, vignette, chromatic edge.
+ * Every shape is a quad with a distance-field fragment shader, so all of it is one draw call.
+ */
+(function () {
+  'use strict';
+  var BP = window.BREACHPOINT = window.BREACHPOINT || {};
+  var W = 1920, H = 1080;
+
+  // sprite shader. aU = (x/r, y/r, halfLen/r, mode.param). mode: 0 glow (adds light) · 1 solid · 2 soft blob · 3 ring · 4 flat
+  // · 5 soft additive · +10 = lit by the light map (bodies, doors, walls).
+  var VS_SPR = 'attribute vec2 aP;attribute vec4 aU;attribute vec4 aC;uniform mat3 uM;varying vec4 vU;varying vec4 vC;varying vec2 vS;' +
+    'void main(){vU=aU;vC=aC;vec3 p=uM*vec3(aP,1.0);vS=p.xy*0.5+0.5;gl_Position=vec4(p.xy,0.0,1.0);}';
+  var FS_SPR = 'precision mediump float;varying vec4 vU;varying vec4 vC;varying vec2 vS;uniform sampler2D uL;uniform float uAmb;' +
+    'void main(){float m=floor(vU.w+0.001);float pr=vU.w-m;bool lit=m>9.5;if(lit)m-=10.0;' +
+    'float t=max(abs(vU.x)-vU.z,0.0);float d=length(vec2(t,vU.y));vec4 o;' +
+    'if(m<0.5){if(d>1.0)discard;float core=smoothstep(0.5,0.0,d);float halo=1.0-d;halo*=halo;o=vec4(vC.rgb*(halo*0.75+core)*vC.a+vec3(core*core*0.4*vC.a),0.0);}' +
+    'else if(m<1.5){float aa=max(pr,0.02);float a=clamp((1.0-d)/aa,0.0,1.0)*vC.a;o=vec4(vC.rgb*a,a);}' +
+    'else if(m<2.5){if(d>1.0)discard;float a=(1.0-d);a=a*a*vC.a;o=vec4(vC.rgb*a,a);}' +
+    'else if(m<3.5){float th=max(pr,0.04);float a=clamp(1.0-abs(d-1.0+th)/th,0.0,1.0)*vC.a;o=vec4(vC.rgb*a,a);}' +
+    'else if(m<4.5){o=vec4(vC.rgb*vC.a,vC.a);}' +
+    'else{if(d>1.0)discard;float a=1.0-d;a*=a;o=vec4(vC.rgb*a*vC.a,0.0);}' +
+    'if(lit){vec4 L=texture2D(uL,vS);o.rgb*=uAmb*0.8+L.a*0.3+L.rgb*1.3;}' +
+    'gl_FragColor=o;}';
+  // light map shader: aL = (cx, cy, radius, intensity); aC = (r,g,b, cone cos); aK = (dir x, dir y, softness, 0)
+  // intensity < 0 writes sight (alpha) instead of light
+  var VS_LIT = 'attribute vec2 aP;attribute vec4 aL;attribute vec4 aC;attribute vec4 aK;uniform mat3 uM;varying vec2 vP;varying vec4 vL;varying vec4 vC;varying vec4 vK;' +
+    'void main(){vP=aP;vL=aL;vC=aC;vK=aK;vec3 p=uM*vec3(aP,1.0);gl_Position=vec4(p.xy,0.0,1.0);}';
+  var FS_LIT = 'precision mediump float;varying vec2 vP;varying vec4 vL;varying vec4 vC;varying vec4 vK;' +
+    'void main(){if(vL.w<0.0){gl_FragColor=vec4(0.0,0.0,0.0,-vL.w);return;}' +
+    'vec2 d=vP-vL.xy;float r=length(d)/vL.z;if(r>1.0)discard;float f=1.0-r*r;f*=f;' +
+    'if(vC.w>-1.5){float c=dot(d/max(length(d),0.001),vK.xy);f*=smoothstep(vC.w-vK.z,vC.w+vK.z,c);f+=(1.0-r)*(1.0-r)*0.18*step(r,0.22);}' +
+    'gl_FragColor=vec4(vC.rgb*f*vL.w,0.0);}';
+  // the building: lit picture where seen (times light), blueprint where not
+  var VS_BG = 'attribute vec2 aP;uniform mat3 uM;varying vec2 vT;varying vec2 vS;void main(){vT=vec2(aP.x/1920.0,aP.y/1080.0);vec3 p=uM*vec3(aP,1.0);vS=p.xy*0.5+0.5;gl_Position=vec4(p.xy,0.0,1.0);}';
+  var FS_BG = 'precision mediump float;varying vec2 vT;varying vec2 vS;uniform sampler2D uA;uniform sampler2D uB;uniform sampler2D uL;uniform float uAmb;uniform float uScan;uniform vec3 uTint;' +
+    'void main(){vec4 L=texture2D(uL,vS);vec3 a=texture2D(uA,vT).rgb;vec3 b=texture2D(uB,vT).rgb;' +
+    'float v=smoothstep(0.05,0.85,L.a);vec3 lit=a*(uAmb+L.rgb*1.3);' +
+    'float sc=0.75+0.25*sin(vT.y*540.0+uScan);vec3 blue=b*(0.55+0.45*sc)+uTint*0.012;' +
+    'gl_FragColor=vec4(mix(blue,lit,v),1.0);}';
+  var VS_QUAD = 'attribute vec2 aP;varying vec2 vT;void main(){vT=aP*0.5+0.5;gl_Position=vec4(aP,0.0,1.0);}';
+  var FS_DOWN = 'precision mediump float;varying vec2 vT;uniform sampler2D uT;uniform vec2 uD;uniform float uK;' +
+    'void main(){vec3 c=texture2D(uT,vT+uD*vec2(-1.0,-1.0)).rgb+texture2D(uT,vT+uD*vec2(1.0,-1.0)).rgb+texture2D(uT,vT+uD*vec2(-1.0,1.0)).rgb+texture2D(uT,vT+uD).rgb;c*=0.25;' +
+    'float l=max(c.r,max(c.g,c.b));c*=smoothstep(uK,uK+0.35,l);gl_FragColor=vec4(c,1.0);}';
+  var FS_BLUR = 'precision mediump float;varying vec2 vT;uniform sampler2D uT;uniform vec2 uD;' +
+    'void main(){vec3 c=texture2D(uT,vT).rgb*0.2270270;' +
+    'c+=(texture2D(uT,vT+uD*1.3846154).rgb+texture2D(uT,vT-uD*1.3846154).rgb)*0.3162162;' +
+    'c+=(texture2D(uT,vT+uD*3.2307692).rgb+texture2D(uT,vT-uD*3.2307692).rgb)*0.0702703;gl_FragColor=vec4(c,1.0);}';
+  // final: uP = (bloom amount, chromatic, slow-mo amount, fade); uF = flash colour
+  var FS_COMP = 'precision mediump float;varying vec2 vT;uniform sampler2D uS;uniform sampler2D uB;uniform vec4 uP;uniform vec3 uF;uniform float uBl;' +
+    'void main(){vec2 cd=vT-0.5;float e=dot(cd,cd);vec3 s;' +
+    'if(uP.y>0.0005){float ab=uP.y*(0.3+e*2.5);s=vec3(texture2D(uS,vT-cd*ab).r,texture2D(uS,vT).g,texture2D(uS,vT+cd*ab).b);}else s=texture2D(uS,vT).rgb;' +
+    'if(uBl>0.5)s+=texture2D(uB,vT).rgb*uP.x;' +
+    'float g=dot(s,vec3(0.3,0.59,0.11));s=mix(s,vec3(g)*vec3(0.85,0.95,1.15),uP.z*0.55);' +
+    'float v=clamp(1.0-e*(1.25+uP.z*1.6),0.0,1.0);s*=mix(0.55,1.0,v);s=s+uF;s*=uP.w;' +
+    'gl_FragColor=vec4(s,1.0);}';
+
+  BP.GL = { create: create };
+  function create(canvas, q) {
+    var gl = null, opts = { alpha: false, antialias: false, depth: false, stencil: false, premultipliedAlpha: false, preserveDrawingBuffer: false, powerPreference: 'high-performance' };
+    try { gl = canvas.getContext('webgl', opts) || canvas.getContext('experimental-webgl', opts); } catch (e) { gl = null; }
+    if (!gl) return null;
+    var me = { gl: gl, cv: canvas, q: q, lost: false, nv: 0, nl: 0 };
+    canvas.addEventListener('webglcontextlost', function (e) { e.preventDefault(); me.lost = true; }, false);
+    canvas.addEventListener('webglcontextrestored', function () { me.back = true; }, false);
+    function sh(type, src) { var s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; }
+    function prog(vs, fs, attrs) {
+      var p = gl.createProgram(); gl.attachShader(p, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fs));
+      for (var i = 0; i < attrs.length; i++) gl.bindAttribLocation(p, i, attrs[i]);
+      gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+      var u = {}, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+      for (var j = 0; j < n; j++) { var info = gl.getActiveUniform(p, j); u[info.name.replace(/\[0\]$/, '')] = gl.getUniformLocation(p, info.name); }
+      return { p: p, u: u };
+    }
+    try {
+      me.spr = prog(VS_SPR, FS_SPR, ['aP', 'aU', 'aC']);
+      me.lit = prog(VS_LIT, FS_LIT, ['aP', 'aL', 'aC', 'aK']);
+      me.bg = prog(VS_BG, FS_BG, ['aP']);
+      me.down = prog(VS_QUAD, FS_DOWN, ['aP']);
+      me.blur = prog(VS_QUAD, FS_BLUR, ['aP']);
+      me.comp = prog(VS_QUAD, FS_COMP, ['aP']);
+    } catch (e) { if (window.console) console.log('breachpoint shader', e); return null; }
+
+    // sprite batch: x y | u v h m | rgba (10 floats); 6 vertices per quad (no index buffer needed)
+    var MAXS = 6 * 9000;
+    me.sv = new Float32Array(MAXS * 10); me.MAXS = MAXS; me.sb = gl.createBuffer();
+    // light batch: x y | cx cy r i | r g b cos | dx dy soft 0 (14 floats)
+    var MAXL = 60000;
+    me.lv = new Float32Array(MAXL * 14); me.MAXL = MAXL; me.lb = gl.createBuffer();
+    me.qb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, me.qb); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    me.bgb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, me.bgb); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, W, 0, 0, H, W, H]), gl.STATIC_DRAW);
+    gl.getExtension('OES_standard_derivatives');
+
+    function texture(w, h, src) {
+      var t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      if (src) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
+      else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      return t;
+    }
+    function target(w, h) {
+      var t = texture(w, h, null), f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+      var ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE; gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      if (!ok) { gl.deleteTexture(t); gl.deleteFramebuffer(f); return null; }
+      return { t: t, f: f, w: w, h: h };
+    }
+    function free(k) { if (me[k]) { gl.deleteTexture(me[k].t); gl.deleteFramebuffer(me[k].f); me[k] = null; } }
+    me.size = function (scale, lightDiv, bloom) {
+      var w = Math.round(W * scale), h = Math.round(H * scale);
+      canvas.width = w; canvas.height = h; me.w = w; me.h = h; me.scale = scale; me.bloom = !!bloom;
+      ['S', 'Lm', 'B1', 'B1b', 'B2', 'B2b'].forEach(free);
+      me.S = target(w, h); me.Lm = target(Math.round(W / lightDiv), Math.round(H / lightDiv));
+      if (bloom) { var bw = Math.round(w / 4), bh = Math.round(h / 4); me.B1 = target(bw, bh); me.B1b = target(bw, bh); me.B2 = target(bw >> 1, bh >> 1); me.B2b = target(bw >> 1, bh >> 1); }
+      return !!(me.S && me.Lm && (!bloom || (me.B1 && me.B2)));
+    };
+    me.setStatic = function (lit, blue) {
+      if (me.tA) gl.deleteTexture(me.tA); if (me.tB) gl.deleteTexture(me.tB);
+      me.tA = texture(0, 0, lit); me.tB = texture(0, 0, blue);
+    };
+    me.free = function () { ['S', 'Lm', 'B1', 'B1b', 'B2', 'B2b'].forEach(free); if (me.tA) gl.deleteTexture(me.tA); if (me.tB) gl.deleteTexture(me.tB); me.tA = me.tB = null; };
+    // camera: world -> clip. zoom about (fx,fy) plus shake
+    me.cam = new Float32Array(9);
+    me.setCam = function (zoom, fx, fy, sx, sy) {
+      var m = me.cam, kx = 2 / W * zoom, ky = -2 / H * zoom;
+      m[0] = kx; m[1] = 0; m[2] = 0; m[3] = 0; m[4] = ky; m[5] = 0;
+      m[6] = -1 + (W / 2 - fx * zoom + sx) * 2 / W + (fx * zoom - fx * zoom); m[7] = 1 - (H / 2 - fy * zoom + sy) * 2 / H;
+      // centre (fx,fy) on screen centre
+      m[6] = (-fx + sx / zoom) * kx; m[7] = (-fy + sy / zoom) * ky; m[8] = 1;
+      me.zoom = zoom; me.fx = fx; me.fy = fy;
+    };
+    me.toScreen = function (x, y) { return [W / 2 + (x - me.fx) * me.zoom, H / 2 + (y - me.fy) * me.zoom]; };
+
+    // ---------------------------------------------------------------- sprite pushes
+    var sv = me.sv;
+    function vtx(x, y, u, v, h, m, r, g, b, a) { var o = me.nv * 10; sv[o] = x; sv[o + 1] = y; sv[o + 2] = u; sv[o + 3] = v; sv[o + 4] = h; sv[o + 5] = m; sv[o + 6] = r; sv[o + 7] = g; sv[o + 8] = b; sv[o + 9] = a; me.nv++; }
+    // capsule from (x1,y1) to (x2,y2), radius rad
+    me.cap = function (x1, y1, x2, y2, rad, r, g, b, a, mode) {
+      if (me.nv + 6 > MAXS) return;
+      var dx = x2 - x1, dy = y2 - y1, len = Math.sqrt(dx * dx + dy * dy);
+      var ux, uy; if (len < 0.001) { ux = 1; uy = 0; } else { ux = dx / len; uy = dy / len; }
+      var hl = len / 2, mx = (x1 + x2) / 2, my = (y1 + y2) / 2, ex = hl + rad, h = hl / rad, k = ex / rad;
+      var ax = ux * ex, ay = uy * ex, bx = -uy * rad, by = ux * rad;
+      var p0x = mx - ax - bx, p0y = my - ay - by, p1x = mx + ax - bx, p1y = my + ay - by, p2x = mx + ax + bx, p2y = my + ay + by, p3x = mx - ax + bx, p3y = my - ay + by;
+      vtx(p0x, p0y, -k, -1, h, mode, r, g, b, a); vtx(p1x, p1y, k, -1, h, mode, r, g, b, a); vtx(p2x, p2y, k, 1, h, mode, r, g, b, a);
+      vtx(p0x, p0y, -k, -1, h, mode, r, g, b, a); vtx(p2x, p2y, k, 1, h, mode, r, g, b, a); vtx(p3x, p3y, -k, 1, h, mode, r, g, b, a);
+    };
+    me.disc = function (x, y, rad, r, g, b, a, mode) { me.cap(x, y, x, y, rad, r, g, b, a, mode); };
+    me.tri = function (x1, y1, x2, y2, x3, y3, r, g, b, a, lit) {
+      if (me.nv + 3 > MAXS) return; var m = lit ? 14 : 4;
+      vtx(x1, y1, 0, 0, 0, m, r, g, b, a); vtx(x2, y2, 0, 0, 0, m, r, g, b, a); vtx(x3, y3, 0, 0, 0, m, r, g, b, a);
+    };
+    me.quad = function (x1, y1, x2, y2, x3, y3, x4, y4, r, g, b, a, lit) { me.tri(x1, y1, x2, y2, x3, y3, r, g, b, a, lit); me.tri(x1, y1, x3, y3, x4, y4, r, g, b, a, lit); };
+    me.rect = function (x0, y0, x1, y1, r, g, b, a, lit) { me.quad(x0, y0, x1, y0, x1, y1, x0, y1, r, g, b, a, lit); };
+    // fan polygon (flat array), filled
+    me.poly = function (P, cx, cy, r, g, b, a) { for (var i = 0; i < P.length; i += 2) { var j = (i + 2) % P.length; me.tri(cx, cy, P[i], P[i + 1], P[j], P[j + 1], r, g, b, a); } };
+
+    // ---------------------------------------------------------------- light pushes
+    var lv = me.lv;
+    function lvtx(x, y, cx, cy, rad, it, r, g, b, cc, dx, dy, soft) { if (me.nl >= MAXL) return; var o = me.nl * 14; lv[o] = x; lv[o + 1] = y; lv[o + 2] = cx; lv[o + 3] = cy; lv[o + 4] = rad; lv[o + 5] = it; lv[o + 6] = r; lv[o + 7] = g; lv[o + 8] = b; lv[o + 9] = cc; lv[o + 10] = dx; lv[o + 11] = dy; lv[o + 12] = soft; lv[o + 13] = 0; me.nl++; }
+    // a light: polygon P around (cx,cy). cone: dir angle + half-angle (or null for all round)
+    me.light = function (P, cx, cy, rad, it, r, g, b, dir, half, soft) {
+      var cc = -2, dx = 0, dy = 0; if (dir != null) { cc = Math.cos(half); dx = Math.cos(dir); dy = Math.sin(dir); }
+      if (me.nl + P.length * 1.5 + 3 > MAXL) return;
+      for (var i = 0; i < P.length; i += 2) {
+        var j = (i + 2) % P.length;
+        lvtx(cx, cy, cx, cy, rad, it, r, g, b, cc, dx, dy, soft || 0.08);
+        lvtx(P[i], P[i + 1], cx, cy, rad, it, r, g, b, cc, dx, dy, soft || 0.08);
+        lvtx(P[j], P[j + 1], cx, cy, rad, it, r, g, b, cc, dx, dy, soft || 0.08);
+      }
+    };
+    me.sight = function (P, cx, cy, amt) { if (me.nl + P.length * 1.5 > MAXL) return; for (var i = 0; i < P.length; i += 2) { var j = (i + 2) % P.length; lvtx(cx, cy, 0, 0, 1, -amt, 0, 0, 0, 0, 0, 0, 0); lvtx(P[i], P[i + 1], 0, 0, 1, -amt, 0, 0, 0, 0, 0, 0, 0); lvtx(P[j], P[j + 1], 0, 0, 1, -amt, 0, 0, 0, 0, 0, 0, 0); } };
+    me.sightRect = function (x0, y0, x1, y1, amt) { var P = [x0, y0, x1, y0, x1, y1, x0, y1]; me.sight(P, (x0 + x1) / 2, (y0 + y1) / 2, amt); };
+
+    function bindQuad(p) { gl.bindBuffer(gl.ARRAY_BUFFER, me.qb); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0); for (var i = 1; i < 4; i++) gl.disableVertexAttribArray(i); gl.useProgram(p.p); }
+    function to(t) { gl.bindFramebuffer(gl.FRAMEBUFFER, t ? t.f : null); gl.viewport(0, 0, t ? t.w : me.w, t ? t.h : me.h); }
+
+    // ---------------------------------------------------------------- frame
+    me.begin = function () { me.nv = 0; me.nl = 0; };
+    me.drawLights = function () {
+      to(me.Lm); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+      if (!me.nl) return;
+      gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+      gl.useProgram(me.lit.p); gl.uniformMatrix3fv(me.lit.u.uM, false, me.cam);
+      gl.bindBuffer(gl.ARRAY_BUFFER, me.lb); gl.bufferData(gl.ARRAY_BUFFER, lv.subarray(0, me.nl * 14), gl.STREAM_DRAW);
+      var st = 56; gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, st, 0);
+      gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, st, 8);
+      gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.FLOAT, false, st, 24);
+      gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.FLOAT, false, st, 40);
+      gl.drawArrays(gl.TRIANGLES, 0, me.nl);
+      gl.disable(gl.BLEND);
+    };
+    me.drawMain = function (amb, scan, tint) {
+      to(me.S); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+      if (me.tA) {
+        gl.useProgram(me.bg.p); gl.uniformMatrix3fv(me.bg.u.uM, false, me.cam);
+        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, me.tA); gl.uniform1i(me.bg.u.uA, 0);
+        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, me.tB); gl.uniform1i(me.bg.u.uB, 1);
+        gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, me.Lm.t); gl.uniform1i(me.bg.u.uL, 2);
+        gl.uniform1f(me.bg.u.uAmb, amb); gl.uniform1f(me.bg.u.uScan, scan); gl.uniform3f(me.bg.u.uTint, tint[0], tint[1], tint[2]);
+        gl.bindBuffer(gl.ARRAY_BUFFER, me.bgb); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0); for (var i = 1; i < 4; i++) gl.disableVertexAttribArray(i);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      }
+      if (me.nv) {
+        gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        gl.useProgram(me.spr.p); gl.uniformMatrix3fv(me.spr.u.uM, false, me.cam);
+        gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, me.Lm.t); gl.uniform1i(me.spr.u.uL, 2); gl.uniform1f(me.spr.u.uAmb, amb);
+        gl.bindBuffer(gl.ARRAY_BUFFER, me.sb); gl.bufferData(gl.ARRAY_BUFFER, sv.subarray(0, me.nv * 10), gl.STREAM_DRAW);
+        gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 40, 0);
+        gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 40, 8);
+        gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 40, 24);
+        gl.disableVertexAttribArray(3);
+        gl.drawArrays(gl.TRIANGLES, 0, me.nv);
+        gl.disable(gl.BLEND);
+      }
+    };
+    // post: P = {bloom, ab, slow, fade, flash:[r,g,b]}
+    me.post = function (P) {
+      var useB = me.bloom && P.bloom > 0.01;
+      if (useB) {
+        bindQuad(me.down); to(me.B1); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, me.S.t); gl.uniform1i(me.down.u.uT, 0); gl.uniform2f(me.down.u.uD, 1.5 / me.S.w, 1.5 / me.S.h); gl.uniform1f(me.down.u.uK, 0.42); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        bindQuad(me.blur);
+        to(me.B1b); gl.bindTexture(gl.TEXTURE_2D, me.B1.t); gl.uniform1i(me.blur.u.uT, 0); gl.uniform2f(me.blur.u.uD, 1 / me.B1.w, 0); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        to(me.B1); gl.bindTexture(gl.TEXTURE_2D, me.B1b.t); gl.uniform2f(me.blur.u.uD, 0, 1 / me.B1.h); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        to(me.B2); gl.bindTexture(gl.TEXTURE_2D, me.B1.t); gl.uniform2f(me.blur.u.uD, 1.6 / me.B1.w, 0); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        to(me.B2b); gl.bindTexture(gl.TEXTURE_2D, me.B2.t); gl.uniform2f(me.blur.u.uD, 0, 1.6 / me.B2.h); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      }
+      bindQuad(me.comp); to(null);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, me.S.t); gl.uniform1i(me.comp.u.uS, 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, useB ? me.B2b.t : me.S.t); gl.uniform1i(me.comp.u.uB, 1);
+      gl.uniform1f(me.comp.u.uBl, useB ? 1 : 0);
+      gl.uniform4f(me.comp.u.uP, P.bloom, P.ab, P.slow, P.fade); gl.uniform3f(me.comp.u.uF, P.flash[0], P.flash[1], P.flash[2]);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      gl.activeTexture(gl.TEXTURE0);
+    };
+    if (!me.size(q.scale, q.lightDiv, q.bloom)) return null;
+    return me;
+  }
+})();
+/*
+ * BREACHPOINT art (part 3 of games/breachpoint.js): bakes each building into two pictures once per mission.
+ *  lit:       the real floor plan (floors per room, furniture with depth, soft shadow at the walls), shown where the squad can see
+ *  blueprint: navy plan with cyan lines and door swing arcs, shown everywhere else
+ * Drawn with Canvas 2D at load (about 40 ms), then uploaded as two textures. No image files.
+ */
+(function () {
+  'use strict';
+  var BP = window.BREACHPOINT = window.BREACHPOINT || {};
+  var W = 1920, H = 1080, C = 40;
+
+  function rng(seed) { var s = seed || 1; return function () { s = (s * 16807) % 2147483647; return s / 2147483647; }; }
+  function rgb(c, k) { k = k == null ? 1 : k; return 'rgb(' + Math.round(c[0] * k) + ',' + Math.round(c[1] * k) + ',' + Math.round(c[2] * k) + ')'; }
+  function rgba(c, a) { return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + a + ')'; }
+
+  var FLOORS = {
+    tile: function (x, r, R, rnd, col) {
+      var s = 40; x.fillStyle = rgb(col); x.fillRect(r.x0, r.y0, r.w, r.h);
+      for (var y = r.y0; y < r.y0 + r.h; y += s) for (var xx = r.x0; xx < r.x0 + r.w; xx += s) {
+        var k = ((xx / s + y / s) & 1) ? 0.92 : 1.04; x.fillStyle = rgb(col, k * (0.97 + rnd() * 0.05)); x.fillRect(xx + 1, y + 1, s - 2, s - 2);
+      }
+      x.strokeStyle = 'rgba(0,0,0,.18)'; x.lineWidth = 1; for (var gy = r.y0; gy <= r.y0 + r.h; gy += s) { x.beginPath(); x.moveTo(r.x0, gy + 0.5); x.lineTo(r.x0 + r.w, gy + 0.5); x.stroke(); } for (var gx = r.x0; gx <= r.x0 + r.w; gx += s) { x.beginPath(); x.moveTo(gx + 0.5, r.y0); x.lineTo(gx + 0.5, r.y0 + r.h); x.stroke(); }
+    },
+    wood: function (x, r, R, rnd, col) {
+      x.fillStyle = rgb(col); x.fillRect(r.x0, r.y0, r.w, r.h);
+      var ph = 16;
+      for (var y = r.y0; y < r.y0 + r.h; y += ph) {
+        var off = rnd() * 160;
+        for (var xx = r.x0 - off; xx < r.x0 + r.w; xx += 160 + rnd() * 60) {
+          x.fillStyle = rgb(col, 0.88 + rnd() * 0.2); x.fillRect(xx, y + 1, 158, ph - 2);
+          x.fillStyle = 'rgba(0,0,0,.12)'; x.fillRect(xx, y, 1, ph);
+          x.strokeStyle = 'rgba(0,0,0,.05)'; x.beginPath(); x.moveTo(xx + 10, y + ph * 0.5); x.bezierCurveTo(xx + 60, y + ph * (0.2 + rnd() * 0.6), xx + 100, y + ph * 0.6, xx + 150, y + ph * 0.5); x.stroke();
+        }
+      }
+    },
+    carpet: function (x, r, R, rnd, col) {
+      x.fillStyle = rgb(col); x.fillRect(r.x0, r.y0, r.w, r.h);
+      for (var i = 0; i < r.w * r.h / 90; i++) { x.fillStyle = rgba([0, 0, 0], 0.04 + rnd() * 0.05); x.fillRect(r.x0 + rnd() * r.w, r.y0 + rnd() * r.h, 2, 2); }
+      x.strokeStyle = rgba([255, 255, 255], 0.05); x.lineWidth = 2;
+      for (var d = -r.h; d < r.w; d += 28) { x.beginPath(); x.moveTo(r.x0 + d, r.y0); x.lineTo(r.x0 + d + r.h, r.y0 + r.h); x.stroke(); }
+    },
+    concrete: function (x, r, R, rnd, col) {
+      x.fillStyle = rgb(col); x.fillRect(r.x0, r.y0, r.w, r.h);
+      for (var i = 0; i < 14; i++) { var gx = r.x0 + rnd() * r.w, gy = r.y0 + rnd() * r.h, rad = 30 + rnd() * 120, g = x.createRadialGradient(gx, gy, 0, gx, gy, rad); g.addColorStop(0, rgba([0, 0, 0], 0.07 + rnd() * 0.06)); g.addColorStop(1, rgba([0, 0, 0], 0)); x.fillStyle = g; x.fillRect(gx - rad, gy - rad, rad * 2, rad * 2); }
+      x.strokeStyle = 'rgba(0,0,0,.18)'; x.lineWidth = 1.5;
+      for (var gx2 = r.x0 + 160; gx2 < r.x0 + r.w; gx2 += 160) { x.beginPath(); x.moveTo(gx2, r.y0); x.lineTo(gx2, r.y0 + r.h); x.stroke(); }
+      for (var gy2 = r.y0 + 160; gy2 < r.y0 + r.h; gy2 += 160) { x.beginPath(); x.moveTo(r.x0, gy2); x.lineTo(r.x0 + r.w, gy2); x.stroke(); }
+    },
+    hazard: function (x, r, R, rnd, col) {
+      FLOORS.concrete(x, r, R, rnd, col);
+      x.fillStyle = 'rgba(255,200,40,.22)';
+      for (var i = r.x0 - r.h; i < r.x0 + r.w; i += 36) { x.beginPath(); x.moveTo(i, r.y0 + r.h); x.lineTo(i + 18, r.y0 + r.h); x.lineTo(i + 18 + 14, r.y0 + r.h - 14); x.lineTo(i + 14, r.y0 + r.h - 14); x.fill(); }
+    }
+  };
+
+  // furniture painter (lit picture). Each kind has a top face, a darker lip on the camera side and a soft drop shadow.
+  function furniture(x, f, rnd, th) {
+    var w = f.x1 - f.x0, h = f.y1 - f.y0, tall = f.tall;
+    x.save();
+    x.shadowColor = 'rgba(0,0,0,.55)'; x.shadowBlur = tall ? 22 : 12; x.shadowOffsetX = tall ? 8 : 4; x.shadowOffsetY = tall ? 12 : 6;
+    var base = th.furn[f.k] || [110, 110, 120];
+    x.fillStyle = rgb(base, 0.8); x.fillRect(f.x0, f.y0, w, h);
+    x.restore();
+    var lip = tall ? 9 : 5;
+    x.fillStyle = rgb(base, 0.55); x.fillRect(f.x0, f.y1 - lip, w, lip);
+    x.fillStyle = rgb(base); x.fillRect(f.x0, f.y0, w, h - lip);
+    x.strokeStyle = rgba([255, 255, 255], 0.14); x.lineWidth = 1.5; x.strokeRect(f.x0 + 0.75, f.y0 + 0.75, w - 1.5, h - lip - 1.5);
+    var k = f.k;
+    if (k === 'S' || k === 'K') { // shelving: rows of boxes and bottles
+      var horiz = w >= h, n = Math.floor((horiz ? w : h) / 18);
+      for (var i = 0; i < n; i++) {
+        var c = [[200, 90, 70], [80, 150, 210], [230, 200, 90], [120, 200, 130], [190, 120, 220], [235, 235, 235]][Math.floor(rnd() * 6)];
+        x.fillStyle = rgb(c, 0.6 + rnd() * 0.35);
+        if (horiz) x.fillRect(f.x0 + 4 + i * 18, f.y0 + 4 + rnd() * 4, 14, h - lip - 10 - rnd() * 6); else x.fillRect(f.x0 + 4 + rnd() * 4, f.y0 + 4 + i * 18, w - 10 - rnd() * 6, 14);
+      }
+    } else if (k === 'd') { // desk: monitor + keyboard + papers
+      var mx = f.x0 + w * 0.5, my = f.y0 + h * 0.35;
+      x.fillStyle = '#15181f'; x.fillRect(mx - 26, my - 9, 52, 12); x.fillStyle = 'rgba(120,200,255,.55)'; x.fillRect(mx - 24, my - 7, 48, 8);
+      x.fillStyle = '#2a2e38'; x.fillRect(mx - 18, my + 10, 36, 9);
+      x.fillStyle = 'rgba(245,245,235,.85)'; x.save(); x.translate(f.x0 + w * 0.2, f.y0 + h * 0.6); x.rotate(rnd() - 0.5); x.fillRect(-9, -11, 18, 22); x.restore();
+      x.fillStyle = '#3a3f4c'; x.beginPath(); x.arc(mx, f.y1 + 14, 12, 0, 7); x.fill();
+    } else if (k === 't') { // table with plates / chairs
+      x.fillStyle = 'rgba(255,255,255,.1)'; x.fillRect(f.x0 + 6, f.y0 + 6, w - 12, h - lip - 12);
+      for (var p = 0; p < Math.max(2, Math.round(w / 50)); p++) { x.fillStyle = 'rgba(240,240,240,.8)'; x.beginPath(); x.arc(f.x0 + 20 + p * (w - 40) / Math.max(1, Math.round(w / 50) - 1 || 1), f.y0 + (h - lip) / 2, 7, 0, 7); x.fill(); }
+    } else if (k === 'c') { // sofa: back + cushions
+      var vert = h > w; x.fillStyle = rgb(base, 0.7);
+      if (vert) x.fillRect(f.x0, f.y0, 12, h - lip); else x.fillRect(f.x0, f.y0, w, 12);
+      x.strokeStyle = rgba([0, 0, 0], 0.25); var cn = Math.max(2, Math.round((vert ? h : w) / 40));
+      for (var q = 1; q < cn; q++) { x.beginPath(); if (vert) { x.moveTo(f.x0 + 12, f.y0 + q * h / cn); x.lineTo(f.x1, f.y0 + q * h / cn); } else { x.moveTo(f.x0 + q * w / cn, f.y0 + 12); x.lineTo(f.x0 + q * w / cn, f.y1 - lip); } x.stroke(); }
+    } else if (k === 'b') { // bed: pillow + blanket fold
+      x.fillStyle = 'rgba(245,245,250,.9)'; x.fillRect(f.x0 + 8, f.y0 + 6, w - 16, 18);
+      x.fillStyle = rgb(th.accent || [90, 120, 200], 0.8); x.fillRect(f.x0 + 4, f.y0 + h * 0.45, w - 8, h * 0.5 - lip);
+    } else if (k === 'x') { // crate: planks + cross brace
+      x.strokeStyle = rgba([0, 0, 0], 0.35); x.lineWidth = 2;
+      for (var cx2 = f.x0; cx2 < f.x1 - 2; cx2 += 40) { x.strokeRect(cx2 + 3, f.y0 + 3, Math.min(34, f.x1 - cx2 - 6), h - lip - 6); x.beginPath(); x.moveTo(cx2 + 3, f.y0 + 3); x.lineTo(cx2 + Math.min(37, f.x1 - cx2 - 3), f.y1 - lip - 3); x.stroke(); }
+    } else if (k === 'k') { // counter: worktop + sink/register
+      x.fillStyle = rgba([255, 255, 255], 0.12); x.fillRect(f.x0 + 3, f.y0 + 3, w - 6, 6);
+      x.fillStyle = '#20242c'; x.fillRect(f.x0 + w * 0.6, f.y0 + 6, 26, h - lip - 12);
+    } else if (k === 'p') { // plant
+      x.fillStyle = '#4a3326'; x.beginPath(); x.arc(f.x0 + w / 2, f.y0 + h / 2, w * 0.35, 0, 7); x.fill();
+      for (var lf = 0; lf < 9; lf++) { var a = lf / 9 * 6.28 + rnd(); x.fillStyle = rgb([60 + rnd() * 30, 150 + rnd() * 50, 70], 1); x.beginPath(); x.ellipse(f.x0 + w / 2 + Math.cos(a) * 9, f.y0 + h / 2 + Math.sin(a) * 9, 11, 5, a, 0, 7); x.fill(); }
+    } else if (k === 'P') { // pillar
+      x.fillStyle = rgba([255, 255, 255], 0.08); x.fillRect(f.x0 + 4, f.y0 + 4, w - 8, h - lip - 8);
+    } else if (k === 'v') { // parked car
+      x.fillStyle = rgb(th.car || [40, 60, 110]); var rr = 14; x.beginPath(); x.moveTo(f.x0 + rr, f.y0); x.arcTo(f.x1, f.y0, f.x1, f.y1, rr); x.arcTo(f.x1, f.y1, f.x0, f.y1, rr); x.arcTo(f.x0, f.y1, f.x0, f.y0, rr); x.arcTo(f.x0, f.y0, f.x1, f.y0, rr); x.fill();
+      x.fillStyle = 'rgba(150,200,255,.35)'; if (w > h) { x.fillRect(f.x0 + w * 0.25, f.y0 + 6, w * 0.18, h - 12); x.fillRect(f.x0 + w * 0.62, f.y0 + 6, w * 0.12, h - 12); } else { x.fillRect(f.x0 + 6, f.y0 + h * 0.25, w - 12, h * 0.18); x.fillRect(f.x0 + 6, f.y0 + h * 0.62, w - 12, h * 0.12); }
+    }
+  }
+
+  BP.paint = function (L) {
+    var def = L.def, th = def.theme, rnd = rng(def.seed || 7);
+    var lit = document.createElement('canvas'); lit.width = W; lit.height = H; var x = lit.getContext('2d');
+    // outside: street / ground
+    x.fillStyle = rgb(th.outside || [34, 38, 44]); x.fillRect(0, 0, W, H);
+    for (var i = 0; i < 2600; i++) { x.fillStyle = rgba([255, 255, 255], rnd() * 0.035); x.fillRect(rnd() * W, rnd() * H, 2, 2); }
+    if (def.street) def.street(x, rnd);
+    // floors per room
+    var styles = def.floors || ['tile', 'wood', 'carpet', 'concrete'], cols = th.floorCols || [[150, 150, 140], [140, 100, 70], [80, 70, 110], [110, 112, 118]];
+    for (var r = 0; r < L.rooms.length; r++) {
+      var R = L.rooms[r]; if (R.out) continue;
+      var pick = def.roomFloor && def.roomFloor[r] != null ? def.roomFloor[r] : Math.floor(rnd() * styles.length);
+      var st = styles[pick % styles.length], col = cols[pick % cols.length];
+      var cellsCv = document.createElement('canvas'); cellsCv.width = W; cellsCv.height = H; var cx = cellsCv.getContext('2d');
+      var rect = { x0: R.x0 * C, y0: R.y0 * C, w: (R.x1 - R.x0 + 1) * C, h: (R.y1 - R.y0 + 1) * C };
+      FLOORS[st](cx, rect, R, rnd, col);
+      // mask to this room's cells (rooms aren't always rectangles), stretched half a cell under the walls
+      cx.globalCompositeOperation = 'destination-in'; cx.fillStyle = '#fff'; cx.beginPath();
+      for (var yy = R.y0 - 1; yy <= R.y1 + 1; yy++) for (var xx = R.x0 - 1; xx <= R.x1 + 1; xx++) {
+        if (xx < 0 || yy < 0 || xx >= BP.CW || yy >= BP.CH) continue;
+        if (L.room[yy * BP.CW + xx] === r) cx.rect(xx * C - C / 2, yy * C - C / 2, C * 2, C * 2);
+      }
+      cx.fill();
+      x.drawImage(cellsCv, 0, 0);
+    }
+    // soft contact shadow along every wall
+    x.save(); x.strokeStyle = 'rgba(0,0,0,.55)'; x.lineWidth = 22; x.filter = 'blur(10px)';
+    if (!('filter' in x)) { x.lineWidth = 16; x.strokeStyle = 'rgba(0,0,0,.3)'; }
+    x.beginPath(); for (var w = 0; w < L.walls.length; w++) { var s = L.walls[w]; x.moveTo(s.x1, s.y1); x.lineTo(s.x2, s.y2); } x.stroke(); x.restore();
+    x.filter = 'none';
+    // door thresholds
+    for (var d = 0; d < L.doors.length; d++) { var dr = L.doors[d]; x.strokeStyle = 'rgba(0,0,0,.35)'; x.lineWidth = 12; x.beginPath(); x.moveTo(dr.hx, dr.hy); x.lineTo(dr.hx + Math.cos(dr.ang0) * dr.len, dr.hy + Math.sin(dr.ang0) * dr.len); x.stroke(); }
+    // rugs and decals from the building
+    if (def.decor) def.decor(x, rnd, 'lit');
+    for (var f = 0; f < L.furn.length; f++) furniture(x, L.furn[f], rnd, th);
+
+    // ---------------------------------------------------------------- blueprint
+    var blue = document.createElement('canvas'); blue.width = W; blue.height = H; var b = blue.getContext('2d');
+    var bg = b.createRadialGradient(W / 2, H / 2, 100, W / 2, H / 2, 1200); bg.addColorStop(0, '#0a1a36'); bg.addColorStop(1, '#040912');
+    b.fillStyle = bg; b.fillRect(0, 0, W, H);
+    b.strokeStyle = 'rgba(80,150,255,.06)'; b.lineWidth = 1;
+    for (var gx = 0; gx <= W; gx += 20) { b.beginPath(); b.moveTo(gx + 0.5, 0); b.lineTo(gx + 0.5, H); b.stroke(); }
+    for (var gy = 0; gy <= H; gy += 20) { b.beginPath(); b.moveTo(0, gy + 0.5); b.lineTo(W, gy + 0.5); b.stroke(); }
+    b.strokeStyle = 'rgba(80,150,255,.11)';
+    for (gx = 0; gx <= W; gx += 120) { b.beginPath(); b.moveTo(gx + 0.5, 0); b.lineTo(gx + 0.5, H); b.stroke(); }
+    for (gy = 0; gy <= H; gy += 120) { b.beginPath(); b.moveTo(0, gy + 0.5); b.lineTo(W, gy + 0.5); b.stroke(); }
+    // indoor floors a touch lighter so the building reads as a shape
+    b.fillStyle = 'rgba(60,120,220,.07)';
+    for (var yy2 = 0; yy2 < BP.CH; yy2++) for (var xx2 = 0; xx2 < BP.CW; xx2++) { var rid = L.room[yy2 * BP.CW + xx2]; if (rid >= 0 && !L.rooms[rid].out) b.fillRect(xx2 * C, yy2 * C, C, C); }
+    if (def.decor) def.decor(b, rng(def.seed || 7), 'blue');
+    b.strokeStyle = 'rgba(120,190,255,.38)'; b.lineWidth = 1.5;
+    for (f = 0; f < L.furn.length; f++) { var fu = L.furn[f]; b.strokeRect(fu.x0 + 0.5, fu.y0 + 0.5, fu.x1 - fu.x0 - 1, fu.y1 - fu.y0 - 1); if (fu.tall) { b.beginPath(); b.moveTo(fu.x0, fu.y0); b.lineTo(fu.x1, fu.y1); b.moveTo(fu.x1, fu.y0); b.lineTo(fu.x0, fu.y1); b.stroke(); } }
+    // door swing arcs, dashed, like a real plan
+    b.setLineDash([6, 6]); b.strokeStyle = 'rgba(140,210,255,.35)';
+    for (d = 0; d < L.doors.length; d++) { var D2 = L.doors[d]; for (var sd = -1; sd <= 1; sd += 2) { b.beginPath(); b.arc(D2.hx, D2.hy, D2.len, D2.ang0, D2.ang0 + sd * Math.PI / 2, sd < 0); b.stroke(); } }
+    b.setLineDash([]);
+    // room names
+    b.font = '600 15px Manrope, Segoe UI, Arial'; b.textAlign = 'center'; b.fillStyle = 'rgba(140,200,255,.45)';
+    for (var mi = 0; mi < L.marks.length; mi++) { var mk = L.marks[mi]; if (mk.k === 'n') b.fillText(String(mk.o).toUpperCase(), mk.x * C + C / 2, mk.y * C + C / 2 + 5); }
+    for (mi = 0; mi < L.marks.length; mi++) { var mk2 = L.marks[mi]; if (mk2.k === 'n') { x.font = '600 13px Manrope, Segoe UI, Arial'; x.textAlign = 'center'; x.fillStyle = 'rgba(255,255,255,.16)'; x.fillText(String(mk2.o).toUpperCase(), mk2.x * C + C / 2, mk2.y * C + C / 2 + 5); } }
+    // exit zones on both
+    for (var e = 0; e < L.exits.length; e++) {
+      var ex = L.exits[e];
+      [x, b].forEach(function (c, ci) { c.save(); c.strokeStyle = ci ? 'rgba(90,255,170,.5)' : 'rgba(90,255,170,.55)'; c.setLineDash([10, 8]); c.lineWidth = 3; c.strokeRect(ex.x - 58, ex.y - 38, 116, 76); c.setLineDash([]); c.fillStyle = ci ? 'rgba(90,255,170,.08)' : 'rgba(90,255,170,.07)'; c.fillRect(ex.x - 58, ex.y - 38, 116, 76); c.font = '700 14px Manrope, Arial'; c.textAlign = 'center'; c.fillStyle = 'rgba(120,255,190,.75)'; c.fillText('EXTRACT', ex.x, ex.y + 5); c.restore(); });
+    }
+    return { lit: lit, blue: blue };
+  };
+})();
+/*
+ * BREACHPOINT buildings (part 4 of games/breachpoint.js). Five hand-made floors, one TV screen each.
+ * Markers: e suspect, g gunner, h heavy (vest), B the warrant target, C civilian, H hostage, X device, L lamp,
+ * 1 squad start, E extraction, Z the target's escape, n room name. Each run picks a random subset, so no two raids match.
+ */
+(function () {
+  'use strict';
+  var BP = window.BREACHPOINT = window.BREACHPOINT || {};
+  var C = 40;
+  function road(x, y0, y1, col) {
+    x.fillStyle = col || '#1b1e24'; x.fillRect(0, y0, 1920, y1 - y0);
+    x.fillStyle = 'rgba(255,255,255,.05)'; x.fillRect(0, y0, 1920, 6);
+    x.fillStyle = 'rgba(255,220,120,.35)'; for (var i = 20; i < 1920; i += 90) x.fillRect(i, (y0 + y1) / 2 - 3, 46, 6);
+  }
+  function pavement(x, y0, y1) {
+    x.fillStyle = '#4a4d55'; x.fillRect(0, y0, 1920, y1 - y0);
+    x.strokeStyle = 'rgba(0,0,0,.25)'; x.lineWidth = 1; for (var i = 0; i < 1920; i += 48) { x.beginPath(); x.moveTo(i + 0.5, y0); x.lineTo(i + 0.5, y1); x.stroke(); }
+    x.beginPath(); x.moveTo(0, (y0 + y1) / 2); x.lineTo(1920, (y0 + y1) / 2); x.stroke();
+  }
+  function rug(x, mode, x0, y0, x1, y1, col) {
+    if (mode !== 'lit') return; x.fillStyle = col; x.fillRect(x0 * C, y0 * C, (x1 - x0 + 1) * C, (y1 - y0 + 1) * C);
+    x.strokeStyle = 'rgba(255,255,255,.18)'; x.lineWidth = 3; x.strokeRect(x0 * C + 8, y0 * C + 8, (x1 - x0 + 1) * C - 16, (y1 - y0 + 1) * C - 16);
+  }
+  var NEUT = { S: [80, 88, 102], K: [70, 76, 90], P: [104, 108, 116], t: [112, 84, 62], k: [120, 120, 128], c: [62, 80, 124], b: [170, 170, 180], x: [128, 96, 58], d: [96, 74, 58], p: [60, 120, 70], v: [40, 60, 110] };
+  function furn(o) { var r = {}; for (var k in NEUT) r[k] = NEUT[k]; for (var j in o || {}) r[j] = o[j]; return r; }
+
+  BP.MISSIONS = [
+    {
+      id: 'store', name: 'Corner Store', district: 'Eastgate', type: 'rescue', seed: 11,
+      brief: 'Armed robbery gone wrong. The owner is held in the back office. Three ways in.',
+      bonus: { k: 'arrests', n: 2, label: 'Arrest 2 suspects' },
+      count: [{ threat: 4, civ: 1, host: 1, heavy: 0 }, { threat: 5, civ: 2, host: 1, heavy: 0 }, { threat: 7, civ: 2, host: 1, heavy: 1 }],
+      theme: { outside: [38, 42, 48], floorCols: [[170, 172, 165], [126, 92, 64], [92, 80, 112], [118, 120, 126]], furn: furn({ S: [70, 110, 150] }), tint: [255, 170, 80], lamp: [1, 0.85, 0.62] },
+      floors: ['concrete', 'wood', 'carpet', 'tile'], roomFloor: null,
+      street: function (x) { pavement(x, 21 * C - 20, 23 * C); road(x, 23 * C, 27 * C); },
+      build: function (b) {
+        b.box(6, 3, 41, 20).h(11, 6, 41).v(16, 3, 11).v(29, 3, 11).v(33, 11, 20).h(15, 33, 41);
+        b.d(19, 20).win(8, 20, 15, 20).win(22, 20, 30, 20).d(11, 3).d(41, 7);
+        b.d(11, 11).d(22, 11).d(16, 7).d(29, 8).d(33, 13).d(37, 15);
+        b.f('S', 8, 14, 13, 14).f('S', 8, 17, 13, 17).f('k', 26, 13, 30, 13).f('S', 24, 16, 29, 16).f('p', 17, 19).f('p', 21, 19);
+        b.f('S', 7, 5, 7, 9).f('x', 12, 5, 13, 6).f('x', 14, 9, 14, 9);
+        b.f('d', 18, 5, 20, 5).f('d', 24, 5, 26, 5).f('K', 27, 9, 28, 9).f('c', 18, 9, 20, 9);
+        b.f('x', 31, 5, 32, 6).f('x', 36, 8, 37, 9).f('x', 39, 4, 40, 4);
+        b.f('t', 36, 13, 38, 13).f('k', 39, 18, 40, 18).f('v', 43, 3, 45, 5);
+        b.m('n', 11, 4, 'Storeroom').m('n', 22, 10, 'Office').m('n', 35, 10, 'Loading').m('n', 20, 13, 'Shop').m('n', 35, 12, 'Staff').m('n', 35, 19, 'WC');
+        b.m('L', 11, 7).m('L', 22, 7).m('L', 35, 6).m('L', 13, 15).m('L', 27, 18).m('L', 37, 13, { r: 240 }).m('L', 37, 18, { r: 240 });
+        b.m('L', 10, 22, { r: 420, c: [1, 0.75, 0.45], i: 0.8 }).m('L', 30, 22, { r: 420, c: [1, 0.75, 0.45], i: 0.8 }).m('L', 44, 9, { r: 300, c: [0.6, 0.8, 1], i: 0.7 });
+        b.m('1', 17, 23).m('1', 18, 23).m('1', 20, 23).m('1', 21, 23).m('E', 19, 24);
+        b.m('H', 23, 8).m('H', 9, 6).m('H', 38, 6);
+        ['9,8', '13,9', '21,7', '26,8', '33,5', '38,9', '11,13', '29,18', '15,18', '39,14', '21,15', '31,15'].forEach(function (s) { var p = s.split(','); b.m('e', +p[0], +p[1]); });
+        b.m('g', 35, 9).m('g', 24, 6).m('h', 32, 8);
+        b.m('C', 17, 13).m('C', 30, 14).m('C', 38, 17).m('C', 10, 19);
+      }
+    },
+    {
+      id: 'harbour', name: 'Harbour Offices', district: 'Docklands', type: 'rescue', seed: 23,
+      brief: 'A shipping firm’s board is held hostage. Glass walls: they can see you coming.',
+      bonus: { k: 'nodown', label: 'Nobody in the squad goes down' },
+      count: [{ threat: 6, civ: 2, host: 2, heavy: 0 }, { threat: 8, civ: 2, host: 2, heavy: 1 }, { threat: 10, civ: 3, host: 3, heavy: 2 }],
+      theme: { outside: [30, 40, 50], floorCols: [[96, 102, 118], [150, 152, 150], [70, 88, 120], [130, 98, 70]], furn: furn({ d: [150, 150, 156], c: [60, 70, 90], t: [150, 150, 156] }), tint: [80, 200, 255], lamp: [0.8, 0.92, 1] },
+      floors: ['carpet', 'tile', 'carpet', 'wood'],
+      street: function (x) { pavement(x, 22 * C - 20, 24 * C); road(x, 24 * C, 27 * C, '#16202a'); },
+      decor: function (x, rnd, mode) { rug(x, mode, 33, 10, 41, 14, 'rgba(40,70,120,.5)'); },
+      build: function (b) {
+        b.box(3, 2, 44, 21).v(16, 2, 21).v(30, 2, 21).h(12, 3, 16).h(15, 16, 30).h(9, 30, 44).h(15, 30, 44);
+        b.d(23, 21).win(18, 21, 21, 21).win(25, 21, 28, 21).d(3, 17).d(44, 5).d(9, 2);
+        b.d(16, 18).d(9, 12).d(20, 15).win(23, 15, 28, 15).d(30, 18).d(30, 12).d(37, 9).d(37, 15).d(16, 6);
+        b.win(32, 9, 35, 9).win(39, 9, 42, 9).win(32, 15, 35, 15).win(39, 15, 42, 15);
+        b.f('d', 5, 4, 7, 4).f('d', 10, 4, 12, 4).f('d', 5, 7, 7, 7).f('d', 11, 7, 13, 7).f('d', 5, 10, 6, 10).f('d', 12, 10, 14, 10);
+        b.f('k', 4, 13, 4, 15).f('t', 9, 16, 11, 17).f('K', 14, 13, 15, 13).f('p', 15, 20);
+        b.f('d', 21, 5, 25, 5).f('c', 18, 10, 18, 13).f('K', 27, 3, 29, 3).f('p', 17, 3).f('p', 29, 13);
+        b.f('k', 17, 17, 20, 17).f('c', 26, 17, 28, 17).f('p', 29, 20);
+        b.f('S', 33, 3, 33, 6).f('S', 36, 3, 36, 6).f('S', 39, 3, 39, 6).f('S', 42, 7, 43, 7);
+        b.f('t', 34, 11, 40, 13).f('t', 33, 18, 34, 19).f('K', 43, 16, 43, 17).f('x', 40, 19, 41, 20);
+        b.f('v', 5, 23, 8, 24).f('v', 36, 23, 39, 24);
+        b.m('n', 9, 3, 'Open plan').m('n', 9, 20, 'Kitchen').m('n', 23, 3, 'Boardroom').m('n', 23, 20, 'Lobby').m('n', 37, 3, 'Servers').m('n', 37, 12, 'Glass room').m('n', 37, 20, 'Break room');
+        b.m('L', 9, 6).m('L', 9, 16).m('L', 23, 8, { r: 420 }).m('L', 23, 18).m('L', 37, 5, { c: [0.5, 0.8, 1] }).m('L', 37, 12).m('L', 37, 18);
+        b.m('L', 12, 23, { r: 420, c: [0.7, 0.85, 1], i: 0.7 }).m('L', 34, 23, { r: 420, c: [0.7, 0.85, 1], i: 0.7 });
+        b.m('1', 21, 23).m('1', 22, 23).m('1', 24, 23).m('1', 25, 23).m('E', 23, 25);
+        b.m('H', 23, 4).m('H', 34, 7).m('H', 38, 19).m('H', 6, 9);
+        ['6,5', '12,6', '8,9', '13,9', '6,15', '12,19', '19,8', '26,9', '22,12', '35,4', '41,6', '33,13', '41,12', '35,19', '41,18', '20,19', '27,19'].forEach(function (s) { var p = s.split(','); b.m('e', +p[0], +p[1]); });
+        b.m('g', 24, 7).m('g', 38, 4).m('g', 9, 14).m('g', 33, 10).m('h', 42, 13).m('h', 27, 11);
+        b.m('C', 7, 18).m('C', 19, 19).m('C', 26, 19).m('C', 14, 5).m('C', 42, 18);
+      }
+    },
+    {
+      id: 'motel', name: 'Neon Motel', district: 'Route 9', type: 'bomb', seed: 37, timer: 240,
+      brief: 'Two devices are wired somewhere in the motel. Four minutes on the clock.',
+      bonus: { k: 'time', n: 150, label: 'Defuse everything with 1:30 to spare' },
+      count: [{ threat: 6, civ: 2, bomb: 2, heavy: 0 }, { threat: 8, civ: 2, bomb: 2, heavy: 1 }, { threat: 10, civ: 3, bomb: 3, heavy: 2 }],
+      theme: { outside: [28, 24, 40], floorCols: [[120, 70, 110], [150, 140, 120], [80, 110, 120], [110, 90, 70]], furn: furn({ b: [220, 200, 220], c: [150, 60, 120], k: [180, 120, 170] }), tint: [255, 70, 200], lamp: [1, 0.6, 0.9], accent: [200, 60, 140] },
+      floors: ['carpet', 'tile', 'carpet', 'wood'],
+      street: function (x) { road(x, 21 * C - 10, 27 * C, '#18141f'); x.fillStyle = '#2b2533'; x.fillRect(0, 0, 1920, 3 * C + 20); },
+      decor: function (x, rnd, mode) { if (mode !== 'lit') return; x.save(); x.font = '800 44px Manrope, Arial'; x.fillStyle = 'rgba(255,80,200,.5)'; x.fillText('M O T E L', 1460, 80); x.restore(); },
+      build: function (b) {
+        b.box(2, 4, 45, 20).h(10, 2, 45).h(14, 2, 45);
+        b.v(9, 4, 10).v(16, 4, 10).v(23, 4, 10).v(30, 4, 10).v(37, 4, 10);
+        b.v(12, 14, 20).v(20, 14, 20).v(28, 14, 20).v(36, 14, 20);
+        b.d(6, 10).d(13, 10).d(20, 10).d(27, 10).d(34, 10).d(41, 10);
+        b.d(7, 14).d(16, 14).d(24, 14).d(32, 14).d(40, 14);
+        b.d(7, 20).d(2, 12).d(45, 12).d(24, 20);
+        [4, 11, 18, 25, 32, 40].forEach(function (x0) { b.win(x0, 4, x0 + 2, 4); });
+        b.win(15, 20, 17, 20).win(31, 20, 33, 20).win(40, 20, 42, 20);
+        b.f('b', 3, 5, 4, 7).f('b', 14, 5, 15, 7).f('b', 17, 5, 18, 7).f('b', 28, 5, 29, 7).f('b', 31, 5, 32, 7).f('b', 42, 5, 43, 7).f('K', 39, 5, 39, 6).f('t', 7, 7).f('t', 11, 7).f('t', 21, 8).f('t', 25, 8).f('t', 35, 8);
+        b.f('b', 13, 17, 14, 19).f('b', 26, 17, 27, 19).f('b', 43, 17, 44, 19).f('t', 38, 18).f('t', 18, 18).f('t', 22, 16);
+        b.f('k', 9, 16, 9, 18).f('c', 3, 18, 4, 18).f('p', 11, 15).f('p', 3, 15);
+        b.f('S', 29, 19, 35, 19).f('t', 31, 16, 33, 16);
+        b.f('v', 16, 22, 19, 23).f('v', 30, 22, 33, 23).f('v', 4, 1, 7, 2);
+        b.m('n', 5, 9, '101').m('n', 12, 9, '102').m('n', 19, 9, '103').m('n', 26, 9, '104').m('n', 33, 9, '105').m('n', 41, 9, '106');
+        b.m('n', 6, 15, 'Office').m('n', 16, 15, '107').m('n', 24, 15, '108').m('n', 32, 15, 'Laundry').m('n', 41, 15, '109');
+        [[5, 7], [12, 7], [19, 7], [26, 7], [33, 7], [41, 7], [7, 17], [16, 17], [24, 17], [32, 17], [40, 17]].forEach(function (p, i) { b.m('L', p[0], p[1], { r: 300, c: i % 3 ? [1, 0.65, 0.9] : [0.7, 0.6, 1] }); });
+        b.m('L', 10, 12, { r: 280, c: [0.5, 1, 0.9] }).m('L', 24, 12, { r: 280, c: [1, 0.4, 0.8] }).m('L', 38, 12, { r: 280, c: [0.5, 1, 0.9] });
+        b.m('L', 24, 23, { r: 460, c: [1, 0.35, 0.8], i: 0.8 }).m('L', 40, 1, { r: 380, c: [0.4, 0.8, 1], i: 0.7 });
+        b.m('1', 5, 23).m('1', 6, 23).m('1', 8, 23).m('1', 9, 23).m('E', 11, 24);
+        b.m('X', 5, 8).m('X', 20, 6).m('X', 34, 7).m('X', 17, 18).m('X', 41, 18).m('X', 30, 17);
+        ['7,6', '11,8', '19,8', '25,6', '35,6', '39,8', '16,17', '23,17', '33,18', '39,17', '20,12', '33,12', '10,12', '5,16'].forEach(function (s) { var p = s.split(','); b.m('e', +p[0], +p[1]); });
+        b.m('g', 12, 6).m('g', 26, 6).m('g', 42, 9).m('g', 4, 17).m('h', 24, 18).m('h', 40, 6);
+        b.m('C', 4, 16).m('C', 14, 8).m('C', 36, 9).m('C', 30, 18);
+      }
+    },
+    {
+      id: 'penthouse', name: 'The Penthouse', district: 'Skyline', type: 'warrant', seed: 53,
+      brief: 'Arrest Victor Kane alive. If he hears you, he runs for the service stairs.',
+      bonus: { k: 'arrests', n: 4, label: 'Arrest 4 (Kane counts)' },
+      count: [{ threat: 6, civ: 1, heavy: 0 }, { threat: 8, civ: 2, heavy: 1 }, { threat: 10, civ: 2, heavy: 2 }],
+      theme: { outside: [22, 22, 26], floorCols: [[176, 160, 130], [60, 52, 46], [140, 120, 96], [70, 74, 84]], furn: furn({ c: [180, 150, 100], k: [60, 50, 44], K: [90, 70, 50], b: [230, 225, 210], S: [110, 80, 50] }), tint: [255, 200, 110], lamp: [1, 0.88, 0.65], accent: [170, 130, 70] },
+      floors: ['tile', 'wood', 'carpet', 'concrete'],
+      street: function (x) { x.fillStyle = '#26262c'; x.fillRect(0, 20 * C, 1920, 7 * C); x.fillStyle = 'rgba(255,255,255,.05)'; for (var i = 0; i < 6; i++) x.fillRect(19 * C + i * 40, 22 * C, 30, 60); },
+      decor: function (x, rnd, mode) { rug(x, mode, 17, 11, 22, 16, 'rgba(120,40,40,.45)'); },
+      build: function (b) {
+        b.box(2, 2, 45, 20).v(14, 2, 20).v(34, 2, 20).h(12, 2, 14).h(8, 14, 34).h(11, 34, 45);
+        b.d(24, 20).d(2, 16).d(45, 15).win(16, 2, 32, 2).d(2, 6);
+        b.d(14, 16).d(8, 12).d(14, 5).d(24, 8).d(34, 5).d(34, 16).d(40, 11);
+        b.win(28, 8, 32, 8).win(36, 20, 43, 20).win(4, 20, 12, 20);
+        b.f('c', 18, 12, 21, 12).f('c', 18, 15, 21, 15).f('t', 19, 13, 20, 14).f('k', 28, 10, 32, 10).f('P', 26, 14).f('P', 30, 17).f('K', 29, 13, 30, 14).f('p', 15, 9).f('p', 33, 19);
+        b.f('k', 3, 13, 3, 14).f('k', 7, 15, 10, 16).f('K', 12, 13, 13, 13);
+        b.f('S', 3, 3, 8, 3).f('S', 3, 10, 6, 10).f('d', 9, 6, 11, 6).f('c', 5, 7, 5, 8);
+        b.f('P', 18, 5).f('P', 22, 5).f('P', 26, 5).f('P', 30, 5);
+        b.f('b', 41, 3, 43, 5).f('K', 36, 3, 37, 3).f('c', 37, 8, 39, 8);
+        b.f('d', 39, 14, 42, 14).f('K', 44, 17, 44, 19).f('S', 36, 18, 39, 18);
+        b.m('n', 8, 4, 'Library').m('n', 8, 19, 'Kitchen').m('n', 24, 3, 'Gallery').m('n', 24, 18, 'Lounge').m('n', 39, 10, 'Master bed').m('n', 39, 12, 'Study');
+        b.m('L', 8, 7).m('L', 8, 16).m('L', 20, 5).m('L', 29, 5).m('L', 20, 13).m('L', 29, 15).m('L', 39, 6).m('L', 39, 16).m('L', 24, 14, { r: 520, i: 1.1 });
+        b.m('L', 24, 23, { r: 420, c: [0.85, 0.9, 1], i: 0.7 });
+        b.m('1', 22, 22).m('1', 23, 22).m('1', 25, 22).m('1', 26, 22).m('E', 24, 24).m('Z', 0, 6);
+        b.m('B', 40, 16).m('B', 41, 7).m('B', 10, 8).m('B', 31, 12);
+        ['17,10', '23,13', '31,12', '27,18', '16,18', '6,14', '11,18', '5,5', '11,9', '20,4', '29,4', '38,7', '43,9', '37,14', '43,18'].forEach(function (s) { var p = s.split(','); b.m('e', +p[0], +p[1]); });
+        b.m('g', 24, 11).m('g', 10, 17).m('g', 37, 16).m('g', 32, 4).m('h', 39, 9).m('h', 26, 17);
+        b.m('C', 22, 17).m('C', 12, 4).m('C', 42, 8);
+      }
+    },
+    {
+      id: 'warehouse', name: 'Warehouse 9', district: 'Southport', type: 'bomb', seed: 71, timer: 300,
+      brief: 'Three devices on the main floor and a crew guarding them. Long aisles, long sight lines.',
+      bonus: { k: 'arrests', n: 3, label: 'Arrest 3 suspects' },
+      count: [{ threat: 7, civ: 1, bomb: 2, heavy: 1 }, { threat: 10, civ: 1, bomb: 3, heavy: 2 }, { threat: 12, civ: 2, bomb: 3, heavy: 3 }],
+      theme: { outside: [34, 36, 34], floorCols: [[110, 110, 104], [120, 118, 108], [96, 96, 110], [124, 104, 80]], furn: furn({ S: [60, 90, 140], x: [170, 120, 60] }), tint: [255, 190, 60], lamp: [1, 0.82, 0.55] },
+      floors: ['concrete', 'hazard', 'carpet', 'wood'], roomFloor: null,
+      street: function (x) { road(x, 23 * C, 27 * C, '#1d1f1d'); },
+      build: function (b) {
+        b.box(3, 3, 44, 22).v(34, 3, 11).h(11, 34, 44).v(39, 3, 11).h(16, 3, 12).v(12, 16, 22);
+        b.d(20, 22).d(21, 22).d(3, 8).d(44, 17).d(22, 3);
+        b.d(12, 19).d(8, 16).d(36, 11).d(39, 7).d(42, 11);
+        b.f('S', 6, 6, 12, 6).f('S', 16, 6, 21, 6).f('S', 25, 6, 31, 6).f('S', 6, 10, 12, 10).f('S', 16, 10, 21, 10).f('S', 25, 10, 31, 10).f('S', 16, 14, 21, 14).f('S', 25, 14, 31, 14).f('S', 35, 14, 41, 14);
+        b.f('x', 14, 18, 15, 19).f('x', 27, 18, 29, 19).f('x', 37, 18, 39, 19).f('x', 5, 18, 6, 20).f('x', 9, 20, 10, 21).f('x', 32, 7, 32, 8);
+        b.f('d', 35, 5, 37, 5).f('d', 41, 5, 43, 5).f('K', 43, 8, 43, 9);
+        b.m('n', 8, 17, 'Loading').m('n', 36, 4, 'Office').m('n', 41, 4, 'Safe room').m('n', 24, 20, 'Main floor');
+        [[9, 8], [18, 8], [28, 8], [9, 13], [23, 12], [28, 16], [17, 18], [37, 7], [41, 7], [8, 19], [40, 17], [23, 5]].forEach(function (p) { b.m('L', p[0], p[1], { r: 340 }); });
+        b.m('L', 10, 24, { r: 400, c: [1, 0.7, 0.4], i: 0.7 }).m('L', 34, 24, { r: 400, c: [1, 0.7, 0.4], i: 0.7 });
+        b.m('1', 19, 24).m('1', 20, 24).m('1', 22, 24).m('1', 23, 24).m('E', 14, 24);
+        b.m('X', 9, 8).m('X', 23, 8).m('X', 29, 12).m('X', 19, 16).m('X', 36, 8).m('X', 41, 9).m('X', 7, 21).m('X', 40, 16);
+        ['5,9', '14,8', '18,12', '24,4', '30,9', '33,15', '26,16', '18,20', '10,13', '42,20', '36,6', '42,7', '7,18', '24,20', '31,4', '13,4'].forEach(function (s) { var p = s.split(','); b.m('e', +p[0], +p[1]); });
+        b.m('g', 22, 12).m('g', 35, 17).m('g', 14, 15).m('g', 28, 20).m('g', 40, 4).m('h', 20, 8).m('h', 34, 20).m('h', 9, 12);
+        b.m('C', 8, 19).m('C', 37, 7).m('C', 30, 4);
+      }
+    }
+  ];
+})();
+/*
+ * BREACHPOINT game (part 5 of games/breachpoint.js): couch co-op raids for 1 to 4 people on one TV.
+ * Stack on a door, breach together, time slows, shout suspects down and cuff them, save the hostages.
+ * Plugs into the arcade (games/arcade.js) as game 'breachpoint' through window.ARCADE_EXTRA. Original game.
+ */
+(function () {
+  'use strict';
+  var A = window.ARCADE, BP = window.BREACHPOINT;
+  if (!A || !BP || !BP.GL) return;
+  var M = Math, sin = M.sin, cos = M.cos, sqrt = M.sqrt, atan2 = M.atan2, abs = M.abs, min = M.min, max = M.max, floor = M.floor, PI = M.PI, TAU = PI * 2;
+  var W = 1920, H = 1080, C = BP.C;
+  function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+  function lerp(a, b, t) { return a + (b - a) * t; }
+  function angD(a, b) { var d = b - a; while (d > PI) d -= TAU; while (d < -PI) d += TAU; return d; }
+  function turn(a, to, rate) { var d = angD(a, to); return a + clamp(d, -rate, rate); }
+  function dist(a, b) { var dx = a.x - b.x, dy = a.y - b.y; return sqrt(dx * dx + dy * dy); }
+  var seedV = 1; function rnd() { seedV = (seedV * 16807) % 2147483647; return seedV / 2147483647; }
+  function fr() { return M.random(); }
+  function rr(a, b) { return a + (b - a) * fr(); }
+  function pick(a) { return a[floor(fr() * a.length)]; }
+  function shuffle(a, r) { r = r || fr; for (var i = a.length - 1; i > 0; i--) { var j = floor(r() * (i + 1)), t = a[i]; a[i] = a[j]; a[j] = t; } return a; }
+  function get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function put(k, v) { try { localStorage.setItem(k, v); } catch (e) { } }
+  var DS = (window.SETTINGS && window.SETTINGS.games) || {};
+
+  // ------------------------------------------------------------------ options (every feature can be switched off)
+  var OPT_DEF = { diff: 1, bots: 'auto', slowmo: true, shake: true, flashTeam: true, hints: true, voice: true, aimAssist: true, civs: true, quality: 'auto', replay: true, awards: true, overwatch: true, speed: 1 };
+  var OPTS = {}; (function () { var s = {}; try { s = JSON.parse(get('arcade.bp') || '{}') || {}; } catch (e) { } for (var k in OPT_DEF) OPTS[k] = s[k] != null ? s[k] : OPT_DEF[k]; })();
+  function saveOpts() { put('arcade.bp', JSON.stringify(OPTS)); }
+  var DIFF = [
+    { n: 'Recruit', react: 0.85, dmg: 9, acc: 0.42, bleed: 45, revive: 1.4, morale: -0.18, flashTeam: false, eSpeed: 0.85, hp: 1 },
+    { n: 'Officer', react: 0.58, dmg: 13, acc: 0.56, bleed: 28, revive: 2.2, morale: 0, flashTeam: true, eSpeed: 1, hp: 1 },
+    { n: 'Elite', react: 0.4, dmg: 20, acc: 0.7, bleed: 18, revive: 3, morale: 0.12, flashTeam: true, eSpeed: 1.1, hp: 1.15 }
+  ];
+  function D() { return DIFF[clamp(OPTS.diff | 0, 0, 2)]; }
+  // quality: light map divisor and glow
+  var QUAL = {
+    high: { n: 'High', scale: 1, lightDiv: 2, bloom: true, parts: 900 },
+    medium: { n: 'Medium', scale: 0.8, lightDiv: 3, bloom: true, parts: 600 },
+    light: { n: 'Light', scale: 0.66, lightDiv: 4, bloom: false, parts: 350 },
+    lean: { n: 'Lean', scale: 0.5, lightDiv: 4, bloom: false, parts: 200 }
+  };
+  var QORDER = ['high', 'medium', 'light', 'lean'];
+  function autoQ() { var Dv = window.TELLY_DEVICE; if (Dv && Dv.platform === 'firetv') return Dv.tier === 'standard' ? 'medium' : 'high'; return A.fxHigh() ? 'high' : 'light'; }
+  var qName = 'high', Q = QUAL.high, qDrop = 0;
+
+  // colours
+  var PC = [[61, 240, 255], [255, 210, 61], [125, 255, 106], [255, 90, 216]];
+  var RED = [255, 59, 78], AMBER = [255, 176, 59], WHITE = [244, 247, 255], PURP = [179, 92, 255], GREEN = [90, 255, 170];
+  function hex2(c) { return 'rgb(' + c[0] + ',' + c[1] + ',' + c[2] + ')'; }
+  function rgba(c, a) { return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + a + ')'; }
+  function hexToC(h) { var n = parseInt(String(h || '#3df0ff').slice(1), 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; }
+
+  // stars per mission for the household (localStorage), progress unlocks the next building
+  var STARS = {}; try { STARS = JSON.parse(get('arcade.bpStars') || '{}') || {}; } catch (e) { STARS = {}; }
+  function saveStars() { put('arcade.bpStars', JSON.stringify(STARS)); }
+  function unlocked(i) { if (i <= 0 || get('arcade.bpAll') === '1') return true; var m = BP.MISSIONS[i - 1]; return !!(STARS[m.id] && STARS[m.id].s > 0); }
+
+  // sounds
+  var SNDS = ['bp_shot', 'bp_shot2', 'bp_eshot', 'bp_erifle', 'bp_shotgun', 'bp_kick', 'bp_break', 'bp_flash', 'bp_pin', 'bp_bounce', 'bp_creak', 'bp_hit', 'bp_ric', 'bp_glass', 'bp_down', 'bp_revive', 'bp_cuff', 'bp_reload', 'bp_slowmo', 'bp_beep', 'bp_defuse', 'bp_clear', 'bp_count', 'bp_alert', 'bp_radio', 'bp_boom', 'bp_step', 'bp_ping', 'bp_win', 'bp_lose', 'bp_star',
+    'v_police', 'v_down', 'v_drop', 'v_breach', 'v_flash', 'v_clear', 'v_sdown', 'v_secure', 'v_cuffed', 'v_mandown', 'v_defused', 'v_go', 'v_complete', 'v_failed', 'v_civ', 'v_follow', 'e_cops', 'e_nope', 'e_give', 'e_run'];
+  var VOICE_GAP = 0, lastVoice = '';
+  function snd(n, o) { if (!OPTS.voice && (n.indexOf('v_') === 0 || n.indexOf('e_') === 0)) return; A.play(n, o); }
+  function voice(n, pan) {
+    if (!OPTS.voice) return;
+    if (G && G.rt < VOICE_GAP && n === lastVoice) return;
+    if (G && G.rt < VOICE_GAP - 0.6) return;
+    lastVoice = n; VOICE_GAP = (G ? G.rt : 0) + 1.1; A.play(n, { vol: 0.95, pan: pan || 0, max: 1 });
+  }
+  function panOf(x) { return clamp((x - W / 2) / (W / 2), -1, 1) * 0.6; }
+
+  var G = null, R = null, glCv = null;
+
+  // ------------------------------------------------------------------ missions
+  var MODS = {
+    night: { n: 'Night', d: 'Lights out. Torches only.', mult: 0.25 },
+    vests: { n: 'Armoured', d: 'Suspects wear vests.', mult: 0.2 },
+    crowd: { n: 'Rush hour', d: 'More civilians inside.', mult: 0.15 },
+    alarm: { n: 'Alarm wired', d: 'The first shot alerts the whole floor.', mult: 0.2 }
+  };
+  function dayKey() { var d = new Date(); return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate(); }
+
+  function loadMission(mi, opts) {
+    var def = BP.MISSIONS[mi], daily = opts && opts.daily;
+    seedV = daily ? (dayKey() * 7919) % 2147483646 + 1 : floor(fr() * 2147483646) + 1;
+    var L = BP.compile(def), S = BP.Soup(L);
+    var art = BP.paint(L);
+    R.setStatic(art.lit, art.blue);
+    G.L = L; G.S = S; G.def = def; G.mi = mi; G.daily = !!daily;
+    G.mods = {}; if (daily) { var mk = shuffle(Object.keys(MODS), rnd); G.mods[mk[0]] = true; if (rnd() < 0.5) G.mods[mk[1]] = true; }
+    if (opts && opts.mods) for (var mo in opts.mods) G.mods[mo] = true;
+    G.npcs = []; G.bombs = []; G.decals = []; G.debris = []; G.tracers = []; G.parts = []; G.smoke = []; G.flights = []; G.nades = []; G.noises = []; G.pops = []; G.feed = []; G.rings = [];
+    G.t = 0; G.score = 0; G.stats = { arrests: 0, kills: 0, civHurt: 0, hostHurt: 0, unauth: 0, rescued: 0, defused: 0, breaches: 0, sync: 0, downs: 0 };
+    G.objDone = false; G.over = null; G.breach = null; G.roomClear = {};
+    G.lamps = L.lights.map(function (l) { return { x: l.x, y: l.y, r: l.r, c: l.c, i: l.i * (G.mods.night ? 0 : 1), P: null, dirty: true, flick: 0 }; });
+    if (G.mods.night) G.lamps = G.lamps.filter(function (l, i) { return i % 4 === 0; }).map(function (l) { l.i = 0.35; l.c = [0.55, 0.65, 1]; return l; });
+    G.amb = G.mods.night ? 0.07 : 0.16;
+    // spawn from random subsets of the building's markers
+    var cnt = def.count[clamp(OPTS.diff | 0, 0, 2)], byK = {};
+    for (var i = 0; i < L.marks.length; i++) { var m = L.marks[i]; (byK[m.k] = byK[m.k] || []).push(m); }
+    function take(k, n) { var l = shuffle((byK[k] || []).slice(), rnd), out = []; for (var j = 0; j < n && j < l.length; j++) out.push(l[j]); byK[k] = l.slice(n); return out; }
+    var nThreat = cnt.threat + (G.players.length > 2 ? 1 : 0) + (G.players.length > 3 ? 1 : 0), nHeavy = cnt.heavy || 0;
+    take('h', nHeavy).forEach(function (m) { addNpc('heavy', m); nThreat--; });
+    if (def.type === 'warrant') { var bm = take('B', 1)[0]; addNpc('boss', bm); }
+    var ng = min(nThreat, 1 + floor(nThreat / 3)); take('g', ng).forEach(function (m) { addNpc('gunner', m); nThreat--; });
+    take('e', max(0, nThreat)).forEach(function (m) { addNpc('suspect', m); });
+    if (OPTS.civs) take('C', (cnt.civ || 0) + (G.mods.crowd ? 2 : 0)).forEach(function (m) { addNpc('civ', m); });
+    if (def.type === 'rescue') take('H', cnt.host || 1).forEach(function (m) { addNpc('hostage', m); });
+    if (def.type === 'bomb') take('X', cnt.bomb || 2).forEach(function (m) { G.bombs.push({ x: m.x * C + C / 2, y: m.y * C + C / 2, prog: 0, done: false, blink: 0, by: null }); });
+    G.bombT = def.timer || 0;
+    G.escape = null; for (var z = 0; z < L.marks.length; z++) if (L.marks[z].k === 'Z') G.escape = { x: L.marks[z].x * C + C / 2, y: L.marks[z].y * C + C / 2 };
+    // squad at the start line
+    for (var p = 0; p < G.players.length; p++) { var op = G.players[p], sp = L.spawns[p % L.spawns.length]; resetOp(op); op.x = sp.x + (p - (G.players.length - 1) / 2) * 22 + (p >= L.spawns.length ? 20 : 0); op.y = sp.y + (p % 2) * 34; op.face = op.aim = -PI / 2; }
+    G.threatsTotal = countThreats();
+    G.hostTotal = G.npcs.filter(function (n) { return n.kind === 'hostage'; }).length;
+  }
+
+  var NPC_DEF = {
+    suspect: { hp: 100, r: 16, morale: 0.45, gun: 'pistol', speed: 175, col: RED },
+    gunner: { hp: 100, r: 16, morale: 0.7, gun: 'rifle', speed: 165, col: RED },
+    heavy: { hp: 100, r: 19, morale: 0.95, gun: 'shotgun', speed: 140, col: [255, 110, 60], armor: 0.45 },
+    boss: { hp: 150, r: 18, morale: 0.85, gun: 'pistol', speed: 210, col: [255, 70, 140] },
+    civ: { hp: 100, r: 15, col: AMBER, speed: 200 },
+    hostage: { hp: 100, r: 15, col: WHITE, speed: 185 }
+  };
+  var GUNS = {
+    pistol: { burst: 2, gap: 0.22, dmg: 1, spread: 0.06, snd: 'bp_eshot', range: 900, cool: [0.7, 1.3] },
+    rifle: { burst: 3, gap: 0.1, dmg: 0.85, spread: 0.07, snd: 'bp_erifle', range: 1200, cool: [0.9, 1.5] },
+    shotgun: { burst: 1, gap: 0.5, dmg: 0.55, pellets: 6, spread: 0.18, snd: 'bp_shotgun', range: 520, cool: [1.0, 1.4] }
+  };
+  function addNpc(kind, m) {
+    if (!m) return;
+    var d = NPC_DEF[kind], x = m.x * C + C / 2, y = m.y * C + C / 2;
+    var n = { kind: kind, x: x, y: y, hx: x, hy: y, r: d.r, hp: d.hp * (kind === 'civ' || kind === 'hostage' ? 1 : D().hp), maxHp: d.hp, face: rnd() * TAU, state: 'idle', t: 0, think: rnd() * 0.1, morale: (d.morale || 0) + D().morale + (rnd() - 0.5) * 0.2,
+      gun: d.gun, armor: d.armor || (G.mods.vests && kind !== 'civ' && kind !== 'hostage' ? 0.3 : 0), aimT: 0, aimAt: null, burst: 0, burstT: 0, cool: 0, path: null, pathT: 0, stunT: 0, seen: 0, lastKnown: null, room: G.L.roomAt(x, y), col: d.col, speed: d.speed * D().eSpeed, id: G.npcs.length, vx: 0, vy: 0, hurtT: 0, icon: '', iconT: 0, tag: 0, ghostT: 0, walkPh: rnd() * 6 };
+    if (kind === 'hostage') { n.state = 'tied'; n.face = rnd() * TAU; }
+    if (kind === 'civ') n.state = 'calm';
+    if (kind === 'boss') n.name = 'Victor Kane';
+    n.patrol = [];
+    // a little patrol inside its own room
+    G.npcs.push(n);
+    return n;
+  }
+  function hostile(n) { return (n.kind === 'suspect' || n.kind === 'gunner' || n.kind === 'heavy' || n.kind === 'boss') && n.state !== 'dead' && n.state !== 'surr' && n.state !== 'cuffed' && n.state !== 'gone'; }
+  function countThreats() { var c = 0; for (var i = 0; i < G.npcs.length; i++) if (hostile(G.npcs[i])) c++; return c; }
+
+  // ------------------------------------------------------------------ operators
+  function makeOp(i, src, pid, bot) {
+    var prof = pid ? A.profile(pid) : null;
+    var op = { i: i, src: src, pid: pid, bot: !!bot, name: bot ? ['Hawk', 'Vega', 'Nova'][i % 3] : (prof ? prof.name : 'Player ' + (i + 1)), c: PC[i % 4], x: 0, y: 0, face: 0, aim: 0, st: newStats() };
+    if (prof && prof.color && !bot) { op.pc = hexToC(prof.color); }
+    resetOp(op); return op;
+  }
+  function newStats() { return { shots: 0, hits: 0, kills: 0, arrests: 0, revives: 0, breaches: 0, flashedTeam: 0, downs: 0, rescues: 0, defuses: 0, civ: 0, lowHp: 100, shouts: 0, damage: 0, hurtCiv: 0 }; }
+  function resetOp(op) {
+    op.hp = 100; op.down = false; op.out = false; op.bleed = 0; op.mag = 30; op.reload = 0; op.fireT = 0; op.bloom = 0; op.flashes = 3; op.hold = 0; op.holdK = null; op.holdT = null; op.armed = null;
+    op.stunT = 0; op.blindT = 0; op.drone = null; op.respawnT = 0; op.vx = 0; op.vy = 0; op.tgt = null; op.tgtT = 0; op.shoutCd = 0; op.walk = 0; op.hurtT = 0; op.escort = null; op.recoil = 0; op.pingCd = 0; op.lock = false; op.vis = null; op.visX = -1e4; op.visY = -1e4; op.torch = null; op.botT = 0; op.botPath = null; op.reviveBy = null; op.prompt = '';
+  }
+  function liveOps() { var l = []; for (var i = 0; i < G.players.length; i++) { var p = G.players[i]; if (!p.down && !p.out) l.push(p); } return l; }
+
+  // ------------------------------------------------------------------ feedback helpers
+  function pop(x, y, text, col, big) { G.pops.push({ x: x, y: y, text: text, c: col || WHITE, t: 0, big: !!big }); if (G.pops.length > 14) G.pops.shift(); }
+  function feed(text, col) { G.feed.unshift({ text: text, c: col || WHITE, t: 0 }); if (G.feed.length > 5) G.feed.pop(); }
+  function banner(text, sub, col, dur) { G.banner = { text: text, sub: sub || '', c: col || WHITE, t: 0, dur: dur || 2.2 }; }
+  function addScore(n, x, y, why, col) { G.score = max(0, G.score + n); if (x != null) pop(x, y - 30, (n > 0 ? '+' : '') + n + (why ? ' ' + why : ''), col || (n > 0 ? GREEN : RED)); }
+  function shake(n) { if (OPTS.shake) G.shake = max(G.shake, n); }
+  function noise(x, y, r, kind) { G.noises.push({ x: x, y: y, r: r, kind: kind }); if (kind !== 'step' && kind !== 'door') G.rings.push({ x: x, y: y, r: r * 0.5, t: 0, kind: kind }); if (G.rings.length > 12) G.rings.shift(); }
+  function light(x, y, r, it, c, life, dir, half) {
+    var P = BP.visPoly(G.S, x, y, r, BP.SIGHT, dir != null ? dir - half : null, dir != null ? dir + half : null, []);
+    G.flights.push({ x: x, y: y, r: r, i: it, c: c, t: 0, life: life, P: P, dir: dir, half: half });
+    if (G.flights.length > 24) G.flights.shift();
+  }
+  function part(x, y, vx, vy, life, c, size, kind, drag) { if (G.parts.length >= Q.parts) G.parts.shift(); G.parts.push({ x: x, y: y, vx: vx, vy: vy, t: 0, life: life, c: c, s: size, k: kind || 0, drag: drag == null ? 3 : drag, a: fr() * TAU, va: rr(-12, 12) }); }
+  function puff(x, y, n, col, sz, spd) { for (var i = 0; i < n; i++) { var a = fr() * TAU, s = rr(10, spd || 60); G.smoke.push({ x: x, y: y, vx: cos(a) * s, vy: sin(a) * s, r: rr(sz * 0.6, sz), t: 0, life: rr(1.2, 2.4), c: col || [160, 165, 175] }); } while (G.smoke.length > 90) G.smoke.shift(); }
+  function sparks(x, y, ang, n, col, spd) { for (var i = 0; i < n; i++) { var a = ang + rr(-0.9, 0.9), s = rr(150, spd || 520); part(x, y, cos(a) * s, sin(a) * s, rr(0.12, 0.35), col || [255, 210, 140], rr(1.6, 3), 0, 5); } }
+  function decal(x, y, kind, r, a) { G.decals.push({ x: x, y: y, k: kind, r: r, a: a == null ? 1 : a, rot: fr() * TAU }); if (G.decals.length > 220) G.decals.shift(); }
+
+  // ------------------------------------------------------------------ doors
+  function doorsStep(dt) {
+    var moved = false, L = G.L;
+    for (var i = 0; i < L.doors.length; i++) {
+      var d = L.doors[i]; if (d.broken) continue;
+      if (d.touch > 0) d.touch -= dt;
+      if (abs(d.av) < 0.002 && !d.touch) { d.av = 0; continue; }
+      var was = abs(d.a);
+      d.a += d.av * dt; d.av *= M.pow(0.035, dt);
+      if (d.a > 1.72) { d.a = 1.72; d.av *= -0.25; } else if (d.a < -1.72) { d.a = -1.72; d.av *= -0.25; }
+      if (was < 0.12 && abs(d.a) >= 0.12) { snd('bp_creak', { vol: 0.5, vary: 0.1, pan: panOf(d.mx) }); noise(d.mx, d.my, 260, 'door'); }
+      moved = true; d.dirtyT = 0.12;
+    }
+    if (moved) { G.S.doors(); G.visDirty = true; G.lampT = (G.lampT || 0) - dt; if (G.lampT <= 0) { G.lampT = 0.1; dirtyLampsNear(null); } }
+  }
+  function dirtyLampsNear(d) {
+    for (var i = 0; i < G.lamps.length; i++) {
+      var l = G.lamps[i]; if (l.dirty) continue;
+      for (var k = 0; k < G.L.doors.length; k++) { var dr = G.L.doors[k]; if (d && dr !== d) continue; if (!d && !dr.dirtyT) continue; var dx = dr.mx - l.x, dy = dr.my - l.y; if (dx * dx + dy * dy < (l.r + dr.len) * (l.r + dr.len)) { l.dirty = true; break; } }
+    }
+    for (var j = 0; j < G.L.doors.length; j++) G.L.doors[j].dirtyT = 0;
+  }
+  function doorNear(op, maxD) {
+    var best = null, bd = maxD || 92;
+    for (var i = 0; i < G.L.doors.length; i++) {
+      var d = G.L.doors[i]; if (d.broken || abs(d.a) > 0.3) continue;
+      var dx = op.x - d.mx, dy = op.y - d.my, along = abs(dx * d.ny - dy * d.nx), across = abs(dx * d.nx + dy * d.ny);
+      if (along > d.len / 2 + 70 || across > 95) continue;
+      var dd = sqrt(dx * dx + dy * dy); if (dd < bd) { bd = dd; best = d; }
+    }
+    return best;
+  }
+  function stackSlot(d, side, k) {
+    // two slots each side of the frame, against the wall, then two more further back
+    var ax = d.ny, ay = -d.nx, half = d.len / 2;   // along the wall
+    var s = (k % 2 ? 1 : -1), back = k < 2 ? 0 : 52;
+    return { x: d.mx + ax * s * (half + 22 + back) + d.nx * side * 34, y: d.my + ay * s * (half + 22 + back) + d.ny * side * 34 };
+  }
+  function armDoor(op, d) {
+    var side = ((op.x - d.mx) * d.nx + (op.y - d.my) * d.ny) > 0 ? 1 : -1, k = 0;
+    for (var i = 0; i < d.armed.length; i++) if (d.armed[i].armed && d.armed[i].armed.side === side) k++;
+    if (k >= 4) return;
+    op.armed = { d: d, side: side, slot: stackSlot(d, side, k), flash: false };
+    d.armed.push(op); op.st.breaches++;
+    snd('bp_count', { vol: 0.5, rate: 1.3 });
+    if (!G.breach) {
+      var others = liveOps().length - 1;
+      G.breach = { t: others > 0 ? 3.2 : 0.9, last: 4 };
+      voice(others > 0 ? 'v_breach' : 'v_go', panOf(op.x));
+    }
+    var all = true, lo = liveOps(); for (var j = 0; j < lo.length; j++) if (!lo[j].armed) all = false;
+    if (all) G.breach.t = min(G.breach.t, 0.6);
+  }
+  function unarm(op) { if (!op.armed) return; var d = op.armed.d, i = d.armed.indexOf(op); if (i >= 0) d.armed.splice(i, 1); op.armed = null; if (G.breach && !anyArmed()) G.breach = null; }
+  function anyArmed() { for (var i = 0; i < G.L.doors.length; i++) if (G.L.doors[i].armed.length) return true; return false; }
+  function breachStep(dt) {
+    var b = G.breach; if (!b) return;
+    b.t -= dt;
+    var c = M.ceil(b.t); if (c < b.last && c > 0) { b.last = c; snd('bp_count', { vol: 0.6 }); }
+    if (b.t > 0) return;
+    // GO: every armed door goes in on the same beat
+    var nd = 0, doors = [];
+    for (var i = 0; i < G.L.doors.length; i++) { var d = G.L.doors[i]; if (d.armed.length) { doors.push(d); nd++; } }
+    for (var k = 0; k < doors.length; k++) {
+      var dr = doors[k], first = dr.armed[0], side = first.armed ? first.armed.side : 1;
+      kickDoor(dr, side, first);
+      for (var j = 0; j < dr.armed.length; j++) {
+        var op = dr.armed[j];
+        if (op.armed && op.armed.flash && op.flashes > 0) { op.flashes--; throwFlash(op, dr.mx - dr.nx * side * 10, dr.my - dr.ny * side * 10, atan2(-dr.ny * side, -dr.nx * side), 520, 0.42); }
+        op.armed = null; op.lane = 1.4;
+      }
+      dr.armed = [];
+    }
+    G.breach = null;
+    if (nd) { var fx = 0, fy = 0; for (var q = 0; q < doors.length; q++) { fx += doors[q].mx; fy += doors[q].my; } G.focus = { x: fx / nd, y: fy / nd };
+      G.stats.breaches += nd;
+      if (OPTS.slowmo) { G.slowT = nd > 1 ? 1.9 : 1.25; G.slowK = 0.3; snd('bp_slowmo', { vol: 0.9 }); }
+      voice('v_go');
+      if (nd > 1) { G.stats.sync++; banner('SYNC BREACH', nd + ' doors at once', [120, 240, 255], 1.8); addScore(100 * nd, null); }
+      respawnOverwatch();
+    }
+  }
+  function kickDoor(d, side, by) {
+    d.broken = true; G.S.doors(); G.visDirty = true; dirtyLampsNear(d);
+    var nx = -d.nx * side, ny = -d.ny * side, an = d.ang0 + d.a;
+    G.debris.push({ x: d.mx, y: d.my, a: an, va: rr(-7, 7), vx: nx * rr(620, 820) + rr(-60, 60), vy: ny * rr(620, 820) + rr(-60, 60), len: d.len, t: 0, hit: {} });
+    for (var i = 0; i < 26; i++) { var a = atan2(ny, nx) + rr(-1.1, 1.1), s = rr(200, 900); part(d.mx + rr(-30, 30) * d.ny, d.my + rr(-30, 30) * d.nx, cos(a) * s, sin(a) * s, rr(0.4, 1.0), [170, 120, 70], rr(2, 4.5), 1, 4); }
+    puff(d.mx + nx * 30, d.my + ny * 30, 7, [150, 140, 130], 34, 140);
+    light(d.mx - nx * 20, d.my - ny * 20, 380, 0.9, [1, 0.9, 0.75], 0.25);
+    snd('bp_kick', { vol: 1, pan: panOf(d.mx) }); snd('bp_break', { vol: 0.9, pan: panOf(d.mx), delay: 0.03 });
+    noise(d.mx, d.my, 1100, 'kick'); shake(14);
+    // the room behind the door is rocked: anyone close and in line is stunned for a moment
+    for (var k = 0; k < G.npcs.length; k++) {
+      var n = G.npcs[k]; if (n.state === 'dead' || n.state === 'cuffed' || n.state === 'gone') continue;
+      var dx = n.x - d.mx, dy = n.y - d.my; if ((dx * nx + dy * ny) < 0 || dx * dx + dy * dy > 260 * 260) continue;
+      if (!BP.los(G.S, d.mx + nx * 8, d.my + ny * 8, n.x, n.y, BP.SIGHT)) continue;
+      if (hostile(n)) { n.stunT = max(n.stunT, n.kind === 'heavy' ? 0.7 : 1.3); n.morale -= 0.12; } else if (n.kind === 'civ' && n.state === 'calm') { n.state = 'cower'; }
+    }
+    G.flash[0] += 0.12; G.flash[1] += 0.11; G.flash[2] += 0.1;
+  }
+
+  // ------------------------------------------------------------------ throwables
+  function throwFlash(op, x, y, ang, speed, fuse) {
+    G.nades.push({ x: x, y: y, vx: cos(ang) * speed, vy: sin(ang) * speed, fuse: fuse || 1.25, by: op, spin: 0 });
+    snd('bp_pin', { vol: 0.8, pan: panOf(x) }); voice('v_flash', panOf(x)); noise(x, y, 220, 'step');
+  }
+  function nadesStep(dt) {
+    for (var i = G.nades.length - 1; i >= 0; i--) {
+      var n = G.nades[i]; n.fuse -= dt; n.spin += dt * 14;
+      var sp = sqrt(n.vx * n.vx + n.vy * n.vy);
+      if (sp > 4) {
+        var t = BP.rayCast(G.S, n.x, n.y, n.vx * dt, n.vy * dt, 1, BP.SOLID | BP.SIGHT);
+        if (t < 1) {
+          var h = G.S.hit, ex = G.S.dx[h], ey = G.S.dy[h], l = sqrt(ex * ex + ey * ey) || 1, nx = -ey / l, ny = ex / l, dot = n.vx * nx + n.vy * ny;
+          n.x += n.vx * dt * t * 0.9; n.y += n.vy * dt * t * 0.9; n.vx = (n.vx - 2 * dot * nx) * 0.45; n.vy = (n.vy - 2 * dot * ny) * 0.45;
+          if (G.S.k[h] === 3) breakWin(G.S.ref[h], n.x, n.y);
+          snd('bp_bounce', { vol: 0.5, vary: 0.15, pan: panOf(n.x) });
+        } else { n.x += n.vx * dt; n.y += n.vy * dt; }
+        for (var f = 0; f < G.L.furn.length; f++) { var fu = G.L.furn[f]; if (fu.tall && n.x > fu.x0 && n.x < fu.x1 && n.y > fu.y0 && n.y < fu.y1) { n.vx *= -0.4; n.vy *= -0.4; n.x += n.vx * dt * 2; n.y += n.vy * dt * 2; } }
+        var k = M.pow(0.12, dt); n.vx *= k; n.vy *= k;
+      }
+      if (n.fuse <= 0) { G.nades.splice(i, 1); detonateFlash(n); }
+    }
+  }
+  function detonateFlash(n) {
+    light(n.x, n.y, 720, 3.2, [1, 1, 1], 0.55);
+    snd('bp_flash', { vol: 1, pan: panOf(n.x) }); noise(n.x, n.y, 1000, 'flash'); shake(10);
+    for (var i = 0; i < 30; i++) { var a = fr() * TAU, s = rr(200, 900); part(n.x, n.y, cos(a) * s, sin(a) * s, rr(0.15, 0.4), [255, 255, 255], rr(1.5, 3), 0, 6); }
+    puff(n.x, n.y, 6, [210, 215, 225], 44, 90); decal(n.x, n.y, 'scorch', 34, 0.6);
+    var seen = false;
+    for (var k = 0; k < G.npcs.length; k++) {
+      var e = G.npcs[k]; if (e.state === 'dead' || e.state === 'gone' || e.state === 'cuffed') continue;
+      var dx = e.x - n.x, dy = e.y - n.y, d2 = dx * dx + dy * dy; if (d2 > 470 * 470) continue;
+      if (!BP.los(G.S, n.x, n.y, e.x, e.y, BP.SIGHT)) continue;
+      var facing = M.cos(angD(e.face, atan2(-dy, -dx))) > 0.2 ? 1 : 0.65, close = 1 - sqrt(d2) / 520;
+      if (hostile(e)) { e.stunT = max(e.stunT, (2.2 + 1.8 * close) * facing * (e.kind === 'heavy' ? 0.7 : 1)); e.morale -= 0.25; e.flashed = 1; e.aimT = 0; e.burst = 0; }
+      else if (e.kind === 'civ' && e.state !== 'down' && e.state !== 'cuffed') e.state = 'cower';
+    }
+    var team = OPTS.flashTeam && D().flashTeam;
+    for (var p = 0; p < G.players.length; p++) {
+      var op = G.players[p]; if (op.down || op.out) continue;
+      var ox = op.x - n.x, oy = op.y - n.y, od = sqrt(ox * ox + oy * oy);
+      if (od < 900 && BP.los(G.S, n.x, n.y, op.x, op.y, BP.SIGHT)) seen = true;
+      if (!team || od > 330 || !BP.los(G.S, n.x, n.y, op.x, op.y, BP.SIGHT)) continue;
+      var f = M.cos(angD(op.aim, atan2(-oy, -ox))) > 0.3 ? 1 : 0.45;
+      op.blindT = max(op.blindT, 2.4 * f * (1 - od / 420)); if (n.by && n.by !== op) n.by.st.flashedTeam++;
+    }
+    var amt = seen ? 0.75 : 0.18; G.flash[0] += amt; G.flash[1] += amt; G.flash[2] += amt * 1.05; G.ab = max(G.ab, seen ? 0.03 : 0.008);
+  }
+  function breakWin(w, x, y) {
+    if (!w || w.broken) return; w.broken = 1;
+    snd('bp_glass', { vol: 0.8, pan: panOf(x) }); noise(x, y, 600, 'door');
+    for (var i = 0; i < 16; i++) { var a = fr() * TAU, s = rr(60, 380); part(x, y, cos(a) * s, sin(a) * s, rr(0.3, 0.8), [170, 230, 255], rr(1.4, 2.6), 2, 5); }
+  }
+
+  // ------------------------------------------------------------------ bullets
+  // ray from (x,y) at angle; returns what it hit. who: shooter (op or npc)
+  function rayHit(x, y, ang, range, who, isOp) {
+    var dx = cos(ang), dy = sin(ang), tw = BP.rayCast(G.S, x, y, dx, dy, range, BP.BULLET), wallI = G.S.hit;
+    var best = tw, hit = null, i, e;
+    for (i = 0; i < G.npcs.length; i++) {
+      e = G.npcs[i]; if (e === who || e.state === 'dead' || e.state === 'gone') continue;
+      if (!isOp && (e.kind === 'civ' || e.kind === 'hostage')) continue;   // suspects never hit the innocents (no cheap fails)
+      var t = rayCircle(x, y, dx, dy, e.x, e.y, e.r * (e.state === 'surr' || e.state === 'down' || e.state === 'tied' || e.state === 'cower' || e.state === 'wait' ? 0.6 : e.kind === 'civ' || e.kind === 'hostage' ? 0.8 : 1)); if (t > 0 && t < best) { best = t; hit = e; }
+    }
+    for (i = 0; i < G.players.length; i++) {
+      var o = G.players[i]; if (o === who || o.out || o.down) continue;
+      if (isOp && !(OPTS.diff >= 2)) continue;                  // no team damage below Elite
+      var t2 = rayCircle(x, y, dx, dy, o.x, o.y, 15); if (t2 > 0 && t2 < best) { best = t2; hit = o; }
+    }
+    // glass on the way breaks
+    var tg = BP.rayCast(G.S, x, y, dx, dy, best, 1 << 3); if (tg < best) { var w = G.S.ref[G.S.hit]; if (!w.broken) breakWin(w, x + dx * tg, y + dy * tg); }
+    return { t: best, hit: hit, wall: hit ? -1 : wallI, x: x + dx * best, y: y + dy * best };
+  }
+  function rayCircle(ox, oy, dx, dy, cx, cy, r) {
+    var fx = ox - cx, fy = oy - cy, b = fx * dx + fy * dy, c = fx * fx + fy * fy - r * r, disc = b * b - c;
+    if (disc < 0) return -1; var s = sqrt(disc), t = -b - s; if (t < 0) t = -b + s; return t;
+  }
+  function impact(h, ang, col) {
+    if (h.hit) return;
+    sparks(h.x - cos(ang) * 4, h.y - sin(ang) * 4, ang + PI, 5, col);
+    if (h.wall >= 0) { decal(h.x - cos(ang) * 3, h.y - sin(ang) * 3, 'hole', 2.6, 0.9); if (fr() < 0.35) snd('bp_ric', { vol: 0.25, vary: 0.2, pan: panOf(h.x), max: 3 }); }
+  }
+  function opShoot(op) {
+    var moving = abs(op.vx) + abs(op.vy) > 40, spread = 0.02 + op.bloom + (moving ? 0.016 : 0) + (op.blindT > 0 ? 0.25 : 0) + (op.bot ? 0.012 : 0);
+    var ang = op.aim + (fr() - 0.5) * 2 * spread;
+    var mx = op.x + cos(op.aim) * 27, my = op.y + sin(op.aim) * 27;
+    var h = rayHit(op.x, op.y, ang, 1500, op, true);
+    G.tracers.push({ x1: mx, y1: my, x2: h.x, y2: h.y, t: 0, c: op.c, w: 2.2 });
+    op.mag--; op.fireT = 0.115; op.bloom = min(0.07, op.bloom + 0.009); op.recoil = 1; op.st.shots++;
+    light(mx, my, 300, 1.3, [1, 0.85, 0.55], 0.06);
+    part(op.x + cos(op.aim + 1.6) * 8, op.y + sin(op.aim + 1.6) * 8, cos(op.aim + 1.6) * rr(90, 160), sin(op.aim + 1.6) * rr(90, 160), rr(0.5, 0.9), [230, 190, 90], 2, 3, 6);
+    snd(fr() < 0.5 ? 'bp_shot' : 'bp_shot2', { vol: 0.55, vary: 0.05, pan: panOf(op.x), max: 6 });
+    noise(op.x, op.y, 950, 'shot');
+    if (G.mods.alarm && !G.alarmed) { G.alarmed = true; for (var i = 0; i < G.npcs.length; i++) if (hostile(G.npcs[i]) && G.npcs[i].state === 'idle') { G.npcs[i].state = 'alert'; G.npcs[i].lastKnown = { x: op.x, y: op.y }; } feed('The alarm is ringing', RED); }
+    if (h.hit) {
+      if (h.hit.c) { // team mate (Elite)
+        hurtOp(h.hit, 14, op); op.st.damage++;
+      } else { op.st.hits++; hurtNpc(h.hit, 34, op, ang); }
+    } else impact(h, ang);
+  }
+  function npcShoot(n, tgt) {
+    var g = GUNS[n.gun] || GUNS.pistol, pel = g.pellets || 1;
+    var dx = tgt.x - n.x, dy = tgt.y - n.y, base = atan2(dy, dx), d = sqrt(dx * dx + dy * dy);
+    var moving = tgt.vx ? (abs(tgt.vx) + abs(tgt.vy)) > 60 : false;
+    var mx = n.x + cos(n.face) * 24, my = n.y + sin(n.face) * 24;
+    snd(g.snd, { vol: 0.6, vary: 0.06, pan: panOf(n.x), max: 5 });
+    light(mx, my, 280, 1.2, [1, 0.6, 0.4], 0.06);
+    noise(n.x, n.y, 950, 'shot');
+    for (var p = 0; p < pel; p++) {
+      // accuracy: difficulty, distance and a moving target decide; misses go wide so they read as misses
+      var hitP = D().acc * (moving ? 0.7 : 1) * (d > 600 ? 0.7 : 1) * (pel > 1 ? 0.9 : 1);
+      var spread = fr() < hitP ? rr(-0.012, 0.012) : (fr() < 0.5 ? 1 : -1) * rr(0.05, g.spread + 0.05);
+      var ang = base + spread, h = rayHit(n.x, n.y, ang, g.range, n, false);
+      G.tracers.push({ x1: mx, y1: my, x2: h.x, y2: h.y, t: 0, c: [255, 120, 90], w: pel > 1 ? 1.4 : 2 });
+      if (h.hit) { if (h.hit.c) hurtOp(h.hit, D().dmg * g.dmg, n); else hurtNpc(h.hit, 30 * g.dmg, n, ang); }
+      else impact(h, ang, [255, 170, 120]);
+    }
+  }
+  function hurtOp(op, dmg, by) {
+    if (op.down || op.out) return;
+    op.hp -= dmg; op.hurtT = 0.3; op.st.lowHp = min(op.st.lowHp, max(0, op.hp));
+    snd('bp_hit', { vol: 0.7, pan: panOf(op.x) });
+    sparks(op.x, op.y, by ? atan2(op.y - by.y, op.x - by.x) : 0, 6, [255, 80, 80], 300);
+    if (op.hp <= 0) {
+      op.hp = 0; op.down = true; op.bleed = D().bleed; op.st.downs++; G.stats.downs++; unarm(op); dropEscort(op);
+      voice('v_mandown', panOf(op.x)); snd('bp_down', { vol: 0.8 }); feed(op.name + ' is down', RED); shake(8);
+      if (liveOps().length === 0 && !G.over) { /* everyone is down: the mission ends after a beat (checked in step) */ }
+    }
+  }
+  function hurtNpc(n, dmg, by, ang) {
+    if (n.state === 'dead' || n.state === 'gone') return;
+    var byOp = by && by.c;
+    var wasHostile = hostile(n), compliant = n.state === 'surr' || n.state === 'cuffed';
+    if (n.armor && wasHostile) dmg *= (1 - n.armor);
+    n.hp -= dmg; n.hurtT = 0.18; n.vx += cos(ang) * 60; n.vy += sin(ang) * 60;
+    sparks(n.x, n.y, ang, 4, n.armor && wasHostile ? [200, 220, 255] : [255, 90, 90], 260);
+    snd('bp_hit', { vol: 0.5, vary: 0.15, pan: panOf(n.x), max: 3 });
+    if (wasHostile) { n.morale -= 0.08; if (byOp) { n.lastKnown = { x: by.x, y: by.y }; if (n.state === 'idle' || n.state === 'sus') n.state = 'alert'; } }
+    if (byOp && compliant) { G.stats.unauth++; addScore(-150, n.x, n.y, 'unauthorised force', RED); feed('Unauthorised force', RED); }
+    if (byOp && (n.kind === 'civ' || n.kind === 'hostage')) { if (!n.hitOnce) { n.hitOnce = 1; G.stats[n.kind === 'civ' ? 'civHurt' : 'hostHurt']++; by.st.hurtCiv++; addScore(-250, n.x, n.y, n.kind === 'civ' ? 'civilian hit' : 'hostage hit', RED); feed((n.kind === 'civ' ? 'Civilian' : 'Hostage') + ' hit · hold fire', RED); } }
+    if (n.hp <= 0) {
+      n.hp = 0; var wasK = n.state; n.state = 'dead'; n.deadT = 0; n.aimT = 0;
+      if (n.escortBy) { n.escortBy.escort = null; n.escortBy = null; }
+      puff(n.x, n.y, 2, [120, 120, 130], 18, 30);
+      if (wasHostile) {
+        G.stats.kills++; if (byOp) { by.st.kills++; addScore(50, n.x, n.y, 'threat stopped'); voice('v_sdown', panOf(n.x)); }
+        decal(n.x + cos(n.face) * 20, n.y + sin(n.face) * 20, 'gun', 10, 1);
+        if (n.kind === 'boss') { G.bossDead = true; feed('Kane is down · he was wanted alive', AMBER); }
+        // a friend going down shakes the others
+        for (var i = 0; i < G.npcs.length; i++) { var o = G.npcs[i]; if (o !== n && hostile(o) && dist(o, n) < 500) o.morale -= 0.15; }
+      } else if (wasK !== 'dead') { feed((n.kind === 'civ' ? 'A civilian' : 'A hostage') + ' was killed', RED); }
+    }
+  }
+
+  // ------------------------------------------------------------------ the context button: what B does right here
+  function contextFor(op) {
+    var best = null, bd = 1e9, i, d2;
+    function cand(k, target, dd, label, dur) { if (dd < bd) { bd = dd; best = { k: k, t: target, label: label, dur: dur }; } }
+    for (i = 0; i < G.players.length; i++) { var o = G.players[i]; if (o === op || !o.down || o.out) continue; d2 = dist(op, o); if (d2 < 80) cand('revive', o, d2 - 30, 'Hold B · Revive ' + o.name, D().revive); }
+    for (i = 0; i < G.npcs.length; i++) {
+      var n = G.npcs[i], dd = dist(op, n); if (dd > 82) continue;
+      if (n.state === 'surr') cand('cuff', n, dd, 'Hold B · Cuff', 0.85);
+      else if (n.kind === 'civ' && n.state === 'down') cand('secure', n, dd, 'Hold B · Secure civilian', 0.6);
+      else if (n.kind === 'hostage' && n.state === 'tied') cand('free', n, dd - 10, 'Hold B · Free hostage', 1.1);
+      else if (n.kind === 'hostage' && n.state === 'wait') cand('take', n, dd, 'B · Lead hostage', 0.15);
+    }
+    for (i = 0; i < G.bombs.length; i++) { var b = G.bombs[i]; if (b.done) continue; d2 = dist(op, b); if (d2 < 85) cand('defuse', b, d2 - 20, 'Hold B · Defuse', 4.0); }
+    if (!best && !op.armed) { var dr = doorNear(op); if (dr) best = { k: 'arm', t: dr, label: G.breach ? 'Hold B · Join breach' : 'Hold B · Stack & breach', dur: 0.3 }; }
+    return best;
+  }
+  function shoutTargets(op) {
+    var l = [];
+    for (var i = 0; i < G.npcs.length; i++) {
+      var n = G.npcs[i]; if (n.state === 'dead' || n.state === 'gone' || n.state === 'cuffed') continue;
+      if (!(hostile(n) || (n.kind === 'civ' && n.state !== 'down') )) continue;
+      var dx = n.x - op.x, dy = n.y - op.y, d = sqrt(dx * dx + dy * dy); if (d > 470) continue;
+      if (abs(angD(op.aim, atan2(dy, dx))) > 1.1 && d > 140) continue;
+      if (!BP.los(G.S, op.x, op.y, n.x, n.y, BP.SIGHT)) continue;
+      l.push(n);
+    }
+    return l;
+  }
+  function shout(op) {
+    if (op.shoutCd > 0) return;
+    op.shoutCd = 0.9; op.st.shouts++; op.shoutFx = 0.5;
+    var l = shoutTargets(op), anyHostile = false, nOps = liveOps().length;
+    voice(pick(['v_police', 'v_drop', 'v_down']), panOf(op.x));
+    noise(op.x, op.y, 520, 'shout');
+    for (var i = 0; i < l.length; i++) {
+      var n = l[i];
+      if (n.kind === 'civ') { if (n.state !== 'down') { n.state = 'down'; n.icon = ''; pop(n.x, n.y - 26, 'GETS DOWN', AMBER); } continue; }
+      anyHostile = true;
+      var hit = 0.3 * (n.stunT > 0 ? 3 : 1) * (nOps >= 2 ? 1.25 : 1) * (n.hp < n.maxHp ? 1.3 : 1) * (abs(angD(n.face, atan2(op.y - n.y, op.x - n.x))) > 1.4 ? 1.5 : 1);
+      n.morale -= hit;
+      var give = n.morale < 0.3 && (n.kind !== 'boss' || n.stunT > 0 || n.hp < n.maxHp * 0.5);
+      if (n.kind === 'heavy' && n.stunT <= 0 && n.morale > 0.05) give = false;
+      if (give) surrender(n);
+      else { n.icon = 'NO!'; n.iconT = 1.1; if (n.state !== 'stun') { n.state = 'combat'; n.target = op; n.aimT = max(n.aimT, D().react * 0.45); } if (fr() < 0.5) snd('e_nope', { vol: 0.8, pan: panOf(n.x) }); }
+    }
+    if (!l.length) pop(op.x, op.y - 40, 'POLICE!', op.c);
+  }
+  function surrender(n) {
+    n.state = 'surr'; n.aimT = 0; n.burst = 0; n.path = null; n.icon = ''; n.stunT = 0;
+    decal(n.x + cos(n.face) * 22, n.y + sin(n.face) * 22, 'gun', 10, 1);
+    pop(n.x, n.y - 30, 'HANDS UP', WHITE); snd('e_give', { vol: 0.8, pan: panOf(n.x) });
+    for (var i = 0; i < G.npcs.length; i++) { var o = G.npcs[i]; if (o !== n && hostile(o) && dist(o, n) < 420) o.morale -= 0.1; }
+  }
+  function finishHold(op, h) {
+    var t = h.t;
+    // two people finishing the same job at once count it once
+    if ((h.k === 'defuse' && t.done) || ((h.k === 'cuff' || h.k === 'secure') && t.state === 'cuffed') || (h.k === 'free' && t.state !== 'tied') || (h.k === 'revive' && !t.down) || (h.k === 'arm' && (t.broken || op.armed))) return;
+    if (h.k === 'revive') { t.down = false; t.hp = 55; t.bleed = 0; op.st.revives++; snd('bp_revive', { vol: 0.8 }); pop(t.x, t.y - 34, 'BACK UP', GREEN); addScore(40, null); }
+    else if (h.k === 'cuff') { t.state = 'cuffed'; op.st.arrests++; G.stats.arrests++; snd('bp_cuff', { vol: 0.9, pan: panOf(t.x) }); voice('v_cuffed', panOf(t.x)); addScore(t.kind === 'boss' ? 400 : 100, t.x, t.y, t.kind === 'boss' ? 'TARGET ARRESTED' : 'arrest', GREEN); if (t.kind === 'boss') { G.bossCuffed = true; banner('KANE ARRESTED', 'Warrant served', GREEN); } }
+    else if (h.k === 'secure') { t.state = 'cuffed'; op.st.civ++; snd('bp_cuff', { vol: 0.7 }); addScore(75, t.x, t.y, 'civilian safe', GREEN); voice('v_civ', panOf(t.x)); }
+    else if (h.k === 'free' || h.k === 'take') { t.state = 'follow'; t.escortBy = op; op.escort = t; op.st.rescues += h.k === 'free' ? 1 : 0; snd('bp_cuff', { vol: 0.6, rate: 1.3 }); if (h.k === 'free') { voice('v_follow', panOf(t.x)); pop(t.x, t.y - 30, 'FOLLOW ME', op.c); } }
+    else if (h.k === 'defuse') { t.done = true; t.by = op; op.st.defuses++; G.stats.defused++; snd('bp_defuse', { vol: 1 }); voice('v_defused'); addScore(200, t.x, t.y, 'device safe', GREEN); light(t.x, t.y, 260, 1, [0.4, 1, 0.6], 0.4); }
+    else if (h.k === 'arm') armDoor(op, t);
+  }
+  function dropEscort(op) { if (op.escort) { op.escort.state = 'wait'; op.escort.escortBy = null; op.escort = null; } }
+
+  // ------------------------------------------------------------------ operator step (humans and bots share this)
+  var SPEED = 255;
+  function opStep(op, dt) {
+    op.shoutCd -= dt; op.hurtT -= dt; op.pingCd -= dt; op.shoutFx = max(0, (op.shoutFx || 0) - dt); op.lane = max(0, (op.lane || 0) - dt);
+    if (op.out) { droneStep(op, dt); return; }
+    if (op.down) {
+      op.bleed -= dt * (op.reviveBy ? 0 : 1);
+      if (op.bleed <= 0) { op.out = true; op.down = false; op.respawnT = 28; op.drone = { x: op.x, y: op.y, vx: 0, vy: 0 }; feed(op.name + (OPTS.overwatch ? ' is on overwatch' : ' is out'), AMBER); }
+      return;
+    }
+    var inp = op.bot ? op.bi : humanInput(op);
+    op.blindT = max(0, op.blindT - dt);
+    var mx = inp.mx, my = inp.my, ml = sqrt(mx * mx + my * my); if (ml > 1) { mx /= ml; my /= ml; }
+    // armed at a door: pinned to the stack slot, moving away cancels
+    if (op.armed) {
+      if (ml > 0.5) { op.unarmT = (op.unarmT || 0) + dt; if (op.unarmT > 0.18) { unarm(op); op.unarmT = 0; } } else op.unarmT = 0;
+      if (op.armed) { var sl = op.armed.slot; op.x = lerp(op.x, sl.x, min(1, dt * 10)); op.y = lerp(op.y, sl.y, min(1, dt * 10)); var fa = atan2(op.armed.d.my - op.y, op.armed.d.mx - op.x); op.aim = turn(op.aim, fa, dt * 10); op.vx = op.vy = 0; mx = my = 0; }
+    }
+    var sp = SPEED * (op.blindT > 0 ? 0.45 : 1) * (inp.fire ? 0.78 : 1) * (op.hold > 0 ? 0.25 : 1);
+    var ax = mx * sp, ay = my * sp, k = min(1, dt * 14);
+    op.vx += (ax - op.vx) * k; op.vy += (ay - op.vy) * k;
+    if (!op.armed) { op.x += op.vx * dt; op.y += op.vy * dt; BP.collide(G.L, G.S, op, 16, 1); }
+    var mv = abs(op.vx) + abs(op.vy); op.walk += mv * dt * 0.05;
+    // aim: auto-aim onto the nearest visible threat (never one holding a hostage or giving up), else where you walk
+    op.tgtT -= dt;
+    if (op.tgtT <= 0) { op.tgtT = 0.08; op.tgt = (OPTS.aimAssist || op.bot || op.src === 'remote') ? findTarget(op) : null; }
+    var want = null;
+    if (op.tgt && hostile(op.tgt)) want = atan2(op.tgt.y - op.y, op.tgt.x - op.x);
+    else if (!inp.lock && ml > 0.3) want = atan2(my, mx);
+    if (want != null && !op.armed) op.aim = turn(op.aim, want, dt * (op.tgt ? (op.bot ? 7 : 11) : 12) * (op.blindT > 0 ? 0.3 : 1));
+    op.face = op.aim;
+    op.bloom = max(0, op.bloom - dt * 0.12); op.recoil = max(0, op.recoil - dt * 9);
+    // weapon
+    op.fireT -= dt;
+    if (op.reload > 0) { op.reload -= dt; if (op.reload <= 0) { op.mag = 30; } }
+    else if (op.mag <= 0) { op.reload = 1.7; snd('bp_reload', { vol: 0.6, pan: panOf(op.x) }); }
+    else if (!inp.fire && op.mag < 14 && !op.tgt && op.fireT < -1.4) { op.reload = 1.7; snd('bp_reload', { vol: 0.5, pan: panOf(op.x) }); }
+    if (inp.fire && op.fireT <= 0 && op.reload <= 0 && op.mag > 0 && !op.armed) { if (!op.bot || !op.tgt || (abs(angD(op.aim, atan2(op.tgt.y - op.y, op.tgt.x - op.x))) < 0.14 && clearShot(op, op.tgt))) opShoot(op); }
+    // context hold
+    op.ctx = contextFor(op);
+    if (op.holdK) {
+      var h = op.holdK, still = h.t && (h.k === 'arm' ? !h.t.broken : true) && (h.k === 'revive' ? h.t.down : true);
+      if (inp.hold && still && dist(op, h.t.mx != null ? { x: h.t.mx, y: h.t.my } : h.t) < (h.k === 'arm' ? 140 : 95)) {
+        op.hold += dt; if (h.k === 'revive') h.t.reviveBy = op;
+        if (h.k === 'defuse') { h.t.prog = max(h.t.prog, op.hold); if ((op.beepT = (op.beepT || 0) - dt) <= 0) { op.beepT = 0.45; snd('bp_beep', { vol: 0.4, rate: 1 + op.hold * 0.2 }); } }
+        if (op.hold >= h.dur) { op.holdK = null; op.hold = 0; if (h.k === 'revive') h.t.reviveBy = null; finishHold(op, h); }
+      } else { if (h.k === 'revive' && h.t) h.t.reviveBy = null; op.holdK = null; op.hold = 0; }
+    }
+    // escort: the hostage walks behind
+    if (op.escort && op.escort.state !== 'follow') op.escort = null;
+    // stats for awards
+    if (G.slowT > 0 && op.lane > 0) op.st.laneTime = (op.st.laneTime || 0) + dt;
+  }
+  // bots hold fire when an innocent, a team mate or someone giving up is near the line
+  function clearShot(op, t) {
+    var dx = t.x - op.x, dy = t.y - op.y, L = sqrt(dx * dx + dy * dy) || 1, ux = dx / L, uy = dy / L, i, o, along, off;
+    for (i = 0; i < G.npcs.length; i++) { o = G.npcs[i]; if (o === t || hostile(o) || o.state === 'dead' || o.state === 'gone' || o.state === 'safe') continue; along = (o.x - op.x) * ux + (o.y - op.y) * uy; if (along < 0 || along > L + 120) continue; off = abs((o.x - op.x) * uy - (o.y - op.y) * ux); if (off < 34) return false; }
+    for (i = 0; i < G.players.length; i++) { o = G.players[i]; if (o === op || o.out) continue; along = (o.x - op.x) * ux + (o.y - op.y) * uy; if (along < 0 || along > L) continue; off = abs((o.x - op.x) * uy - (o.y - op.y) * ux); if (off < 26) return false; }
+    return true;
+  }
+  function humanInput(op) {
+    var s = op.src, mx = 0, my = 0;
+    if (A.held(s, 'L')) mx -= 1; if (A.held(s, 'R')) mx += 1; if (A.held(s, 'U')) my -= 1; if (A.held(s, 'D')) my += 1;
+    var o = op.hi || (op.hi = {}); o.mx = mx; o.my = my; o.fire = A.held(s, 'A'); o.lock = A.held(s, 'RB'); o.hold = A.held(s, 'B');
+    // the TV remote has one action button: OK shoots when a threat is in sight, otherwise it does the job in front of you
+    if (s === 'remote' && !op.tgt && op.holdK && o.fire) { o.hold = true; o.fire = false; }
+    return o;
+  }
+  function findTarget(op) {
+    var best = null, bs = 1e9;
+    for (var i = 0; i < G.npcs.length; i++) {
+      var n = G.npcs[i]; if (!hostile(n)) continue;
+      var dx = n.x - op.x, dy = n.y - op.y, d = sqrt(dx * dx + dy * dy); if (d > 1150) continue;
+      var da = abs(angD(op.aim, atan2(dy, dx))); if (da > 1.9 && d > 200) continue;
+      if (!n.vis) continue;
+      if (!BP.los(G.S, op.x, op.y, n.x, n.y, BP.SIGHT)) continue;
+      // a threat that is aiming at us matters most
+      var s = d * (1 + da * 0.8) * (n.aimT > 0 ? 0.6 : 1) * (n.stunT > 0 ? 1.3 : 1);
+      if (s < bs) { bs = s; best = n; }
+    }
+    return best;
+  }
+  function opPress(op, a) {
+    if (op.out) { if (a === 'A' && OPTS.overwatch) dronePing(op); return; }
+    if (op.down) return;
+    if (a === 'A' && op.src === 'remote' && !op.tgt && (op.armed || op.ctx)) a = 'B';
+    if (a === 'B') {
+      if (op.armed && G.breach) { G.breach.t = min(G.breach.t, 0.35); return; }
+      var c = op.ctx || contextFor(op);
+      if (c) { if (c.k === 'take') { finishHold(op, c); return; } op.holdK = c; op.hold = 0; return; }
+      shout(op);
+    } else if (a === 'X' || a === 'LB') {
+      if (op.armed) { if (op.flashes > 0 && !op.armed.flash) { op.armed.flash = true; pop(op.x, op.y - 36, 'FLASH READY', WHITE); snd('bp_pin', { vol: 0.5 }); } return; }
+      if (op.flashes <= 0) { pop(op.x, op.y - 36, 'NO FLASHBANGS', RED); return; }
+      op.flashes--; throwFlash(op, op.x + cos(op.aim) * 20, op.y + sin(op.aim) * 20, op.aim, 640, 1.15);
+    }
+  }
+
+  // ------------------------------------------------------------------ overwatch drone (a downed-out player still plays)
+  function droneStep(op, dt) {
+    var d = op.drone; if (!d) return;
+    if (!OPTS.overwatch) { op.respawnT -= dt; if (op.respawnT <= 0) respawnOp(op); return; }
+    var s = op.src, mx = 0, my = 0;
+    if (!op.bot) { if (A.held(s, 'L')) mx -= 1; if (A.held(s, 'R')) mx += 1; if (A.held(s, 'U')) my -= 1; if (A.held(s, 'D')) my += 1; }
+    else { var l = liveOps(); if (l.length) { var tg = l[0]; mx = clamp((tg.x + 120 - d.x) / 100, -1, 1); my = clamp((tg.y - 120 - d.y) / 100, -1, 1); } }
+    d.vx += (mx * 420 - d.vx) * min(1, dt * 6); d.vy += (my * 420 - d.vy) * min(1, dt * 6);
+    d.x = clamp(d.x + d.vx * dt, 20, W - 20); d.y = clamp(d.y + d.vy * dt, 20, H - 20);
+    op.respawnT -= dt; if (op.respawnT <= 0) respawnOp(op);
+    if (op.bot && op.pingCd <= 0) dronePing(op);
+  }
+  function dronePing(op) {
+    if (op.pingCd > 0 || !op.drone) return; op.pingCd = 6;
+    var d = op.drone, n = 0; snd('bp_ping', { vol: 0.7, pan: panOf(d.x) });
+    G.rings.push({ x: d.x, y: d.y, r: 340, t: 0, kind: 'ping' });
+    for (var i = 0; i < G.npcs.length; i++) { var e = G.npcs[i]; if (hostile(e) && dist(e, d) < 340) { e.tag = 8; n++; } }
+    if (n) feed(op.name + ' tagged ' + n + (n > 1 ? ' suspects' : ' suspect'), op.c);
+  }
+  function respawnOp(op) {
+    var l = liveOps(); if (!l.length) { op.respawnT = 2; return; }
+    var to = l[floor(fr() * l.length)];
+    op.out = false; op.down = false; op.drone = null; op.hp = OPTS.diff === 0 ? 100 : 60; op.x = to.x - cos(to.aim) * 40; op.y = to.y - sin(to.aim) * 40; BP.collide(G.L, G.S, op, 16, 0);
+    op.mag = 30; op.reload = 0; feed(op.name + ' is back in', op.c); pop(op.x, op.y - 34, 'BACK IN', op.c);
+  }
+  function respawnOverwatch() { for (var i = 0; i < G.players.length; i++) { var op = G.players[i]; if (op.out && op.respawnT > 1.2) op.respawnT = 1.2; } }
+
+  // ------------------------------------------------------------------ suspects: smart but always readable.
+  // Every shot has a tell: a red aim line that fills for the reaction time before the trigger is pulled.
+  function npcStep(n, dt) {
+    n.hurtT -= dt; n.iconT -= dt; if (n.tag > 0) n.tag -= dt; if (n.ghostT > 0) n.ghostT -= dt;
+    if (n.state === 'dead') { n.deadT += dt; return; }
+    if (n.state === 'gone') return;
+    if (n.stunT > 0) n.stunT -= dt;
+    n.think -= dt; if (n.think <= 0) { n.think = 0.1; if (hostile(n)) think(n); else innocentThink(n); }
+    motor(n, dt);
+    if (hostile(n)) combat(n, dt);
+  }
+  function perceive(n) {
+    var tgt = null, td = 1e9, aware = n.state === 'combat' || n.state === 'alert' || n.state === 'flee', lo = liveOps();
+    for (var i = 0; i < lo.length; i++) {
+      var op = lo[i], dx = op.x - n.x, dy = op.y - n.y, d = sqrt(dx * dx + dy * dy); if (d > 1050) continue;
+      var da = abs(angD(n.face, atan2(dy, dx))); if (da > (aware ? 2.5 : 1.15) && d > 130) continue;
+      if (!BP.los(G.S, n.x, n.y, op.x, op.y, BP.SIGHT)) continue;
+      if (d < td) { td = d; tgt = op; }
+    }
+    n.td = td; return tgt;
+  }
+  function alertFriends(n, at) {
+    for (var i = 0; i < G.npcs.length; i++) {
+      var o = G.npcs[i]; if (o === n || !hostile(o) || o.state === 'combat') continue;
+      var d = dist(o, n); if (d > 420 || (o.room !== n.room && !BP.los(G.S, n.x, n.y, o.x, o.y, BP.SIGHT))) continue;
+      o.state = o.kind === 'boss' ? 'flee' : 'alert'; o.alertT = 0; o.lastKnown = { x: at.x, y: at.y }; o.path = null; o.icon = '!'; o.iconT = 1;
+    }
+  }
+  function think(n) {
+    if (n.state === 'surr' || n.state === 'cuffed') return;
+    n.room = G.L.roomAt(n.x, n.y);
+    if (n.stunT > 0) return;
+    var tgt = perceive(n);
+    if (tgt) {
+      if (n.state !== 'combat' && n.state !== 'flee') {
+        n.icon = '!'; n.iconT = 1.1; snd('bp_alert', { vol: 0.45, pan: panOf(n.x) }); if (fr() < 0.5) snd(n.kind === 'boss' ? 'e_run' : 'e_cops', { vol: 0.8, pan: panOf(n.x) });
+        alertFriends(n, tgt);
+        n.aimT = n.state === 'alert' ? -D().react * 0.15 : -D().react * 0.35;   // surprised: a beat before the first aim · already waiting: the gun is up
+      }
+      var cornered = n.td < 260;
+      if (n.kind === 'boss' && !cornered && G.escape) { if (n.state !== 'flee') { n.state = 'flee'; n.path = null; } }
+      else { if (n.state !== 'combat') n.path = null; n.state = 'combat'; }
+      n.target = tgt; n.lastKnown = { x: tgt.x, y: tgt.y }; n.lostT = 0;
+      if (n.morale < 0 && n.td < 420 && fr() < 0.06) surrender(n);
+      return;
+    }
+    if (n.state === 'combat') { n.lostT = (n.lostT || 0) + 0.1; if (n.lostT > 0.7) { n.state = n.kind === 'boss' && G.escape ? 'flee' : 'alert'; n.alertT = 0; n.aimT = 0; n.followup = false; } return; }
+    if (n.state === 'flee') {
+      if (!n.path && G.escape) { n.path = BP.path(G.L, n.x, n.y, G.escape.x, G.escape.y); if (!n.path) { n.state = 'alert'; } }
+      return;
+    }
+    if (n.state === 'alert') {
+      n.alertT = (n.alertT || 0) + 0.1;
+      if (!n.path && n.alertT > 1.5 && n.lastKnown && fr() < (n.kind === 'heavy' ? 0.06 : 0.025)) { n.path = BP.path(G.L, n.x, n.y, n.lastKnown.x, n.lastKnown.y); n.hunt = true; }
+      if (n.alertT > 16) { n.state = 'idle'; n.hunt = false; n.idleT = 2; }
+      return;
+    }
+    if (n.state === 'sus') {
+      n.susT = (n.susT || 0) + 0.1; n.icon = '?'; n.iconT = 0.3;
+      if (!n.path && !n.arrived && n.lastKnown) { n.path = BP.path(G.L, n.x, n.y, n.lastKnown.x, n.lastKnown.y); if (!n.path) n.arrived = true; }
+      if (n.susT > 7) { n.state = 'idle'; n.arrived = false; n.path = BP.path(G.L, n.x, n.y, n.hx, n.hy); }
+      return;
+    }
+    // idle: small walks around its post, looks around
+    n.idleT = (n.idleT || rr(1, 5)) - 0.1;
+    if (n.idleT <= 0) {
+      n.idleT = rr(3, 8);
+      if (fr() < 0.45 && !n.path) { var a = fr() * TAU, r = rr(40, 160), tx = n.hx + cos(a) * r, ty = n.hy + sin(a) * r; if (G.L.roomAt(tx, ty) === G.L.roomAt(n.hx, n.hy)) n.path = BP.path(G.L, n.x, n.y, tx, ty); }
+      else n.faceTo = fr() * TAU;
+    }
+  }
+  function innocentThink(n) {
+    n.room = G.L.roomAt(n.x, n.y);
+    if (n.kind === 'hostage') {
+      if (n.state === 'follow') {
+        var op = n.escortBy; if (!op || op.down || op.out) { n.state = 'wait'; n.escortBy = null; if (op) op.escort = null; return; }
+        var d = dist(n, op);
+        if (d > 70) { n.pathT = (n.pathT || 0) - 0.1; if (!n.path || n.pathT <= 0) { n.pathT = 0.5; n.path = BP.path(G.L, n.x, n.y, op.x, op.y); } } else n.path = null;
+        for (var e = 0; e < G.L.exits.length; e++) { var ex = G.L.exits[e]; if (abs(n.x - ex.x) < 120 && abs(n.y - ex.y) < 90) { n.state = 'safe'; n.path = null; op.escort = null; n.escortBy = null; G.stats.rescued++; addScore(250, n.x, n.y, 'hostage safe', GREEN); voice('v_secure'); banner('HOSTAGE SECURE', G.stats.rescued + ' of ' + G.hostTotal, GREEN, 1.6); } }
+      }
+      return;
+    }
+    // civilians: freeze, then run from gunfire, and get down when told
+    if (n.state === 'panic' && !n.path) n.state = 'cower';
+  }
+  function hear(dt) {
+    for (var k = 0; k < G.noises.length; k++) {
+      var no = G.noises[k];
+      for (var i = 0; i < G.npcs.length; i++) {
+        var n = G.npcs[i]; if (n.state === 'dead' || n.state === 'gone' || n.state === 'cuffed') continue;
+        var dx = n.x - no.x, dy = n.y - no.y, d2 = dx * dx + dy * dy; if (d2 > no.r * no.r) continue;
+        if (d2 > no.r * no.r * 0.3 && !BP.los(G.S, no.x, no.y, n.x, n.y, BP.SIGHT)) continue;  // through walls it carries about half as far
+        if (n.kind === 'civ') { if (n.state === 'calm' && no.kind !== 'door' && no.kind !== 'step') { n.state = 'panic'; var a = atan2(dy, dx) + rr(-0.6, 0.6), r = rr(140, 300); n.path = BP.path(G.L, n.x, n.y, n.x + cos(a) * r, n.y + sin(a) * r); if (fr() < 0.4) pop(n.x, n.y - 28, 'AAH!', AMBER); } continue; }
+        if (!hostile(n) || n.state === 'combat' || n.state === 'flee') continue;
+        if (no.kind === 'door' || no.kind === 'step') { if (n.state === 'idle') { n.state = 'sus'; n.susT = 0; n.arrived = false; n.path = null; n.lastKnown = { x: no.x, y: no.y }; } }
+        else { if (n.kind === 'boss' && G.escape) { n.state = 'flee'; n.path = null; } else { if (n.state !== 'alert') { n.icon = '!'; n.iconT = 1; } n.state = 'alert'; n.alertT = 0; n.path = null; } n.lastKnown = { x: no.x, y: no.y }; n.faceTo = atan2(no.y - n.y, no.x - n.x); }
+      }
+    }
+    G.noises.length = 0;
+  }
+  function motor(n, dt) {
+    if (n.state === 'surr' || n.state === 'cuffed' || n.state === 'tied' || n.state === 'safe' || n.state === 'down') { n.vx *= 0.8; n.vy *= 0.8; return; }
+    var sp = 0, st = n.state;
+    if (st === 'idle') sp = 0.38; else if (st === 'sus') sp = 0.55; else if (st === 'alert') sp = n.hunt ? 0.8 : 0.7; else if (st === 'flee') { if (n.kind === 'boss') { n.packT = (n.packT || 0) + dt; sp = n.packT < 3.5 ? 0 : 0.74; if (n.packT < 3.5 && !n.icon) { n.icon = '$'; n.iconT = 0.5; } } else sp = 1.15; } else if (st === 'panic') sp = 1.1; else if (st === 'follow') sp = 1.2; else if (st === 'combat' && n.path) sp = 0.95; else if (st === 'combat' && n.kind === 'heavy' && n.target && n.td > 230) sp = 0.32;
+    var wx = 0, wy = 0;
+    if (n.stunT > 0) { wx = cos(G.t * 7 + n.id) * 0.5; wy = sin(G.t * 5 + n.id * 2) * 0.5; n.face += sin(G.t * 9 + n.id) * dt * 3; sp = 0.25; }
+    else if (st === 'combat' && sp > 0 && n.target && !n.path) { var dx0 = n.target.x - n.x, dy0 = n.target.y - n.y, l0 = sqrt(dx0 * dx0 + dy0 * dy0) || 1; wx = dx0 / l0; wy = dy0 / l0; }
+    else if (n.path && n.path.length) {
+      var wp = n.path[0], dx = wp[0] - n.x, dy = wp[1] - n.y, d = sqrt(dx * dx + dy * dy);
+      if (d < 16) { n.path.shift(); if (!n.path.length) { n.path = null; n.arrived = true; if (st === 'flee' && G.escape && dist(n, G.escape) < 60) { n.state = 'gone'; G.escaped = true; feed('Kane got away', RED); } } }
+      else { wx = dx / d; wy = dy / d; }
+    } else if (st === 'cower' || st === 'calm') sp = 0;
+    var tv = n.speed * sp, k = min(1, dt * 8);
+    n.vx += (wx * tv - n.vx) * k; n.vy += (wy * tv - n.vy) * k;
+    n.x += n.vx * dt; n.y += n.vy * dt;
+    BP.collide(G.L, G.S, n, n.r - 1, 0.8);
+    var spd = abs(n.vx) + abs(n.vy); n.walkPh += spd * dt * 0.05;
+    if (n.stunT <= 0) {
+      if (st !== 'combat' && spd > 30) n.face = turn(n.face, atan2(n.vy, n.vx), dt * 7);
+      else if (n.faceTo != null && st !== 'combat') { n.face = turn(n.face, n.faceTo, dt * 3); if (abs(angD(n.face, n.faceTo)) < 0.05) n.faceTo = null; }
+    }
+    // footsteps you can hear through walls (drawn as faint rings when you can't see them)
+    if (hostile(n) && spd > 110) { n.stepT = (n.stepT || 0) - dt; if (n.stepT <= 0) { n.stepT = 0.42; if (!n.vis) G.rings.push({ x: n.x, y: n.y, r: 46, t: 0, kind: 'step' }); } }
+  }
+  function combat(n, dt) {
+    if (n.cool > 0) n.cool -= dt;
+    if (n.state !== 'combat' || !n.target || n.stunT > 0 || n.target.down || n.target.out) {
+      if (n.state !== 'combat' || (n.target && (n.target.down || n.target.out))) { n.aimT = max(0, n.aimT - dt * 2); if (n.target && (n.target.down || n.target.out)) { n.target = null; n.think = 0; } }
+      n.burst = 0; return;
+    }
+    var t = n.target, want = atan2(t.y - n.y, t.x - n.x);
+    n.face = turn(n.face, want, dt * (G.slowT > 0 ? 2.5 : 4.4));
+    var aligned = abs(angD(n.face, want)) < 0.14, seen = n.lostT === 0 || n.lostT == null;
+    var react = D().react * (n.followup ? 0.62 : 1) * (n.kind === 'gunner' ? 0.92 : 1);
+    if (aligned && seen) n.aimT += dt; else n.aimT = max(min(n.aimT, react * 0.5), n.aimT - dt * 1.5);
+    var g = GUNS[n.gun] || GUNS.pistol;
+    if (n.burst <= 0 && n.aimT >= react && n.cool <= 0 && seen) { n.burst = g.burst; n.burstT = 0; n.followup = true; }
+    if (n.burst > 0) {
+      n.burstT -= dt;
+      if (n.burstT <= 0) { npcShoot(n, t); n.burst--; n.burstT = g.gap; if (n.burst <= 0) { n.cool = rr(g.cool[0], g.cool[1]); n.aimT = 0; if (n.kind !== 'heavy' && fr() < (n.hp < n.maxHp ? 0.6 : 0.3)) seekCover(n, t); } }
+    }
+  }
+  // duck out of sight after a burst, then peek again (it reads as a real fight, and gives you a window)
+  function seekCover(n, t) {
+    var best = null, bd = 1e9;
+    for (var k = 0; k < 14; k++) {
+      var a = fr() * TAU, r = rr(60, 210), x = n.x + cos(a) * r, y = n.y + sin(a) * r, cx = floor(x / C), cy = floor(y / C);
+      if (cx < 0 || cy < 0 || cx >= BP.CW || cy >= BP.CH || G.L.walk[cy * BP.CW + cx] !== 1) continue;
+      x = cx * C + C / 2; y = cy * C + C / 2;
+      if (BP.los(G.S, t.x, t.y, x, y, BP.SIGHT) && !furnBetween(t.x, t.y, x, y)) continue;
+      var d = r; if (d < bd) { bd = d; best = [x, y]; }
+    }
+    if (best) { n.path = BP.path(G.L, n.x, n.y, best[0], best[1]); n.covering = 1.5; }
+  }
+  function furnBetween(x1, y1, x2, y2) {
+    for (var i = 0; i < G.L.furn.length; i++) { var f = G.L.furn[i]; if (segRect(x1, y1, x2, y2, f.x0 - 4, f.y0 - 4, f.x1 + 4, f.y1 + 4)) return true; }
+    return false;
+  }
+  function segRect(x1, y1, x2, y2, rx0, ry0, rx1, ry1) {
+    var t0 = 0, t1 = 1, dx = x2 - x1, dy = y2 - y1, p = [-dx, dx, -dy, dy], q = [x1 - rx0, rx1 - x1, y1 - ry0, ry1 - y1];
+    for (var i = 0; i < 4; i++) { if (p[i] === 0) { if (q[i] < 0) return false; } else { var r = q[i] / p[i]; if (p[i] < 0) { if (r > t1) return false; if (r > t0) t0 = r; } else { if (r < t0) return false; if (r < t1) t1 = r; } } }
+    return true;
+  }
+  function separate() {
+    var list = G.sepList || (G.sepList = []); list.length = 0;
+    for (var i = 0; i < G.npcs.length; i++) { var n = G.npcs[i]; if (n.state !== 'dead' && n.state !== 'gone' && n.state !== 'safe') list.push(n); }
+    for (var p = 0; p < G.players.length; p++) { var o = G.players[p]; if (!o.out) list.push(o); }
+    for (var a = 0; a < list.length; a++) for (var b = a + 1; b < list.length; b++) {
+      var A1 = list[a], B1 = list[b], dx = B1.x - A1.x, dy = B1.y - A1.y, rr2 = (A1.r || 16) + (B1.r || 16) - 4, d2 = dx * dx + dy * dy;
+      if (d2 >= rr2 * rr2 || d2 < 0.01) continue;
+      var d = sqrt(d2), push = (rr2 - d) * 0.5, nx = dx / d, ny = dy / d;
+      var aFix = A1.armed || A1.state === 'surr' || A1.state === 'tied' || A1.down, bFix = B1.armed || B1.state === 'surr' || B1.state === 'tied' || B1.down;
+      if (aFix && bFix) continue;
+      if (aFix) { B1.x += nx * push * 2; B1.y += ny * push * 2; } else if (bFix) { A1.x -= nx * push * 2; A1.y -= ny * push * 2; }
+      else { A1.x -= nx * push; A1.y -= ny * push; B1.x += nx * push; B1.y += ny * push; }
+    }
+  }
+
+  // ------------------------------------------------------------------ squad bots for small teams: follow, stack, shout, shoot, revive
+  function doorJam(op) {
+    for (var i = 0; i < G.npcs.length; i++) {
+      var n = G.npcs[i]; if (!hostile(n) || n.vis || dist(op, n) > 130) continue;
+      if (!BP.los(G.S, op.x, op.y, n.x, n.y, 2 | 16)) continue;          // a real wall: nothing to do
+      for (var k = 0; k < G.L.doors.length; k++) {
+        var d = G.L.doors[k]; if (d.broken || dist(op, { x: d.hx, y: d.hy }) > 150) continue;
+        var side = (op.x - d.mx) * d.nx + (op.y - d.my) * d.ny > 0 ? 1 : -1;
+        kickDoor(d, side, op); feed(op.name + ' boots the door', op.c); return;
+      }
+    }
+  }
+  function botStep(op, dt) {
+    var bi = op.bi || (op.bi = {}); bi.mx = 0; bi.my = 0; bi.fire = false; bi.lock = false; bi.hold = false;
+    if (op.down || op.out) return;
+    // someone hiding behind an open door panel right next to us: boot the door into them
+    op.jamT = (op.jamT || 0) - dt;
+    if (op.jamT <= 0) { op.jamT = 0.5; doorJam(op); }
+    var lo = liveOps(), lead = null;
+    for (var i = 0; i < lo.length; i++) if (!lo[i].bot) { lead = lo[i]; break; }
+    if (!lead && lo[0] === op) { pilot(op, dt); return; }   // no people playing (demo / tests): the first bot leads the raid
+    if (!lead) lead = lo[0];
+    // fight
+    if (op.tgt !== op.lastTgt) { op.lastTgt = op.tgt; op.reactT = 0.32 + (OPTS.diff === 0 ? 0.12 : 0); }
+    op.reactT = (op.reactT || 0) - dt;
+    if (op.tgt && hostile(op.tgt)) {
+      var t = op.tgt, d = dist(op, t);
+      if (!t.botShout && d < 400 && t.aimT < D().react * 0.3 && op.shoutCd <= 0 && t.kind !== 'heavy') { t.botShout = true; shout(op); op.reactT = max(op.reactT, 0.5); }
+      if (op.reactT <= 0) bi.fire = true;
+      if (op.armed) return;
+      return;
+    }
+    if (op.armed) { bi.hold = false; return; }
+    // a hold already running: keep holding
+    if (op.holdK) { bi.hold = true; return; }
+    // join the breach the leader set up
+    if (lead && lead.armed && !op.armed) { var dr = lead.armed.d; if (!dr.broken) { var side = lead.armed.side, slot = stackSlot(dr, side, 1); if (botGo(op, slot.x, slot.y, dt, 30)) { var c = contextFor(op); if (c && c.k === 'arm' && c.t === dr) { opPress(op, 'B'); bi.hold = true; } } return; } }
+    // revive anyone down nearby
+    var best = null, bd = 650; for (var k = 0; k < G.players.length; k++) { var o = G.players[k]; if (o !== op && o.down && !o.out) { var dd = dist(op, o); if (dd < bd) { bd = dd; best = o; } } }
+    if (best) { if (botGo(op, best.x, best.y, dt, 55)) { var c2 = contextFor(op); if (c2 && c2.k === 'revive') { opPress(op, 'B'); bi.hold = true; } } return; }
+    // cuff anyone giving up close by
+    var cuffT = null, cd = 420; for (var q = 0; q < G.npcs.length; q++) { var n = G.npcs[q]; if ((n.state === 'surr' || (n.kind === 'civ' && n.state === 'down')) && dist(op, n) < cd) { cd = dist(op, n); cuffT = n; } }
+    if (cuffT && (!lead || dist(lead, cuffT) < 700)) { if (botGo(op, cuffT.x, cuffT.y, dt, 60)) { var c3 = contextFor(op); if (c3 && (c3.k === 'cuff' || c3.k === 'secure')) { opPress(op, 'B'); bi.hold = true; } } return; }
+    // follow the leader in a loose wedge behind them
+    if (lead) {
+      var bi2 = op.i % 2 ? 1 : -1, back = 74, side2 = 56 * bi2, la = lead.aim;
+      var fx = lead.x - cos(la) * back - sin(la) * side2, fy = lead.y - sin(la) * back + cos(la) * side2;
+      if (dist(op, { x: fx, y: fy }) > 48) botGo(op, fx, fy, dt, 30);
+      if (!op.tgt) { op.aim = turn(op.aim, la + bi2 * 0.5, dt * 3); }
+    }
+  }
+  // move a bot toward (x,y): straight when clear, else along a path. True once there.
+  function botGo(op, x, y, dt, near) {
+    var dx = x - op.x, dy = y - op.y, d = sqrt(dx * dx + dy * dy); if (d < (near || 30)) return true;
+    var bi = op.bi;
+    op.pathT = (op.pathT || 0) - dt;
+    if (d < 240 && BP.los(G.S, op.x, op.y, x, y, BP.SOLID | BP.SIGHT) && !furnBetween(op.x, op.y, x, y)) { bi.mx = dx / d; bi.my = dy / d; op.botPath = null; return false; }
+    if (!op.botPath || op.pathT <= 0 || !op.botPath.length) { op.pathT = 0.6; op.botPath = BP.path(G.L, op.x, op.y, x, y); }
+    var p = op.botPath; if (!p || !p.length) return false;
+    var wx = p[0][0] - op.x, wy = p[0][1] - op.y, wd = sqrt(wx * wx + wy * wy);
+    if (wd < 18) { p.shift(); if (!p.length) return false; wx = p[0][0] - op.x; wy = p[0][1] - op.y; wd = sqrt(wx * wx + wy * wy) || 1; }
+    bi.mx = wx / wd; bi.my = wy / wd; return false;
+  }
+
+  // ------------------------------------------------------------------ autopilot: a bot that runs the whole raid (attract mode and tests)
+  function pilot(op, dt) {
+    var bi = op.bi;
+    if (op.tgt && hostile(op.tgt)) { if (op.reactT <= 0) bi.fire = true; if (op.armed) return; }
+    if (op.armed || op.holdK) { bi.hold = !!op.holdK; return; }
+    var c = contextFor(op);
+    if (c && c.k !== 'arm' && c.k !== 'take' && !op.tgt) { opPress(op, 'B'); bi.hold = true; return; }
+    if (c && c.k === 'take') { opPress(op, 'B'); return; }
+    // where to next
+    op.goalT = (op.goalT || 0) - dt;
+    if (!op.goal || op.goalT <= 0) { op.goalT = 1; op.goal = pickGoal(op); op.botPath = null; }
+    var g = op.goal; if (!g) return;
+    // a closed door on the way gets stacked and breached with the team
+    if (op.botPath && op.botPath.length) {
+      for (var k = 0; k < min(3, op.botPath.length); k++) {
+        var p = op.botPath[k], cx = floor(p[0] / C), cy = floor(p[1] / C);
+        if (G.L.g[cy] && G.L.g[cy][cx] === 'D') {
+          var d = null; for (var q = 0; q < G.L.doors.length; q++) { var dr = G.L.doors[q]; if (!dr.broken && abs(dr.mx - p[0]) < 70 && abs(dr.my - p[1]) < 70) d = dr; }
+          if (d && abs(d.a) < 0.3 && dist(op, { x: d.mx, y: d.my }) < 110 && G.breaching !== d) { var c2 = contextFor(op); if (c2 && c2.k === 'arm') { if (fr() < 0.5 && op.flashes > 0) op.flashQ = true; opPress(op, 'B'); bi.hold = true; return; } }
+          break;
+        }
+      }
+    }
+    if (op.armed && op.flashQ) { op.flashQ = false; opPress(op, 'X'); }
+    botGo(op, g.x, g.y, dt, 40);
+  }
+  function pickGoal(op) {
+    var best = null, bd = 1e9;
+    function c(x, y, w) { var d = dist(op, { x: x, y: y }) * (w || 1); if (d < bd) { bd = d; best = { x: x, y: y }; } }
+    if (op.escort) { var ex = G.L.exits[0]; return { x: ex.x, y: ex.y }; }
+    for (var i = 0; i < G.npcs.length; i++) { var n = G.npcs[i]; if (n.kind === 'hostage' && (n.state === 'tied' || n.state === 'wait')) c(n.x, n.y); if (n.state === 'surr') c(n.x, n.y, 0.6); if (n.kind === 'boss' && hostile(n)) c(n.x, n.y, 0.8); }
+    for (var b = 0; b < G.bombs.length; b++) if (!G.bombs[b].done) c(G.bombs[b].x, G.bombs[b].y);
+    if (!best) for (var j = 0; j < G.npcs.length; j++) { var m = G.npcs[j]; if (hostile(m)) c(m.x, m.y); }
+    if (!best && G.L.exits[0]) return { x: G.L.exits[0].x, y: G.L.exits[0].y };
+    return best;
+  }
+
+  // ------------------------------------------------------------------ the squad's eyes: one shared line-of-sight area
+  function visionStep() {
+    var budget = 2;   // at most two full sight polygons per frame (the rest reuse last frame's: nobody can tell)
+    for (var i = 0; i < G.players.length; i++) {
+      var op = G.players[(i + G.frame) % G.players.length];
+      var ox = op.out ? (op.drone ? op.drone.x : op.x) : op.x, oy = op.out ? (op.drone ? op.drone.y : op.y) : op.y;
+      var moved = abs(ox - op.visX) + abs(oy - op.visY) > 2.5;
+      if ((moved || G.visDirty || !op.vis) && budget > 0) {
+        budget--; op.visX = ox; op.visY = oy;
+        op.vis = BP.visPoly(G.S, ox, oy, op.out ? 330 : 2000, BP.SIGHT, null, null, op.vis || []);
+        op.near = BP.visPoly(G.S, ox, oy, 150, BP.SIGHT, null, null, op.near || []);
+      }
+      // torch cone follows the aim every frame (cheap: only rays inside the cone)
+      if (!op.out && !op.down) op.torch = BP.visPoly(G.S, op.x, op.y, 560, BP.SIGHT, op.aim - 0.52, op.aim + 0.52, op.torch || []);
+    }
+    G.visDirty = false;
+    // who can the squad see right now?
+    for (var k = 0; k < G.npcs.length; k++) {
+      var n = G.npcs[k], v = false;
+      for (var p = 0; p < G.players.length; p++) {
+        var o = G.players[p]; if (!o.vis || o.down) continue;
+        if (o.out && (!OPTS.overwatch || !o.drone || dist(n, o.drone) > 330)) continue;
+        if (BP.inPoly(o.vis, n.x, n.y)) { v = true; break; }
+      }
+      if (n.vis && !v && hostile(n)) { n.ghostT = 3; n.gx = n.x; n.gy = n.y; }
+      n.vis = v;
+    }
+    for (var l = 0; l < G.lamps.length; l++) { var lm = G.lamps[l]; if (lm.dirty && lm.i > 0) { lm.P = BP.visPoly(G.S, lm.x, lm.y, lm.r, BP.SIGHT, null, null, lm.P || []); lm.dirty = false; } }
+  }
+
+  // ------------------------------------------------------------------ one simulation step
+  function step(dt) {
+    G.t += dt; G.frame++;
+    doorsStep(dt);
+    breachStep(dt);
+    for (var i = 0; i < G.players.length; i++) { var op = G.players[i]; if (op.bot) botStep(op, dt); opStep(op, dt); }
+    for (var k = 0; k < G.npcs.length; k++) npcStep(G.npcs[k], dt);
+    hear(dt);
+    separate();
+    nadesStep(dt);
+    fxStep(dt);
+    if (G.bombT > 0 && !G.over && G.phase === 'play' && !allDefused()) {
+      G.bombT -= dt;
+      var c = M.ceil(G.bombT); if (c !== G.lastBeep && c <= 30) { G.lastBeep = c; snd('bp_beep', { vol: c <= 10 ? 0.7 : 0.35, rate: c <= 10 ? 1.3 : 1 }); }
+      if (G.bombT <= 0) { G.bombT = 0; bombGoesOff(); }
+    }
+    // room clears: a room that held suspects is calm again with one of us inside
+    G.clearT = (G.clearT || 0) - dt;
+    if (G.clearT <= 0) {
+      G.clearT = 0.25;
+      var lo = liveOps();
+      for (var j = 0; j < lo.length; j++) {
+        var r = G.L.roomAt(lo[j].x, lo[j].y); if (r < 0 || G.roomClear[r] || !G.roomHad[r]) continue;
+        var any = false; for (var q = 0; q < G.npcs.length; q++) { var n = G.npcs[q]; if (hostile(n) && n.room === r) { any = true; break; } }
+        if (!any) { G.roomClear[r] = true; voice('v_clear', panOf(lo[j].x)); snd('bp_clear', { vol: 0.6 }); pop(lo[j].x, lo[j].y - 50, 'ROOM CLEAR', [140, 255, 200], true); addScore(25, null); respawnOverwatch(); }
+      }
+    }
+    // the last few hide: after a quiet spell the perimeter team calls out movement, and the holdouts come looking
+    if (G.phase === 'play' && !G.over) {
+      var seen = false, left = 0; for (var s = 0; s < G.npcs.length; s++) { var e = G.npcs[s]; if (!hostile(e)) continue; left++; if (e.vis || e.state === 'combat') seen = true; }
+      G.quietT = seen || !left ? 0 : (G.quietT || 0) + dt;
+      if (G.quietT > (left <= 2 ? 18 : 32)) {
+        G.quietT = 0; var lo2 = liveOps();
+        for (var u = 0; u < G.npcs.length && lo2.length; u++) { var h = G.npcs[u]; if (!hostile(h) || h.state === 'flee') continue;
+          var near = lo2[0], nd = 1e9; for (var w = 0; w < lo2.length; w++) { var dd = dist(lo2[w], h); if (dd < nd) { nd = dd; near = lo2[w]; } }
+          h.tag = 6; h.state = 'alert'; h.alertT = 0; h.hunt = true; h.lastKnown = { x: near.x, y: near.y }; h.path = BP.path(G.L, h.x, h.y, near.x, near.y); h.icon = '!'; h.iconT = 1; }
+        feed('Perimeter: movement inside, ' + left + (left > 1 ? ' suspects' : ' suspect') + ' tagged', AMBER); snd('bp_ping', { vol: 0.6 });
+      }
+      checkEnd(dt);
+    }
+  }
+  function allDefused() { for (var i = 0; i < G.bombs.length; i++) if (!G.bombs[i].done) return false; return G.bombs.length > 0; }
+  function bombGoesOff() {
+    var b = null; for (var i = 0; i < G.bombs.length; i++) if (!G.bombs[i].done) { b = G.bombs[i]; break; }
+    if (!b) return;
+    light(b.x, b.y, 1400, 4, [1, 0.6, 0.3], 1.4); snd('bp_boom', { vol: 1 }); shake(40); G.flash[0] += 0.9; G.flash[1] += 0.5; G.flash[2] += 0.2;
+    for (var k = 0; k < 60; k++) { var a = fr() * TAU, s = rr(200, 1400); part(b.x, b.y, cos(a) * s, sin(a) * s, rr(0.4, 1.4), [255, rr(120, 220), 60], rr(2, 5), 0, 2); }
+    puff(b.x, b.y, 24, [90, 80, 80], 80, 300);
+    G.boomed = true;
+  }
+  // win / lose
+  function objectiveDone() {
+    var t = G.def.type;
+    if (t === 'rescue') { var left = 0, alive = 0; for (var i = 0; i < G.npcs.length; i++) { var n = G.npcs[i]; if (n.kind !== 'hostage') continue; if (n.state !== 'dead') alive++; if (n.state !== 'dead' && n.state !== 'safe') left++; } return alive > 0 && left === 0; }
+    if (t === 'bomb') return allDefused();
+    if (t === 'warrant') return !!(G.bossCuffed || G.bossDead);
+    return false;
+  }
+  function inExit(o) { for (var e = 0; e < G.L.exits.length; e++) { var ex = G.L.exits[e]; if (abs(o.x - ex.x) < 90 && abs(o.y - ex.y) < 60) return true; } return false; }
+  function checkEnd(dt) {
+    if (G.over) return;
+    var lo = liveOps();
+    if (!lo.length) { G.wipeT = (G.wipeT || 0) + dt; var anyBleed = false; for (var i = 0; i < G.players.length; i++) if (G.players[i].down && !G.players[i].out) anyBleed = true; if (G.wipeT > (anyBleed ? 3 : 1.5)) return endMission(false, 'The whole squad is down'); } else G.wipeT = 0;
+    if (G.boomed) return endMission(false, 'The device went off');
+    if (G.escaped) return endMission(false, 'Victor Kane escaped');
+    if (G.def.type === 'rescue') { var alive = 0; for (var h = 0; h < G.npcs.length; h++) if (G.npcs[h].kind === 'hostage' && G.npcs[h].state !== 'dead') alive++; if (!alive) return endMission(false, 'No hostages survived'); }
+    var done = objectiveDone();
+    if (done && !G.objDone) { G.objDone = true; G.objT = G.t; banner('OBJECTIVE COMPLETE', countThreats() ? 'Clear the last threats or get back to the exit' : '', GREEN, 2.4); addScore(500, null); }
+    if (G.objDone) {
+      var threats = countThreats(), allOut = lo.length > 0; for (var j = 0; j < lo.length; j++) if (!inExit(lo[j])) allOut = false;
+      if (!threats || allOut) endMission(true, threats ? 'Extracted' : 'Building secure');
+    }
+  }
+  function endMission(won, why) {
+    G.over = { won: won, why: why, t: 0 };
+    if (won) { voice('v_complete'); snd('bp_win', { vol: 0.9 }); } else { voice('v_failed'); snd('bp_lose', { vol: 0.9 }); }
+    if (OPTS.slowmo) { G.slowT = 1.6; G.slowK = 0.25; }
+    G.phase = 'over'; G.overT = 2.6;
+  }
+
+  // ------------------------------------------------------------------ effects
+  function fxStep(dt) {
+    var i;
+    for (i = G.tracers.length - 1; i >= 0; i--) { G.tracers[i].t += dt; if (G.tracers[i].t > 0.09) G.tracers.splice(i, 1); }
+    for (i = G.parts.length - 1; i >= 0; i--) {
+      var p = G.parts[i]; p.t += dt; if (p.t >= p.life) { if (p.k === 3 || p.k === 1) decal(p.x, p.y, p.k === 3 ? 'shell' : 'chip', p.s, 0.8); G.parts.splice(i, 1); continue; }
+      var k = M.pow(0.5, dt * p.drag); p.vx *= k; p.vy *= k; p.x += p.vx * dt; p.y += p.vy * dt; p.a += p.va * dt * (abs(p.vx) + abs(p.vy)) / 400;
+    }
+    for (i = G.smoke.length - 1; i >= 0; i--) { var s = G.smoke[i]; s.t += dt; if (s.t >= s.life) { G.smoke.splice(i, 1); continue; } var ks = M.pow(0.3, dt); s.vx *= ks; s.vy *= ks; s.x += s.vx * dt; s.y += s.vy * dt; s.r += dt * 16; }
+    for (i = G.flights.length - 1; i >= 0; i--) { G.flights[i].t += dt; if (G.flights[i].t >= G.flights[i].life) G.flights.splice(i, 1); }
+    for (i = G.rings.length - 1; i >= 0; i--) { G.rings[i].t += dt; if (G.rings[i].t > (G.rings[i].kind === 'ping' ? 0.8 : 0.6)) G.rings.splice(i, 1); }
+    for (i = G.pops.length - 1; i >= 0; i--) { G.pops[i].t += dt; if (G.pops[i].t > 1.5) G.pops.splice(i, 1); }
+    for (i = 0; i < G.feed.length; i++) G.feed[i].t += dt;
+    while (G.feed.length && G.feed[G.feed.length - 1].t > 6) G.feed.pop();
+    // flying door panels: slide, spin, knock down whoever they hit
+    for (i = 0; i < G.debris.length; i++) {
+      var d = G.debris[i]; if (d.rest) continue;
+      d.t += dt; var kd = M.pow(0.02, dt); d.vx *= kd; d.vy *= kd; d.va *= kd;
+      var t = BP.rayCast(G.S, d.x, d.y, d.vx * dt, d.vy * dt, 1, BP.SOLID | BP.SIGHT);
+      if (t < 1) { d.vx *= -0.3; d.vy *= -0.3; } else { d.x += d.vx * dt; d.y += d.vy * dt; }
+      d.a += d.va * dt;
+      for (var q = 0; q < G.npcs.length; q++) { var n = G.npcs[q]; if (d.hit[q] || n.state === 'dead' || n.state === 'gone') continue; if (dist(n, d) < d.len * 0.45 + n.r && abs(d.vx) + abs(d.vy) > 200) { d.hit[q] = 1; if (hostile(n)) { n.stunT = max(n.stunT, 1.8); n.hp -= 12; pop(n.x, n.y - 30, 'FLATTENED', [255, 200, 120]); } else if (n.state === 'calm') n.state = 'cower'; } }
+      if (abs(d.vx) + abs(d.vy) < 8) d.rest = true;
+    }
+    if (G.banner) { G.banner.t += dt; if (G.banner.t > G.banner.dur) G.banner = null; }
+  }
+
+  // ------------------------------------------------------------------ drawing (one light pass + one sprite batch)
+  var WALL_COL = [34, 40, 52], DOOR_COL = [150, 104, 62];
+  function lc(c, k) { return [c[0] / 255 * k, c[1] / 255 * k, c[2] / 255 * k]; }
+  function draw() {
+    var r = R, L = G.L, i, n, op;
+    r.begin();
+    // camera: a little push toward the action during slow motion, plus shake
+    var zoom = 1 + G.slowAmt * 0.035, fx = W / 2, fy = H / 2;
+    if (G.slowAmt > 0.01 && G.focus) { fx = lerp(W / 2, G.focus.x, G.slowAmt * 0.3); fy = lerp(H / 2, G.focus.y, G.slowAmt * 0.3); }
+    var sx = G.shake ? (fr() - 0.5) * G.shake : 0, sy = G.shake ? (fr() - 0.5) * G.shake : 0;
+    r.setCam(zoom, fx, fy, sx, sy);
+    var play = G.phase === 'play' || G.phase === 'over' || G.phase === 'brief';
+    // ---- lights and sight
+    if (L) {
+      var night = G.mods && G.mods.night;
+      for (i = 0; i < G.lamps.length; i++) { var lm = G.lamps[i]; if (!lm.P || lm.i <= 0) continue; var fl = lm.flick ? 0.75 + 0.25 * sin(G.rt * 30 + i) : 1; r.light(lm.P, lm.x, lm.y, lm.r, lm.i * fl, lm.c[0], lm.c[1], lm.c[2], null, 0, 0); }
+      if (play) for (i = 0; i < G.players.length; i++) {
+        op = G.players[i];
+        if (op.out) { if (op.vis && op.drone && OPTS.overwatch) { r.sight(op.vis, op.drone.x, op.drone.y, 0.85); r.light(op.vis, op.drone.x, op.drone.y, 330, 0.35, 0.5, 0.8, 1, null, 0, 0); } continue; }
+        if (op.vis) r.sight(op.vis, op.x, op.y, op.down ? 0.7 : 1);
+        if (op.down) continue;
+        var tc = op.blindT > 0 ? 0.4 : 1;
+        if (op.torch) r.light(op.torch, op.x, op.y, 560, (night ? 1.5 : 1.05) * tc, 0.96, 0.97, 1, op.aim, 0.5, 0.1);
+        if (op.near) r.light(op.near, op.x, op.y, 150, 0.45, op.c[0] / 255, op.c[1] / 255, op.c[2] / 255, null, 0, 0);
+      }
+      if (G.phase === 'lobby' || G.phase === 'brief') { var sw = G.rt * 0.5; if (G.phase === 'lobby') r.sightRect(0, 0, 0, 0, 0); }
+      for (i = 0; i < G.flights.length; i++) { var f = G.flights[i], k = 1 - f.t / f.life; r.light(f.P, f.x, f.y, f.r, f.i * k * k, f.c[0], f.c[1], f.c[2], f.dir, f.half || 0, 0.15); }
+      for (i = 0; i < G.bombs.length; i++) { var b = G.bombs[i]; if (b.done) continue; if (!b.P) b.P = BP.visPoly(G.S, b.x, b.y, 140, BP.SIGHT, null, null, []); var bl = (sin(G.rt * (G.bombT < 30 ? 14 : 6)) > 0) ? 0.8 : 0.15; r.light(b.P, b.x, b.y, 140, bl, 1, 0.15, 0.1, null, 0, 0); }
+    }
+    r.drawLights();
+    if (!L) { r.drawMain(0.2, G.rt * 2, [0.1, 0.2, 0.4]); return; }
+
+    // ---- decals on the floor (lit, so they only show in light)
+    for (i = 0; i < G.decals.length; i++) {
+      var d = G.decals[i];
+      if (d.k === 'hole') r.disc(d.x, d.y, d.r, 0.05, 0.05, 0.06, 0.9, 11.4);
+      else if (d.k === 'scorch') r.disc(d.x, d.y, d.r * 2, 0.02, 0.02, 0.02, 0.6 * d.a, 12);
+      else if (d.k === 'gun') { var ga = d.rot; r.cap(d.x - cos(ga) * 9, d.y - sin(ga) * 9, d.x + cos(ga) * 9, d.y + sin(ga) * 9, 3.2, 0.12, 0.12, 0.14, 1, 11.3); }
+      else if (d.k === 'shell') r.cap(d.x, d.y, d.x + cos(d.rot) * 3, d.y + sin(d.rot) * 3, 1.3, 0.85, 0.65, 0.25, 0.9, 11.5);
+      else if (d.k === 'chip') r.cap(d.x, d.y, d.x + cos(d.rot) * d.r * 1.5, d.y + sin(d.rot) * d.r * 1.5, d.r * 0.6, 0.55, 0.38, 0.22, 0.9, 11.5);
+    }
+    for (i = 0; i < G.debris.length; i++) { var db = G.debris[i], hx = cos(db.a) * db.len / 2, hy = sin(db.a) * db.len / 2; r.cap(db.x - hx + 4, db.y - hy + 6, db.x + hx + 4, db.y + hy + 6, 6, 0, 0, 0, 0.35, 2); r.cap(db.x - hx, db.y - hy, db.x + hx, db.y + hy, 5, DOOR_COL[0] / 255 * 0.85, DOOR_COL[1] / 255 * 0.85, DOOR_COL[2] / 255 * 0.85, 1, 11.25); }
+    // ---- extraction zone and devices
+    var exitHot = G.objDone || (G.def && G.def.type === 'rescue' && anyEscort());
+    for (i = 0; i < L.exits.length; i++) { var ex = L.exits[i]; if (exitHot) { var pu = 0.5 + 0.5 * sin(G.rt * 4); r.cap(ex.x - 58, ex.y, ex.x + 58, ex.y, 40, 0.2, 1, 0.6, 0.12 + 0.1 * pu, 5); } }
+    for (i = 0; i < G.bombs.length; i++) {
+      var bb = G.bombs[i];
+      r.rect(bb.x - 16, bb.y - 11, bb.x + 16, bb.y + 11, 0.13, 0.14, 0.16, 1, true); r.rect(bb.x - 12, bb.y - 7, bb.x + 4, bb.y + 7, 0.08, 0.09, 0.1, 1, true);
+      r.cap(bb.x - 14, bb.y - 5, bb.x + 14, bb.y + 5, 1.6, bb.done ? 0.3 : 1, bb.done ? 1 : 0.25, 0.25, 0.8, 0);
+      var on = !bb.done && sin(G.rt * (G.bombT < 30 ? 14 : 6)) > 0; r.disc(bb.x + 9, bb.y, 3.5, on || bb.done ? (bb.done ? 0.2 : 1) : 0.3, bb.done ? 1 : 0.1, 0.1, 1, 0);
+    }
+    // ---- bodies on the floor
+    for (i = 0; i < G.npcs.length; i++) { n = G.npcs[i]; if (n.state !== 'dead' || !(n.vis || n.seen)) continue; var fa = min(1, n.deadT * 2); r.disc(n.x, n.y, n.r * 1.05, 0.16 * fa + 0.1, 0.1, 0.12, 0.85, 11.2); r.disc(n.x + cos(n.face) * n.r * 0.9, n.y + sin(n.face) * n.r * 0.9, n.r * 0.45, 0.2, 0.14, 0.14, 0.85, 11.2); }
+    // ---- people
+    for (i = 0; i < G.npcs.length; i++) { n = G.npcs[i]; if (n.state === 'dead' || n.state === 'gone') continue; if (n.vis) n.seen = 1; if (n.vis || (n.tag > 0 && hostile(n)) || G.phase === 'over') drawNpc(n, n.vis || G.phase === 'over'); else if (n.ghostT > 0 && hostile(n)) r.disc(n.gx, n.gy, 20, 1, 0.25, 0.3, 0.25 * n.ghostT / 3, 3.12); }
+    if (play) for (i = 0; i < G.players.length; i++) drawOp(G.players[i]);
+    for (i = 0; i < G.nades.length; i++) { var nd = G.nades[i]; r.disc(nd.x, nd.y, 5, 0.6, 0.65, 0.7, 1, 11.4); if (sin(nd.fuse * 30) > 0) r.disc(nd.x, nd.y, 9, 1, 1, 0.8, 0.8, 0); }
+    // ---- doors, windows, walls (always drawn: the plan stays readable everywhere)
+    for (i = 0; i < L.doors.length; i++) {
+      var dr = L.doors[i]; if (dr.broken) continue;
+      r.cap(dr.x1, dr.y1, dr.x2, dr.y2, 4.5, DOOR_COL[0] / 255, DOOR_COL[1] / 255, DOOR_COL[2] / 255, 1, 11.3);
+      var arm = dr.armed.length, gl = arm ? 0.9 + 0.3 * sin(G.rt * 12) : 0.28;
+      var dc = arm ? dr.armed[0].c : [120, 200, 255];
+      r.cap(dr.x1, dr.y1, dr.x2, dr.y2, arm ? 5 : 2.2, dc[0] / 255, dc[1] / 255, dc[2] / 255, gl, 0);
+      r.disc(dr.hx, dr.hy, 4, 0.6, 0.65, 0.7, 1, 11.4);
+    }
+    for (i = 0; i < L.wins.length; i++) {
+      var wn = L.wins[i];
+      if (!wn.broken) { r.cap(wn.x1, wn.y1, wn.x2, wn.y2, 3.2, 0.55, 0.8, 1, 0.35, 1.3); r.cap(wn.x1, wn.y1, wn.x2, wn.y2, 1.6, 0.5, 0.85, 1, 0.45, 0); }
+      else { r.cap(wn.x1, wn.y1, wn.x1 + (wn.x2 - wn.x1) * 0.12, wn.y1 + (wn.y2 - wn.y1) * 0.12, 2, 0.5, 0.8, 1, 0.5, 0); r.cap(wn.x2, wn.y2, wn.x2 - (wn.x2 - wn.x1) * 0.12, wn.y2 - (wn.y2 - wn.y1) * 0.12, 2, 0.5, 0.8, 1, 0.5, 0); }
+    }
+    var tint = G.def.theme.tint;
+    for (i = 0; i < L.walls.length; i++) { var w = L.walls[i]; r.cap(w.x1, w.y1, w.x2, w.y2, 7.5, WALL_COL[0] / 255, WALL_COL[1] / 255, WALL_COL[2] / 255, 1, 11.1); }
+    for (i = 0; i < L.walls.length; i++) { var w2 = L.walls[i]; r.cap(w2.x1, w2.y1, w2.x2, w2.y2, 2.2, 0.45 + tint[0] / 900, 0.7 + tint[1] / 1200, 1, 0.42, 0); }
+    // ---- shots, sparks, smoke, flash
+    for (i = 0; i < G.tracers.length; i++) { var tr = G.tracers[i], ta = 1 - tr.t / 0.09; r.cap(tr.x1, tr.y1, tr.x2, tr.y2, tr.w, min(1, tr.c[0] / 255 * 0.5 + 0.6), min(1, tr.c[1] / 255 * 0.5 + 0.55), min(1, tr.c[2] / 255 * 0.4 + 0.4), ta * 0.9, 0); }
+    for (i = 0; i < G.parts.length; i++) {
+      var p = G.parts[i], pa = 1 - p.t / p.life;
+      if (p.k === 0) r.cap(p.x, p.y, p.x - p.vx * 0.02, p.y - p.vy * 0.02, p.s, p.c[0] / 255, p.c[1] / 255, p.c[2] / 255, pa, 0);
+      else if (p.k === 2) r.cap(p.x, p.y, p.x + cos(p.a) * 4, p.y + sin(p.a) * 4, p.s, 0.6, 0.85, 1, pa, 0);
+      else r.cap(p.x, p.y, p.x + cos(p.a) * p.s * 1.6, p.y + sin(p.a) * p.s * 1.6, p.s * 0.6, p.c[0] / 255, p.c[1] / 255, p.c[2] / 255, 1, 11.5);
+    }
+    for (i = 0; i < G.smoke.length; i++) { var s = G.smoke[i], sa = s.t < 0.2 ? s.t / 0.2 : 1 - (s.t - 0.2) / (s.life - 0.2); r.disc(s.x, s.y, s.r, s.c[0] / 255, s.c[1] / 255, s.c[2] / 255, 0.3 * sa, 12); }
+    for (i = 0; i < G.rings.length; i++) {
+      var rg = G.rings[i], rt = rg.t / (rg.kind === 'ping' ? 0.8 : 0.6);
+      if (rg.kind === 'step') r.disc(rg.x, rg.y, rg.r * (0.4 + rt * 0.6), 1, 0.35, 0.35, 0.35 * (1 - rt), 3.08);
+      else if (rg.kind === 'ping') r.disc(rg.x, rg.y, rg.r * rt, 0.3, 0.9, 1, 0.6 * (1 - rt), 3.03);
+      else if (rg.kind === 'shot' || rg.kind === 'kick' || rg.kind === 'flash') r.disc(rg.x, rg.y, 30 + rg.r * rt * 0.4, 1, 0.75, 0.4, 0.12 * (1 - rt), 3.02);
+    }
+    r.drawMain(G.amb + (G.phase === 'lobby' ? 0.1 : 0), G.rt * 2.2, lc(tint, 1));
+  }
+  function anyEscort() { for (var i = 0; i < G.npcs.length; i++) if (G.npcs[i].state === 'follow') return true; return false; }
+  function drawNpc(n, full) {
+    var r = R, x = n.x, y = n.y, rad = n.r, c = n.col, cr = c[0] / 255, cg = c[1] / 255, cb = c[2] / 255, st = n.state, hurt = n.hurtT > 0 ? 1 : 0;
+    var kneel = st === 'surr' || st === 'cuffed' || st === 'tied' || st === 'down' || st === 'cower' || st === 'wait';
+    if (!full) { r.disc(x, y, rad + 3, cr, cg, cb, 0.5 + 0.3 * sin(G.rt * 8), 3.1); return; }   // tagged through a wall
+    r.disc(x + 3, y + 5, rad * 1.45, 0, 0, 0, 0.45, 2);
+    if (hostile(n)) r.disc(x, y, rad * 2.4, cr, cg, cb, 0.22, 5);
+    var bodyK = kneel ? 0.82 : 1;
+    // shoulders (an oval across the facing), body, head
+    var fx = cos(n.face), fy = sin(n.face), sxv = -fy, syv = fx, sw = rad * 0.75 * bodyK;
+    r.cap(x - sxv * sw, y - syv * sw, x + sxv * sw, y + syv * sw, rad * 0.55 * bodyK, 0.18 + cr * 0.25 + hurt * 0.6, 0.16 + cg * 0.12 + hurt * 0.3, 0.18 + cb * 0.12 + hurt * 0.3, 1, 11.2);
+    if (hostile(n) || n.kind === 'boss') {
+      var gx = x + fx * (rad + 12), gy = y + fy * (rad + 12);
+      r.cap(x + fx * 4 + sxv * 5, y + fy * 4 + syv * 5, gx, gy, n.gun === 'shotgun' ? 3.4 : 2.8, 0.1, 0.1, 0.12, 1, 11.3);
+    }
+    if (st === 'surr') { r.cap(x + sxv * 9, y + syv * 9, x + sxv * 12 - fx * 2, y + syv * 12 - fy * 2 - 12, 2.6, 0.9, 0.85, 0.8, 1, 11.3); r.cap(x - sxv * 9, y - syv * 9, x - sxv * 12 - fx * 2, y - syv * 12 - fy * 2 - 12, 2.6, 0.9, 0.85, 0.8, 1, 11.3); }
+    r.disc(x + fx * 2, y + fy * 2, rad * 0.5 * bodyK, 0.75, 0.6, 0.5, 1, 11.25);
+    if (n.armor) r.disc(x, y, rad * 0.95, 0.5, 0.6, 0.75, 0.35, 3.12);
+    // outline: identity colour (shape + colour, so it reads for colour-blind players too)
+    var oc = st === 'surr' ? WHITE : st === 'cuffed' ? [140, 150, 170] : c, oa = st === 'cuffed' ? 0.5 : 0.95;
+    r.disc(x, y, rad + 3, oc[0] / 255, oc[1] / 255, oc[2] / 255, oa, 3.1);
+    if (n.kind === 'boss') r.disc(x, y, rad + 9, 1, 0.3, 0.6, 0.6 + 0.3 * sin(G.rt * 6), 3.06);
+    if (n.kind === 'hostage' && st === 'tied') r.disc(x, y, rad + 8, 0.7, 0.35, 1, 0.6, 3.08);
+    if (n.tag > 0) r.disc(x, y, rad + 14, 0.3, 0.9, 1, 0.5, 3.05);
+    // stunned: little stars circling
+    if (n.stunT > 0 && hostile(n)) for (var s = 0; s < 3; s++) { var a = G.rt * 6 + s * 2.09; r.disc(x + cos(a) * 16, y - 18 + sin(a) * 6, 2.6, 1, 1, 0.75, 0.9, 0); }
+    // the tell: a red aim line that fills before every shot
+    if (hostile(n) && n.state === 'combat' && n.target && n.aimT > 0 && n.stunT <= 0) {
+      var react = D().react * (n.followup ? 0.62 : 1), k = clamp(n.aimT / react, 0, 1), tx = n.target.x, ty = n.target.y;
+      var len = sqrt((tx - x) * (tx - x) + (ty - y) * (ty - y)), ux = (tx - x) / len, uy = (ty - y) / len, L2 = min(len, 90 + k * len);
+      r.cap(x + ux * 20, y + uy * 20, x + ux * L2, y + uy * L2, 1.2 + k * 1.6, 1, 0.18, 0.2, 0.25 + k * 0.75, 0);
+      if (n.burst > 0 || k >= 1) r.disc(x + fx * (rad + 14), y + fy * (rad + 14), 7, 1, 0.5, 0.3, 0.9, 0);
+    }
+  }
+  function drawOp(op) {
+    var r = R, c = op.c, cr = c[0] / 255, cg = c[1] / 255, cb = c[2] / 255;
+    if (op.out) {
+      if (!op.drone || !OPTS.overwatch) return;
+      var d = op.drone, sp = G.rt * 20;
+      r.disc(d.x, d.y, 330, cr, cg, cb, 0.07, 3.004);
+      for (var k = 0; k < 4; k++) { var a = k * PI / 2 + PI / 4; r.disc(d.x + cos(a) * 13, d.y + sin(a) * 13, 7, cr, cg, cb, 0.55 + 0.2 * sin(sp + k), 3.2); }
+      r.cap(d.x - 9, d.y - 9, d.x + 9, d.y + 9, 2.2, cr, cg, cb, 0.9, 0); r.cap(d.x - 9, d.y + 9, d.x + 9, d.y - 9, 2.2, cr, cg, cb, 0.9, 0);
+      r.disc(d.x, d.y, 4, 1, 1, 1, 1, 0);
+      return;
+    }
+    var x = op.x, y = op.y;
+    r.disc(x + 3, y + 5, 26, 0, 0, 0, 0.5, 2);
+    if (op.down) {
+      var pu = 0.5 + 0.5 * sin(G.rt * 6);
+      r.disc(x, y, 20, 0.12, 0.13, 0.16, 1, 11.2); r.disc(x, y, 23, 1, 0.25, 0.3, 0.5 + pu * 0.4, 3.12);
+      r.disc(x, y, 40, 1, 0.2, 0.25, 0.15 * pu, 5);
+      return;
+    }
+    if (G.slowT > 0 && op.lane > 0) { r.cap(x + cos(op.aim) * 30, y + sin(op.aim) * 30, x + cos(op.aim) * 340, y + sin(op.aim) * 340, 34, cr, cg, cb, 0.12, 5); }
+    if (op.escort && op.escort.state === 'follow') r.cap(x, y, op.escort.x, op.escort.y, 1.4, cr, cg, cb, 0.35, 0);
+    r.disc(x, y, 44, cr, cg, cb, 0.18, 5);
+    var fx = cos(op.aim), fy = sin(op.aim), sxv = -fy, syv = fx, rec = op.recoil * 3, hurt = op.hurtT > 0 ? 0.6 : 0;
+    // body armour (shoulders), helmet in player colour, rifle
+    r.cap(x - sxv * 12, y - syv * 12, x + sxv * 12, y + syv * 12, 10, 0.16 + hurt, 0.19, 0.25, 1, 11.2);
+    r.cap(x + fx * (6 - rec) + sxv * 6, y + fy * (6 - rec) + syv * 6, x + fx * (34 - rec) + sxv * 3, y + fy * (34 - rec) + syv * 3, 3, 0.08, 0.09, 0.1, 1, 11.3);
+    r.disc(x + fx * 1, y + fy * 1, 10.5, cr * 0.55, cg * 0.55, cb * 0.55, 1, 11.25);
+    r.disc(x + fx * 1, y + fy * 1, 10.5, cr, cg, cb, 0.9, 3.25);
+    r.disc(x, y, 21, cr, cg, cb, 0.95, 3.1);
+    if (op.recoil > 0.5) r.disc(x + fx * (38 - rec) + sxv * 3, y + fy * (38 - rec) + syv * 3, 8 + op.recoil * 6, 1, 0.85, 0.5, op.recoil, 0);
+    if (op.shoutFx > 0) { var sk = 1 - op.shoutFx / 0.5; r.disc(x + fx * 20, y + fy * 20, 40 + sk * 260, cr, cg, cb, 0.5 * (1 - sk), 3.03); }
+    if (op.blindT > 0) r.disc(x, y, 90, 1, 1, 1, min(0.8, op.blindT * 0.4), 5);
+    if (op.armed) { var dr = op.armed.d; r.cap(x, y, dr.mx, dr.my, 1.5, cr, cg, cb, 0.4 + 0.3 * sin(G.rt * 10), 0); }
+  }
+
+  // ------------------------------------------------------------------ HUD (2D canvas over the picture)
+  var FONT = 'Manrope, Segoe UI, Arial';
+  function txt(x, s, px, py, size, col, align, weight, glow) {
+    x.font = (weight || 700) + ' ' + size + 'px ' + FONT; x.textAlign = align || 'left'; x.fillStyle = col;
+    if (glow && Q.bloom) { x.shadowColor = col; x.shadowBlur = glow; }
+    x.fillText(s, px, py); if (glow) x.shadowBlur = 0;
+  }
+  function pill(x, px, py, w, h, fill, stroke) { var r = h / 2; x.beginPath(); x.moveTo(px + r, py); x.arcTo(px + w, py, px + w, py + h, r); x.arcTo(px + w, py + h, px, py + h, r); x.arcTo(px, py + h, px, py, r); x.arcTo(px, py, px + w, py, r); x.closePath(); if (fill) { x.fillStyle = fill; x.fill(); } if (stroke) { x.strokeStyle = stroke; x.lineWidth = 2; x.stroke(); } }
+  function fmtT(s) { s = max(0, M.ceil(s)); var m = floor(s / 60), r = s % 60; return m + ':' + (r < 10 ? '0' : '') + r; }
+  function scr(x, y) { return R.toScreen(x, y); }
+  function hud(x) {
+    x.clearRect(0, 0, W, H);
+    if (G.phase === 'lobby') return lobbyHud(x);
+    if (!G.L) return;
+    var i, op, p;
+    // world labels
+    for (i = 0; i < G.npcs.length; i++) {
+      var n = G.npcs[i]; if (!n.vis || n.state === 'dead' || n.state === 'gone') continue;
+      p = scr(n.x, n.y);
+      if (n.iconT > 0 && n.icon) txt(x, n.icon, p[0], p[1] - 30, n.icon === 'NO!' ? 22 : 30, n.icon === '?' ? '#ffd23d' : n.icon === 'NO!' ? '#ff5a5a' : '#ff8a3b', 'center', 800, 10);
+      else if (n.kind === 'hostage' && (n.state === 'tied' || n.state === 'wait')) txt(x, n.state === 'tied' ? 'HOSTAGE' : 'WAITING', p[0], p[1] - 30, 15, '#e9e0ff', 'center', 800);
+      else if (n.kind === 'boss') txt(x, 'KANE', p[0], p[1] - 34, 16, '#ff7ab8', 'center', 800, 8);
+      else if (n.state === 'surr') txt(x, '✋ CUFF', p[0], p[1] - 30, 14, '#ffffff', 'center', 800);
+    }
+    for (i = 0; i < G.bombs.length; i++) { var b = G.bombs[i]; if (b.done || !b.prog) continue; p = scr(b.x, b.y); ring(x, p[0], p[1], 30, b.prog / 4, '#ff6060', 5); }
+    for (i = 0; i < G.players.length; i++) {
+      op = G.players[i]; if (op.out) continue; p = scr(op.x, op.y); var col = hex2(op.c);
+      if (op.down) { txt(x, 'DOWN ' + M.ceil(op.bleed) + 's', p[0], p[1] - 34, 17, '#ff6b7a', 'center', 800, 8); continue; }
+      if (!op.bot && G.players.filter(function (q) { return !q.bot; }).length > 1) txt(x, op.name, p[0], p[1] + 44, 15, col, 'center', 700);
+      if (op.holdK) ring(x, p[0], p[1], 30, op.hold / op.holdK.dur, col, 5);
+      if (!op.bot && G.phase === 'play' && OPTS.hints) {
+        var lab = op.armed ? (G.breach ? 'B · go now    X · add flash' : '') : op.holdK ? '' : op.ctx ? op.ctx.label : (shoutTargetsQuick(op) ? 'B · Shout' : '');
+        if (op.src === 'remote' && lab) lab = lab.replace(/\bB · /g, 'OK · ').replace('OK · Shout', '').replace('X · add flash', '');
+        if (lab) { x.font = '700 16px ' + FONT; var tw = x.measureText(lab).width + 26; pill(x, p[0] - tw / 2, p[1] - 66, tw, 28, 'rgba(6,10,20,.78)', rgba(op.c, 0.7)); txt(x, lab, p[0], p[1] - 46, 16, '#ffffff', 'center', 700); }
+      }
+      if (op.reload > 0) txt(x, 'RELOAD', p[0], p[1] - 34, 13, '#ffd27a', 'center', 800);
+    }
+    // breach countdown at each armed door
+    if (G.breach) {
+      var cnum = M.ceil(G.breach.t);
+      for (i = 0; i < G.L.doors.length; i++) { var d = G.L.doors[i]; if (!d.armed.length) continue; p = scr(d.mx, d.my); var fr2 = G.breach.t - floor(G.breach.t); txt(x, String(max(1, cnum)), p[0], p[1] + 16, 46 + fr2 * 14, '#ffffff', 'center', 800, 18); ring(x, p[0], p[1], 46, fr2, rgba(d.armed[0].c, 0.9), 4); }
+    }
+    for (i = 0; i < G.pops.length; i++) { var po = G.pops[i], pa = po.t < 1.1 ? 1 : 1 - (po.t - 1.1) / 0.4; p = scr(po.x, po.y); x.globalAlpha = max(0, pa); txt(x, po.text, p[0], p[1] - po.t * 26, po.big ? 26 : 17, hex2(po.c), 'center', 800, po.big ? 14 : 0); x.globalAlpha = 1; }
+    // top-left: mission + objective
+    pill(x, 24, 20, 470, 92, 'rgba(4,8,18,.66)', null);
+    txt(x, G.def.name.toUpperCase() + (G.daily ? ' · DAILY OP' : ''), 46, 52, 22, '#ffffff', 'left', 800);
+    txt(x, objectiveLine(), 46, 84, 18, '#bfe8ff', 'left', 600);
+    txt(x, D().n + (G.mods && Object.keys(G.mods).length ? ' · ' + Object.keys(G.mods).map(function (k) { return MODS[k].n; }).join(', ') : ''), 46, 104, 13, 'rgba(255,255,255,.55)', 'left', 600);
+    // timer
+    if (G.def.type === 'bomb' && !allDefused()) { var urgent = G.bombT < 30; pill(x, W / 2 - 92, 18, 184, 64, urgent ? 'rgba(80,0,10,.8)' : 'rgba(4,8,18,.7)', urgent ? '#ff4d5e' : null); txt(x, fmtT(G.bombT), W / 2, 63, 40, urgent ? '#ff6b7a' : '#ffffff', 'center', 800, urgent ? 14 : 0); }
+    else { txt(x, fmtT(G.t), W / 2, 50, 26, 'rgba(255,255,255,.6)', 'center', 700); }
+    txt(x, G.score + ' pts', W - 30, 50, 24, '#ffffff', 'right', 800);
+    // radio feed
+    for (i = 0; i < G.feed.length; i++) { var f = G.feed[i], fa = f.t < 5 ? 1 : 1 - (f.t - 5); x.globalAlpha = max(0, fa); txt(x, f.text, W - 30, 84 + i * 28, 18, hex2(f.c), 'right', 700); }
+    x.globalAlpha = 1;
+    // squad cards along the bottom
+    var nP = G.players.length, cw = 250, gap = 12, x0 = W - 24 - (nP * cw + (nP - 1) * gap);
+    for (i = 0; i < nP; i++) {
+      op = G.players[i]; var cx = x0 + i * (cw + gap), cy = H - 62, c2 = hex2(op.c);
+      pill(x, cx, cy, cw, 50, 'rgba(4,8,18,.72)', rgba(op.c, op.down ? 0.25 : 0.55));
+      txt(x, op.name + (op.bot ? ' ·bot' : ''), cx + 22, cy + 24, 17, c2, 'left', 800);
+      var st = op.out ? (OPTS.overwatch ? 'OVERWATCH ' + M.ceil(op.respawnT) + 's' : 'OUT ' + M.ceil(op.respawnT) + 's') : op.down ? 'DOWN · ' + M.ceil(op.bleed) + 's' : op.reload > 0 ? 'reloading' : op.mag + '/30';
+      txt(x, st, cx + cw - 20, cy + 24, 14, op.down || op.out ? '#ff8a8a' : 'rgba(255,255,255,.7)', 'right', 700);
+      x.fillStyle = 'rgba(255,255,255,.12)'; x.fillRect(cx + 22, cy + 33, 130, 7);
+      x.fillStyle = op.hp > 50 ? '#7dffb0' : op.hp > 25 ? '#ffd23d' : '#ff5a6a'; x.fillRect(cx + 22, cy + 33, 130 * max(0, op.hp) / 100, 7);
+      for (var fl = 0; fl < 3; fl++) { x.fillStyle = fl < op.flashes ? '#ffffff' : 'rgba(255,255,255,.15)'; x.beginPath(); x.arc(cx + 176 + fl * 20, cy + 36, 5.5, 0, TAU); x.fill(); }
+    }
+    // banner
+    if (G.banner) { var bn = G.banner, ba = bn.t < 0.2 ? bn.t / 0.2 : bn.t > bn.dur - 0.4 ? (bn.dur - bn.t) / 0.4 : 1, sc = 1 + max(0, 0.2 - bn.t) * 1.5; x.globalAlpha = max(0, ba); x.save(); x.translate(W / 2, 250); x.scale(sc, sc); txt(x, bn.text, 0, 0, 64, hex2(bn.c), 'center', 800, 26); if (bn.sub) txt(x, bn.sub, 0, 44, 24, 'rgba(255,255,255,.8)', 'center', 600); x.restore(); x.globalAlpha = 1; }
+    if (G.phase === 'brief') briefHud(x);
+    if (G.phase === 'over' && G.over) { var oa = min(1, G.over.t * 1.5); x.globalAlpha = oa; txt(x, G.over.won ? 'MISSION COMPLETE' : 'MISSION FAILED', W / 2, H / 2 - 20, 84, G.over.won ? '#7dffb0' : '#ff5a6a', 'center', 800, 30); txt(x, G.over.why, W / 2, H / 2 + 36, 28, '#ffffff', 'center', 600); x.globalAlpha = 1; }
+    if (G.paused) { x.fillStyle = 'rgba(0,0,0,.35)'; x.fillRect(0, 0, W, H); }
+  }
+  function shoutTargetsQuick(op) {
+    // the prompt only (the real check runs on press): any non-compliant person visible and in front
+    if ((op.qT = (op.qT || 0) - 1) > 0) return op.qV; op.qT = 8;
+    op.qV = shoutTargets(op).length > 0; return op.qV;
+  }
+  function ring(x, cx, cy, r, f, col, w) { x.strokeStyle = 'rgba(0,0,0,.45)'; x.lineWidth = w + 3; x.beginPath(); x.arc(cx, cy, r, 0, TAU); x.stroke(); x.strokeStyle = col; x.lineWidth = w; x.beginPath(); x.arc(cx, cy, r, -PI / 2, -PI / 2 + TAU * clamp(f, 0, 1)); x.stroke(); }
+  function objectiveLine() {
+    var t = G.def.type, th = countThreats();
+    if (G.objDone) return th ? 'Objective done · ' + th + ' threat' + (th > 1 ? 's' : '') + ' left · or extract' : 'Secure';
+    if (t === 'rescue') { var tot = 0, safe = 0; for (var i = 0; i < G.npcs.length; i++) if (G.npcs[i].kind === 'hostage') { tot++; if (G.npcs[i].state === 'safe') safe++; } return 'Bring hostages out ' + safe + '/' + tot + ' · threats ' + th; }
+    if (t === 'bomb') { var d = 0; for (var j = 0; j < G.bombs.length; j++) if (G.bombs[j].done) d++; return 'Defuse devices ' + d + '/' + G.bombs.length + ' · threats ' + th; }
+    if (t === 'warrant') return 'Arrest Victor Kane alive · threats ' + th;
+    return '';
+  }
+  function briefHud(x) {
+    var k = min(1, (4.6 - G.briefT) * 2), def = G.def;
+    x.globalAlpha = k;
+    var bw = 760, bx = W / 2 - bw / 2, by = 330;
+    pill(x, bx, by, bw, 300, 'rgba(3,8,20,.86)', rgba(def.theme.tint, 0.6));
+    txt(x, def.district.toUpperCase() + ' · ' + (def.type === 'rescue' ? 'HOSTAGE RESCUE' : def.type === 'bomb' ? 'DEVICE DISPOSAL' : 'WARRANT'), W / 2, by + 52, 18, hex2(def.theme.tint), 'center', 800);
+    txt(x, def.name, W / 2, by + 112, 58, '#ffffff', 'center', 800, 18);
+    wrap(x, def.brief, W / 2, by + 160, 640, 26, 22, 'rgba(255,255,255,.85)');
+    txt(x, '★ ' + def.bonus.label, W / 2, by + 238, 19, '#ffd23d', 'center', 700);
+    var mods = Object.keys(G.mods || {}); if (mods.length) txt(x, mods.map(function (m) { return MODS[m].n + ': ' + MODS[m].d; }).join('   '), W / 2, by + 270, 16, '#ff9a9a', 'center', 700);
+    txt(x, 'A to go', W / 2, by + 330, 20, 'rgba(255,255,255,.6)', 'center', 700);
+    x.globalAlpha = 1;
+  }
+  function wrap(x, s, cx, y, w, lh, size, col) { x.font = '600 ' + size + 'px ' + FONT; var words = s.split(' '), line = '', ly = y; for (var i = 0; i < words.length; i++) { var t = line ? line + ' ' + words[i] : words[i]; if (x.measureText(t).width > w && line) { txt(x, line, cx, ly, size, col, 'center', 600); line = words[i]; ly += lh; } else line = t; } if (line) txt(x, line, cx, ly, size, col, 'center', 600); }
+
+  // ------------------------------------------------------------------ lobby: pick a building, join with any controller or phone
+  function reset() {
+    var keep = G ? { rt: G.rt, sel: G.sel } : null;
+    G = { phase: 'lobby', t: 0, rt: keep ? keep.rt : 0, frame: 0, seats: [null, null, null, null], players: [], npcs: [], bombs: [], decals: [], debris: [], tracers: [], parts: [], smoke: [], flights: [], nades: [], noises: [], pops: [], feed: [], rings: [], lamps: [],
+      sel: keep ? keep.sel : +(get('arcade.bpSel') || 0), shake: 0, flash: [0, 0, 0], ab: 0, slowT: 0, slowK: 1, slowAmt: 0, fade: 0, countT: 0, perfAcc: 0, perfN: 0, mods: {}, roomHad: {} };
+    if (G.sel > BP.MISSIONS.length || G.sel < 0) G.sel = 0;
+    if (!A.padCount() && !(A.phoneCount && A.phoneCount())) G.seats[0] = { src: 'remote', pid: A.profiles()[0].id, ready: false };
+    preview();
+  }
+  function preview() { var mi = G.sel >= BP.MISSIONS.length ? dailyIdx() : G.sel; G.players = []; loadMission(mi, { daily: G.sel >= BP.MISSIONS.length }); G.phase = 'lobby'; for (var i = 0; i < G.lamps.length; i++) G.lamps[i].i *= 0.6; }
+  function dailyIdx() { return dayKey() % BP.MISSIONS.length; }
+  function seatOf(src) { for (var i = 0; i < 4; i++) if (G.seats[i] && G.seats[i].src === src) return i; return -1; }
+  function usedBy(pid, except) { for (var i = 0; i < 4; i++) if (i !== except && G.seats[i] && G.seats[i].pid === pid) return true; return false; }
+  function freePid(i, src) {
+    var pl = A.profiles(), pn = src.indexOf('ph') === 0 && A.phoneName ? A.phoneName(src) : '';
+    if (pn) for (var q = 0; q < pl.length; q++) if (pl[q].name.toLowerCase() === pn.toLowerCase() && !usedBy(pl[q].id, i)) return pl[q].id;
+    if (pl[i] && !usedBy(pl[i].id, i)) return pl[i].id;
+    for (var j = 0; j < pl.length; j++) if (!usedBy(pl[j].id, i)) return pl[j].id;
+    return pl[0].id;
+  }
+  function join(src) { if (seatOf(src) >= 0) return -1; for (var i = 0; i < 4; i++) if (!G.seats[i]) { G.seats[i] = { src: src, pid: freePid(i, src), ready: false }; A.sfx.join(); return i; } return -1; }
+  function cycle(s, d) { var pl = A.profiles(), cur = 0; for (var i = 0; i < pl.length; i++) if (pl[i].id === G.seats[s].pid) cur = i; for (var k = 1; k <= pl.length; k++) { var n = pl[(cur + d * k + pl.length * 4) % pl.length]; if (!usedBy(n.id, s)) { G.seats[s].pid = n.id; return; } } }
+  function nSeated() { var n = 0; for (var i = 0; i < 4; i++) if (G.seats[i]) n++; return n; }
+  function selMove(d) {
+    var n = BP.MISSIONS.length + 1, s = G.sel;
+    for (var k = 0; k < n; k++) { s = (s + d + n) % n; if (s >= BP.MISSIONS.length || unlocked(s)) break; }
+    if (s !== G.sel) { G.sel = s; put('arcade.bpSel', String(s)); A.sfx.nav(); preview(); }
+  }
+  function lobbyInput(ev) {
+    var a = ev.act, s = seatOf(ev.src);
+    if (a === 'U' || a === 'D') { selMove(a === 'U' ? -1 : 1); return; }
+    if (a === 'Y') { optionsMenu(function () { }); return; }
+    if (s < 0) {
+      if (a === 'A' || a === 'X' || a === 'START') join(ev.src);
+      else if (a === 'BACK' || a === 'B') { A.sfx.back(); A.exitGame('home'); }
+      return;
+    }
+    var st = G.seats[s];
+    if (a === 'L' || a === 'R') { if (!st.ready) { cycle(s, a === 'R' ? 1 : -1); A.sfx.nav(); } }
+    else if (a === 'A' || a === 'X') { if (!st.ready) { st.ready = true; A.play('ar_stamp') || A.sfx.ok(); } else if (allReady()) G.countT = 0.01; }
+    else if (a === 'START') { for (var i = 0; i < 4; i++) if (G.seats[i]) G.seats[i].ready = true; G.countT = 0.01; }
+    else if (a === 'BACK' || a === 'B') { if (st.ready) st.ready = false; else { var any = false; for (var j = 0; j < 4; j++) if (G.seats[j] && j !== s) any = true; if (!any && (ev.src === 'remote' || a === 'BACK')) { A.sfx.back(); A.exitGame('home'); return; } G.seats[s] = null; } A.sfx.back(); }
+    if (allReady() && !G.countT) G.countT = 1.6; else if (!allReady()) G.countT = 0;
+  }
+  function allReady() { var n = 0; for (var i = 0; i < 4; i++) if (G.seats[i]) { if (!G.seats[i].ready) return false; n++; } return n > 0; }
+  function begin() {
+    var mi = G.sel >= BP.MISSIONS.length ? dailyIdx() : G.sel, daily = G.sel >= BP.MISSIONS.length;
+    G.players = []; var humans = 0;
+    for (var i = 0; i < 4; i++) if (G.seats[i]) { var op = makeOp(G.players.length, G.seats[i].src, G.seats[i].pid, false); G.players.push(op); humans++; }
+    var nb = OPTS.bots === 'auto' ? (humans === 1 ? 2 : humans === 2 ? 1 : 0) : +OPTS.bots || 0;
+    for (var b = 0; b < nb && G.players.length < 4; b++) G.players.push(makeOp(G.players.length, 'bot' + b, null, true));
+    startMission(mi, daily);
+  }
+  function startMission(mi, daily) {
+    loadMission(mi, { daily: daily });
+    G.roomHad = {}; for (var i = 0; i < G.npcs.length; i++) if (hostile(G.npcs[i])) G.roomHad[G.npcs[i].room] = true;
+    G.phase = 'brief'; G.briefT = 4.6; G.countT = 0; G.over = null; G.fade = 0; G.bossCuffed = G.bossDead = G.escaped = G.boomed = G.alarmed = false; G.wipeT = 0; G.banner = null;
+    for (var p = 0; p < G.players.length; p++) G.players[p].st = newStats();
+    musicOn(0); if (A.dj && A.dj.startFor) A.dj.startFor('breachpoint');
+    A.tint([[255, 80, 90], [80, 160, 255], [255, 200, 80]]);
+  }
+  var MUSIC = { track: 'mu_bp', layer: 'mu_bp_hi', bpm: 100, intensity: 0, xfade: 0.6, play: function () { } };
+  function musicOn(i) { MUSIC.intensity = i; A.music(MUSIC, 100); }
+  function lobbyHud(x) {
+    var mi = G.sel, isDaily = mi >= BP.MISSIONS.length, def = isDaily ? BP.MISSIONS[dailyIdx()] : BP.MISSIONS[mi];
+    var g = x.createLinearGradient(0, 0, 820, 0); g.addColorStop(0, 'rgba(2,5,12,.94)'); g.addColorStop(0.75, 'rgba(2,5,12,.82)'); g.addColorStop(1, 'rgba(2,5,12,0)');
+    x.fillStyle = g; x.fillRect(0, 0, 900, H);
+    txt(x, 'BREACHPOINT', 70, 120, 76, '#ffffff', 'left', 800, 22);
+    txt(x, 'Couch SWAT raids · stack up, breach together, bring everyone home', 72, 160, 20, 'rgba(255,255,255,.65)', 'left', 600);
+    for (var i = 0; i <= BP.MISSIONS.length; i++) {
+      var m = BP.MISSIONS[i], y = 220 + i * 78, sel = i === mi, lock = i < BP.MISSIONS.length && !unlocked(i);
+      pill(x, 60, y, 640, 64, sel ? 'rgba(255,255,255,.1)' : 'rgba(255,255,255,.03)', sel ? '#ff5a6a' : null);
+      var nm = i < BP.MISSIONS.length ? m.name : 'Daily Op';
+      txt(x, (i + 1 <= BP.MISSIONS.length ? (i + 1) + '  ' : '★  ') + nm, 88, y + 41, 26, lock ? 'rgba(255,255,255,.3)' : '#ffffff', 'left', 800);
+      var right = lock ? 'LOCKED · earn a star on ' + BP.MISSIONS[i - 1].name : i < BP.MISSIONS.length ? stars(STARS[m.id] ? STARS[m.id].s : 0) : 'new building mix every day';
+      txt(x, right, 680, y + 40, lock ? 14 : i < BP.MISSIONS.length ? 26 : 16, lock ? 'rgba(255,255,255,.35)' : '#ffd23d', 'right', 700);
+    }
+    // the selected op
+    var by = 220 + (BP.MISSIONS.length + 1) * 78 + 14;
+    txt(x, (def.district + ' · ' + (def.type === 'rescue' ? 'Hostage rescue' : def.type === 'bomb' ? 'Device disposal' : 'Warrant')).toUpperCase(), 72, by + 10, 16, hex2(def.theme.tint), 'left', 800);
+    wrapL(x, isDaily ? 'Today: ' + def.name + ' with a random twist. Same building mix for everyone today.' : def.brief, 72, by + 42, 620, 26, 20, 'rgba(255,255,255,.85)');
+    var best = STARS[def.id] && !isDaily ? 'Best ' + STARS[def.id].best + ' pts' : '';
+    txt(x, D().n + ' · ' + botLabel() + (best ? ' · ' + best : ''), 72, by + 112, 17, 'rgba(255,255,255,.55)', 'left', 700);
+    // seats
+    var sy = H - 120;
+    for (var s = 0; s < 4; s++) {
+      var st = G.seats[s], sx = 60 + s * 200;
+      pill(x, sx, sy, 186, 76, st ? 'rgba(255,255,255,.08)' : 'rgba(255,255,255,.02)', st ? hex2(PC[s]) : 'rgba(255,255,255,.12)');
+      if (!st) { txt(x, 'A to join', sx + 93, sy + 46, 17, 'rgba(255,255,255,.4)', 'center', 700); continue; }
+      var pr = A.profile(st.pid); txt(x, pr ? pr.name : 'Player', sx + 93, sy + 34, 21, hex2(PC[s]), 'center', 800);
+      txt(x, st.ready ? 'READY' : '◀ ▶ who · A ready', sx + 93, sy + 58, 13, st.ready ? '#7dffb0' : 'rgba(255,255,255,.6)', 'center', 800);
+    }
+    txt(x, '▲▼ building · Y options · START go', 60, H - 22, 15, 'rgba(255,255,255,.45)', 'left', 700);
+    if (G.countT > 0) txt(x, 'Moving in…', W - 70, H - 60, 30, '#ffffff', 'right', 800, 12);
+  }
+  function wrapL(x, s, lx, y, w, lh, size, col) { x.font = '600 ' + size + 'px ' + FONT; var words = s.split(' '), line = '', ly = y; for (var i = 0; i < words.length; i++) { var t = line ? line + ' ' + words[i] : words[i]; if (x.measureText(t).width > w && line) { txt(x, line, lx, ly, size, col, 'left', 600); line = words[i]; ly += lh; } else line = t; } if (line) txt(x, line, lx, ly, size, col, 'left', 600); }
+  function stars(n) { return '★★★'.slice(0, n) + '☆☆☆'.slice(0, 3 - n); }
+  function botLabel() { return OPTS.bots === 'auto' ? 'bots fill small squads' : +OPTS.bots ? OPTS.bots + ' bots' : 'no bots'; }
+
+  // ------------------------------------------------------------------ menus
+  function optionsMenu(back) {
+    var onoff = function (k, label) { return { label: label, value: function () { return OPTS[k] ? 'On' : 'Off'; }, change: function () { OPTS[k] = !OPTS[k]; saveOpts(); } }; };
+    A.menu({ title: 'Breachpoint options', eyebrow: 'Every switch is saved', wide: true, opts: [
+      { label: 'Difficulty', value: function () { return D().n; }, change: function (d) { OPTS.diff = (OPTS.diff + d + 3) % 3; saveOpts(); if (G.phase === 'lobby') preview(); } },
+      { label: 'Squad bots', value: function () { return OPTS.bots === 'auto' ? 'Fill small squads' : OPTS.bots === 0 || OPTS.bots === '0' ? 'None' : OPTS.bots; }, change: function (d) { var l = ['auto', 0, 1, 2, 3], i = l.indexOf(OPTS.bots); if (i < 0) i = 0; OPTS.bots = l[(i + d + l.length) % l.length]; saveOpts(); } },
+      onoff('aimAssist', 'Aim assist (controllers)'), onoff('slowmo', 'Slow-motion breach'), onoff('flashTeam', 'Flashbangs blind the squad (Officer+)'), onoff('civs', 'Civilians'), onoff('overwatch', 'Overwatch drone when out'), onoff('voice', 'Radio voice'), onoff('shake', 'Screen shake'), onoff('hints', 'Button hints'),
+      { label: 'Picture', value: function () { return OPTS.quality === 'auto' ? 'Auto (' + QUAL[qName].n + ')' : QUAL[OPTS.quality].n; }, change: function (d) { var l = ['auto'].concat(QORDER), i = l.indexOf(OPTS.quality); OPTS.quality = l[(i + d + l.length) % l.length]; saveOpts(); qDrop = 0; applyQuality(); } },
+      { label: 'Done', go: true, run: function () { A.closeModal(); back(); } }
+    ], back: function () { A.closeModal(); back(); } });
+  }
+  function pause() {
+    if (!G || G.phase === 'lobby' || G.paused || G.phase === 'results') return;
+    G.paused = true;
+    A.menu({ title: 'Paused', eyebrow: G.def.name, opts: [
+      { label: 'Resume', go: true, run: resume },
+      { label: 'Restart this raid', run: function () { A.closeModal(); G.paused = false; startMission(G.mi, G.daily); } },
+      { label: 'Options', run: function () { optionsMenu(function () { G.paused = false; pause(); }); } },
+      { label: 'Pick another building', run: function () { A.closeModal(); toLobby(); } },
+      { label: 'Back to the arcade', run: function () { A.closeModal(); A.exitGame('home'); } }
+    ], back: resume });
+    function resume() { A.closeModal(); G.paused = false; }
+  }
+  function toLobby() { var seats = G.seats; reset(); G.seats = seats; for (var i = 0; i < 4; i++) if (G.seats[i]) G.seats[i].ready = false; A.musicStop(); }
+
+  // ------------------------------------------------------------------ results: stars, awards, then go again
+  function results() {
+    G.phase = 'results';
+    var won = G.over.won, def = G.def, st = G.stats, sc = 0;
+    var s1 = won, s2 = won && !st.civHurt && !st.hostHurt && !st.unauth && !(def.type === 'warrant' && G.bossDead);
+    var bn = def.bonus, s3 = false;
+    if (won) { if (bn.k === 'arrests') s3 = st.arrests >= bn.n; else if (bn.k === 'nodown') s3 = st.downs === 0; else if (bn.k === 'time') s3 = G.bombT >= bn.n; }
+    var nStars = (s1 ? 1 : 0) + (s2 ? 1 : 0) + (s3 ? 1 : 0);
+    var mult = 1 + [0, 0.25, 0.6][OPTS.diff | 0]; for (var m in G.mods) mult += MODS[m].mult;
+    var timeBonus = won ? max(0, floor(600 - G.t * 2)) : 0;
+    sc = floor((G.score + timeBonus) * mult);
+    if (!G.daily && won) { var rec = STARS[def.id] || { s: 0, best: 0 }; rec.s = max(rec.s, nStars); rec.best = max(rec.best, sc); STARS[def.id] = rec; saveStars(); }
+    var news = [];
+    for (var i = 0; i < G.players.length; i++) { var op = G.players[i]; if (op.bot || !op.pid) continue; if (A.record('breachpoint', op.pid, sc, won)) news.push(op.pid); }
+    var aw = OPTS.awards ? awards() : [];
+    var body = '<div style="display:flex;gap:22px;justify-content:center;margin:6px 0 18px;font-size:64px;letter-spacing:8px">' +
+      [s1, s2, s3].map(function (on, k) { return '<span style="color:' + (on ? '#ffd23d' : 'rgba(255,255,255,.15)') + ';text-shadow:' + (on ? '0 0 22px rgba(255,210,61,.8)' : 'none') + ';animation:arPop .5s ' + (0.2 + k * 0.35) + 's both">★</span>'; }).join('') + '</div>' +
+      '<div style="display:flex;justify-content:center;gap:40px;font-size:19px;opacity:.8;margin-bottom:14px"><span>' + (s1 ? '✓' : '✗') + ' Objective</span><span>' + (s2 ? '✓' : '✗') + ' Nobody innocent hurt</span><span>' + (s3 ? '✓' : '✗') + ' ' + A.esc(bn.label) + '</span></div>' +
+      '<div style="font-size:46px;font-weight:800;text-align:center;margin:8px 0 4px">' + A.fmt(sc) + ' <small style="font-size:20px;opacity:.6">pts' + (mult > 1 ? ' · ×' + mult.toFixed(2) : '') + '</small></div>' +
+      '<div style="text-align:center;font-size:17px;opacity:.6;margin-bottom:16px">' + st.arrests + ' arrested · ' + st.kills + ' stopped · ' + st.breaches + ' doors breached' + (st.sync ? ' · ' + st.sync + ' sync breach' + (st.sync > 1 ? 'es' : '') : '') + ' · ' + fmtT(G.t) + '</div>' +
+      (aw.length ? '<div style="display:flex;gap:14px;justify-content:center;flex-wrap:wrap;margin:6px 0 10px">' + aw.map(function (a) { return '<div style="background:rgba(255,255,255,.06);border:1px solid ' + a.c + ';border-radius:16px;padding:10px 18px;min-width:180px;text-align:center"><div style="font-size:15px;color:' + a.c + ';font-weight:800;letter-spacing:.08em">' + a.t + '</div><div style="font-size:21px;font-weight:800">' + A.esc(a.who) + '</div><div style="font-size:13px;opacity:.6">' + a.d + '</div></div>'; }).join('') + '</div>' : '') +
+      A.boardHtml('breachpoint', news, 3);
+    var next = G.mi + 1 < BP.MISSIONS.length && unlocked(G.mi + 1) && !G.daily;
+    var opts = [];
+    if (won && next) opts.push({ label: 'Next building: ' + BP.MISSIONS[G.mi + 1].name, go: true, run: function () { A.closeModal(); G.sel = G.mi + 1; put('arcade.bpSel', String(G.sel)); startMission(G.sel, false); } });
+    opts.push({ label: won ? 'Play it again' : 'Try again', go: !(won && next), run: function () { A.closeModal(); startMission(G.mi, G.daily); } });
+    opts.push({ label: 'Pick another building', run: function () { A.closeModal(); toLobby(); } });
+    opts.push({ label: 'Back to the arcade', run: function () { A.closeModal(); A.exitGame('home'); } });
+    A.menu({ title: won ? 'Mission complete' : 'Mission failed', eyebrow: def.name + ' · ' + D().n, sub: won ? '' : G.over.why, body: body, xwide: true, opts: opts, back: function () { A.closeModal(); toLobby(); } });
+    if (nStars) for (var k = 0; k < nStars; k++) snd('bp_star', { vol: 0.7, delay: 0.25 + k * 0.35, rate: 1 + k * 0.12 });
+  }
+  function awards() {
+    var hum = G.players.filter(function (p) { return !p.bot; }), all = G.players, out = [];
+    function top(list, f, min0) { var b = null, bv = min0 || 0; for (var i = 0; i < list.length; i++) { var v = f(list[i]); if (v > bv) { bv = v; b = list[i]; } } return b; }
+    var a;
+    if ((a = top(all, function (p) { return p.st.arrests; }, 1))) out.push({ t: 'PEACEKEEPER', who: a.name, d: a.st.arrests + ' arrests', c: '#7dffb0' });
+    if ((a = top(all, function (p) { return p.st.breaches; }, 1))) out.push({ t: 'DOORMAN', who: a.name, d: a.st.breaches + ' doors', c: '#ffd23d' });
+    if ((a = top(all, function (p) { return p.st.shots > 12 ? p.st.hits / p.st.shots : 0; }, 0.35))) out.push({ t: 'SHARPSHOOTER', who: a.name, d: floor(a.st.hits / a.st.shots * 100) + '% hits', c: '#3df0ff' });
+    if ((a = top(all, function (p) { return p.st.revives; }, 0))) out.push({ t: 'GUARDIAN', who: a.name, d: a.st.revives + ' revives', c: '#ff8ad8' });
+    if ((a = top(all, function (p) { return p.st.flashedTeam; }, 0))) out.push({ t: 'SUNGLASSES', who: a.name, d: 'flashed the squad ' + a.st.flashedTeam + '×', c: '#ffffff' });
+    if ((a = top(hum, function (p) { return p.st.lowHp < 20 && !p.st.downs ? 1 : 0; }, 0))) out.push({ t: 'LUCKY', who: a.name, d: 'survived on ' + max(1, floor(a.st.lowHp)) + ' HP', c: '#ffb03b' });
+    if ((a = top(all, function (p) { return p.st.rescues + p.st.defuses; }, 0))) out.push({ t: 'HERO', who: a.name, d: (a.st.rescues ? a.st.rescues + ' freed ' : '') + (a.st.defuses ? a.st.defuses + ' defused' : ''), c: '#b35cff' });
+    return out.slice(0, 4);
+  }
+
+  // ------------------------------------------------------------------ arcade hooks
+  function applyQuality() {
+    var want = OPTS.quality === 'auto' ? autoQ() : OPTS.quality, qi = QORDER.indexOf(want); if (qi < 0) qi = 0;
+    if (OPTS.quality === 'auto') qi = min(QORDER.length - 1, qi + qDrop);
+    var nq = QORDER[qi]; if (nq === qName && R && R.q === QUAL[nq]) return;
+    qName = nq; Q = QUAL[nq]; if (R) { R.q = Q; R.size(Q.scale, Q.lightDiv, Q.bloom); }
+  }
+  function start(opts) {
+    if (!glCv) { glCv = document.createElement('canvas'); glCv.style.width = W + 'px'; glCv.style.height = H + 'px'; }
+    qDrop = 0; var want = OPTS.quality === 'auto' ? autoQ() : OPTS.quality; qName = QUAL[want] ? want : 'high'; Q = QUAL[qName];
+    if (!R || R.lost) { R = BP.GL.create(glCv, Q); if (!R) { A.toast('This TV can’t run Breachpoint (no WebGL)'); A.exitGame('home'); return; } }
+    A.setBackdrop(glCv); glCv.className = 'ar-backdrop';
+    for (var s = 0; s < SNDS.length; s++) A.play(SNDS[s], { vol: 0 });
+    if (A.soundPack) A.soundPack('ui');
+    if (A.musicRestart) A.musicRestart();
+    G = null; reset();
+    if (opts && opts.players) { for (var k = 0; k < opts.players.length && k < 4; k++) G.seats[k] = { src: opts.players[k].src, pid: opts.players[k].pid, ready: true }; begin(); }
+    A.tint([[255, 80, 90], [80, 160, 255], [255, 200, 80]]);
+    musicOn(0);
+  }
+  function stop() {
+    G = null;
+    if (R) { try { R.free(); var lc2 = R.gl.getExtension('WEBGL_lose_context'); if (lc2) lc2.loseContext(); } catch (e) { } }
+    if (glCv && glCv.parentNode) glCv.parentNode.removeChild(glCv);
+    R = null; glCv = null;
+    A.musicStop(); if (A.dj && A.dj.stopFor) try { A.dj.stopFor('breachpoint'); } catch (e) { }
+  }
+  function input(ev) {
+    if (!G) return;
+    var a = ev.act;
+    if (G.phase === 'lobby') { lobbyInput(ev); return; }
+    if (G.phase === 'results') return;
+    if (a === 'Y' || a === 'START' || a === 'BACK') { pause(); return; }
+    if (G.paused) return;
+    if (G.phase === 'brief') { if (a === 'A' || a === 'B') G.briefT = min(G.briefT, 0.3); return; }
+    var op = null; for (var i = 0; i < G.players.length; i++) if (G.players[i].src === ev.src) op = G.players[i];
+    if (!op) { if (a === 'A' && G.phase === 'play') lateJoin(ev.src); return; }
+    if (ev.repeat) return;
+    if (G.phase === 'play') opPress(op, a);
+  }
+  function lateJoin(src) {
+    // a friend picks up a phone or controller mid-raid: they take over a bot, or drop in beside the squad
+    var bot = null; for (var i = 0; i < G.players.length; i++) if (G.players[i].bot) { bot = G.players[i]; break; }
+    var pid = freePid(0, src), prof = A.profile(pid);
+    if (bot) { bot.bot = false; bot.src = src; bot.pid = pid; bot.name = prof ? prof.name : 'Player'; bot.bi = null; A.toast(A.esc(bot.name) + ' took over from a bot'); return; }
+    if (G.players.length >= 4) return;
+    var op = makeOp(G.players.length, src, pid, false), l = liveOps(); if (l.length) { op.x = l[0].x; op.y = l[0].y + 30; BP.collide(G.L, G.S, op, 16, 0); } else { op.x = G.L.spawns[0].x; op.y = G.L.spawns[0].y; }
+    G.players.push(op); A.toast(A.esc(op.name) + ' jumped in');
+  }
+  function frame(dtMs, ctx) {
+    if (!G || !R) return;
+    if (R.lost) {
+      if (R.back) { var nr = BP.GL.create(glCv, Q); if (nr) { R = nr; if (G.L) { var art = BP.paint(G.L); R.setStatic(art.lit, art.blue); } G.lostT = 0; } }
+      if (R.lost) { G.lostT = (G.lostT || 0) + (dtMs || 16); if (G.lostT > 5000) { A.toast('The graphics chip reset · back to the arcade'); A.exitGame('home'); } return; }
+    }
+    G.dtS = G.dtS ? G.dtS + (clamp(dtMs, 8, 50) - G.dtS) * 0.2 : dtMs;
+    var dtR = (abs(dtMs - G.dtS) < 12 ? G.dtS : dtMs) / 1000; dtR = min(dtR, 0.05); G.rt += dtR;
+    if (OPTS.quality === 'auto' && G.phase === 'play' && !G.paused) {
+      G.perfAcc += dtMs; G.perfN++;
+      if (G.perfN >= 150) { var avg = G.perfAcc / G.perfN; G.perfAcc = 0; G.perfN = 0; if (avg > 20.5 && qDrop < 3 && QORDER.indexOf(qName) < 3) { qDrop++; applyQuality(); } }
+    }
+    if (G.slowT > 0) G.slowT -= dtR;
+    // music follows the fight: the drums come in when anyone is shooting, and ease out when it goes quiet
+    if (G.phase === 'play' && OPTS.musicLayer !== false) {
+      var hot = 0; for (var hi = 0; hi < G.npcs.length; hi++) { var hn = G.npcs[hi]; if (hn.state === 'combat') { hot = 1; break; } if (hn.state === 'alert') hot = 0.5; }
+      if (G.breach || G.bombT > 0 && G.bombT < 30) hot = 1;
+      MUSIC.intensity += (hot - MUSIC.intensity) * min(1, dtR * (hot > MUSIC.intensity ? 1.5 : 0.25));
+    } else MUSIC.intensity += (0 - MUSIC.intensity) * min(1, dtR * 0.5);
+    var slowOn = G.slowT > 0; G.slowAmt += ((slowOn ? 1 : 0) - G.slowAmt) * min(1, dtR * (slowOn ? 10 : 4));
+    var ts = slowOn ? G.slowK : 1, dt = (G.paused || A.modalOpen()) ? 0 : dtR * ts;
+    if (G.phase === 'lobby') { if (G.countT > 0) { G.countT -= dtR; if (G.countT <= 0) { G.countT = 0; begin(); } } }
+    else if (G.phase === 'brief') { if (dt > 0) { G.briefT -= dtR; visionStep(); if (G.briefT <= 0) { G.phase = 'play'; voice('v_go'); feed('Squad: go when ready', WHITE); } } }
+    else if (G.phase === 'play' || G.phase === 'over') {
+      if (dt > 0) {
+        step(dt); visionStep();
+        G.heat = max(0, (G.heat || 0) - dtR * 0.12); if (G.tracers.length) G.heat = min(1, G.heat + dtR * 1.5);
+        MUSIC.intensity = G.heat;
+        if (G.phase === 'over') { G.over.t += dtR; G.overT -= dtR; if (G.overT <= 0) results(); }
+      }
+    }
+    // focus point for the slow-mo camera: the last door breached / the action
+    if (G.breach === null && G.slowT > 0 && !G.focus) { var lo = liveOps(); if (lo.length) G.focus = { x: lo[0].x, y: lo[0].y }; } if (G.slowT <= 0) G.focus = null;
+    G.shake *= M.pow(0.002, dtR); if (G.shake < 0.3) G.shake = 0;
+    for (var k = 0; k < 3; k++) G.flash[k] *= M.pow(0.03, dtR);
+    G.ab = max(0.0012, G.ab * M.pow(0.04, dtR));
+    G.fade = G.phase === 'results' ? max(0.45, G.fade - dtR) : min(1, G.fade + dtR * 1.5);
+    draw();
+    R.post({ bloom: Q.bloom ? 0.85 : 0, ab: G.ab + G.slowAmt * 0.004, slow: G.slowAmt, fade: G.fade, flash: [min(1, G.flash[0]), min(1, G.flash[1]), min(1, G.flash[2])] });
+    hud(ctx);
+  }
+  // the home-screen card: a blueprint corridor with a torch cone sweeping, a door bursting now and then
+  function card(slot) {
+    slot.draw = function (x, t, sel, w) {
+      var h = 280, ts = t / 1000;
+      x.fillStyle = '#050b18'; x.fillRect(0, 0, w, 560);
+      x.strokeStyle = 'rgba(80,150,255,.12)'; x.lineWidth = 1;
+      for (var gx = 0; gx < w; gx += 20) { x.beginPath(); x.moveTo(gx + 0.5, 0); x.lineTo(gx + 0.5, h); x.stroke(); }
+      for (var gy = 0; gy < h; gy += 20) { x.beginPath(); x.moveTo(0, gy + 0.5); x.lineTo(w, gy + 0.5); x.stroke(); }
+      x.strokeStyle = '#bfe3ff'; x.lineWidth = 3; x.shadowColor = '#7fc8ff'; x.shadowBlur = A.fxHigh() ? 10 : 0;
+      x.beginPath(); x.moveTo(30, 60); x.lineTo(w - 30, 60); x.moveTo(30, 60); x.lineTo(30, h - 40); x.lineTo(w * 0.45, h - 40); x.moveTo(w * 0.45 + 70, h - 40); x.lineTo(w - 30, h - 40); x.lineTo(w - 30, 60); x.moveTo(w * 0.55, 60); x.lineTo(w * 0.55, h - 120); x.stroke(); x.shadowBlur = 0;
+      var cx = w * 0.45 + 35, cy = h - 10, a = -PI / 2 + sin(ts * 0.9) * 0.6;
+      var g = x.createRadialGradient(cx, cy, 5, cx, cy, 240); g.addColorStop(0, 'rgba(61,240,255,.45)'); g.addColorStop(1, 'rgba(61,240,255,0)');
+      x.fillStyle = g; x.beginPath(); x.moveTo(cx, cy); x.arc(cx, cy, 240, a - 0.5, a + 0.5); x.closePath(); x.fill();
+      x.fillStyle = '#3df0ff'; x.beginPath(); x.arc(cx, cy, 10, 0, TAU); x.fill();
+      for (var i = 0; i < 3; i++) { var ex = w * (0.25 + i * 0.22), ey = 120 + (i % 2) * 50, on = abs(angD(a, atan2(ey - cy, ex - cx))) < 0.5; x.fillStyle = on ? '#ff3b4e' : 'rgba(255,59,78,.25)'; x.beginPath(); x.moveTo(ex + 12, ey); x.lineTo(ex - 8, ey + 9); x.lineTo(ex - 8, ey - 9); x.fill(); }
+      var bt = (ts % 4); if (bt < 0.6) { x.fillStyle = 'rgba(255,255,255,' + (0.6 - bt) + ')'; x.fillRect(0, 0, w, h); }
+    };
+  }
+  function enabled() { if (DS.breachpoint === false) return false; try { var c = document.createElement('canvas'), gl = window.WebGLRenderingContext && (c.getContext('webgl') || c.getContext('experimental-webgl')); if (!gl) return false; try { var lc = gl.getExtension('WEBGL_lose_context'); if (lc) lc.loseContext(); } catch (e2) { } return true; } catch (e) { return false; } }
+  var EN_OK = null;
+  window.addEventListener('tellyperf', function () { if (G && OPTS.quality === 'auto') applyQuality(); });
+
+  A.register('breachpoint', { phone: { A: 'FIRE', B: 'ACTION', X: 'FLASH', Y: 'MENU', RB: 'HOLD AIM', LB: 'FLASH' }, pause: function () { if (G && (G.phase === 'play' || G.phase === 'brief')) pause(); },
+    debug: function () { return { sim: function (sec, n) { var res = []; for (var i = 0; i < sec * 60 && G.phase !== 'results'; i++) { G.rt += 1 / 60; if (G.phase === 'brief') { G.briefT -= 1 / 60; if (G.briefT <= 0) G.phase = 'play'; } var ts = G.slowT > 0 ? G.slowK : 1; if (G.slowT > 0) G.slowT -= 1 / 60; step(ts / 60); visionStep(); if (G.phase === 'over') { G.overT -= 1 / 60; if (G.overT <= 0) { G.phase = 'results'; } } } return { phase: G.phase, over: G.over, t: Math.round(G.t), score: G.score, stats: G.stats, ops: G.players.map(function (o) { return o.name + ':' + Math.round(o.hp) + (o.down ? 'D' : '') + (o.out ? 'O' : '') + ' ' + Math.round(o.x) + ',' + Math.round(o.y); }), npcs: G.npcs.map(function (n) { return n.kind[0] + ':' + n.state; }).join(' ') }; }, G: G, R: R, OPTS: OPTS, BP: BP, begin: begin, startMission: startMission, step: step, visionStep: visionStep, results: results, Q: function () { return qName; }, shout: shout, armDoor: armDoor, throwFlash: throwFlash, opPress: opPress, kickDoor: kickDoor, hostile: hostile, liveOps: liveOps }; },
+    start: start, frame: frame, input: input, stop: stop, card: card, dom: true, ownHud: true });
+  (window.ARCADE_EXTRA = window.ARCADE_EXTRA || []).push({ id: 'breachpoint', w: 380, name: 'Breachpoint', desc: 'Couch SWAT raids. Stack on the door, breach together, bring everyone home.', tag: '1 – 4 players · co-op', glow: 'rgba(255,70,90,.5)', enabled: function () { if (EN_OK === null) EN_OK = enabled(); return EN_OK; } });
+})();
