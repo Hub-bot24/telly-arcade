@@ -1,7 +1,7 @@
 {
  "v": 1,
  "researched": "2026-12-17",
- "rev": "2026-12-17T2100",
+ "rev": "2026-12-17T2105",
  "nextResearch": "2026-12-24",
  "note": "Drive times are typical, without holiday traffic. Check the source before you go: dates and prices can change.",
  "events": [
@@ -1229,6 +1229,63 @@
    "star": true,
    "rt": "r}whD_eqf\\kCeg@|TnAh_@gj@vc@q[niFsjAnxAmNt}AhDtxAgYfl@cWliA}aAlgDikArRub@|Qq|BoBk_@ne@hA~m@s]j\\sHhYhBbIuaAj_@aLxF}XrNgIrIk_AuEs^j@aInDp@",
    "img": "https://destinationgoldcoast.stylelabs.cloud/api/public/content/d9ff666ef7ec4bac859dbf334b39f4c0?v=a156561c&t=833w"
+  },
+  {
+   "id": "nye-noosa-marina",
+   "t": "New Year's Eve at Noosa Marina",
+   "k": "nye",
+   "start": "2026-12-31",
+   "end": "2026-12-31",
+   "when": "5pm to 12:30am · fireworks 11pm",
+   "place": "Noosa Marina, Tewantin",
+   "lat": -26.393,
+   "lon": 153.04,
+   "cost": "Free",
+   "free": true,
+   "who": "teen",
+   "why": "Tropical-themed party by the river with a DJ, street food, markets and fireworks over the Noosa River.",
+   "src": "https://www.weekendnotes.com/new-years-eve-2026-at-noosa-marina-free-event/",
+   "img": "https://images.toopa.com/1487870_315682007972_SunshineCoastMusicandEventsFB.png.jpeg",
+   "rt": "r}whD_eqf\\y`Bp~BmbF`{A_aAhaAodDx`BalD~|CewCxoAyaDbdDghBt{CgdEzeBynBfyAqaIodCkvE_RisBxv@}_AxAmvApbAujFztBm_B{i@u|EeUwo@~e@iX~iAy{Aha@mT`eCihCb`@kiAr{DwcBoVoeAtP_sC_FqqAzmAkeDpzAiiIjtA{jM|NslQgQq}GivAmsDeUmhGyuAuxD{dCmaImwAuhBzKuxD}_@odChWkhAdeCkiCdsByuG`dBgaCtB_dBnqAqmD|dAg}BeUgyCzgAshDrGm_C`q@gUir@q|@wGaL{~@zQadAc_@ouAw`@{ToO_s@yzAs{BmiDmi@ye@gd@}b@atAw{Alt@",
+   "drive": 145
+  },
+  {
+   "id": "nye-mooloolaba",
+   "t": "Mooloolaba New Year's Eve",
+   "k": "nye",
+   "start": "2026-12-31",
+   "end": "2026-12-31",
+   "when": "5pm to midnight · fireworks 8:30pm and midnight",
+   "place": "Beach Terrace, Mooloolaba",
+   "lat": -26.682,
+   "lon": 153.119,
+   "cost": "Free (rides extra)",
+   "free": true,
+   "who": "both",
+   "why": "Carnival rides, face painting and two fireworks shows over the beach, so little ones see the early one.",
+   "src": "https://www.sunshinecoast.qld.gov.au/events/sunshine-coast-new-year-s-eve-2026",
+   "img": "https://assets-au-scc.kc-usercontent.com/330b87ea-148b-3ecf-9857-698f2086fe8d/e6191748-83a6-4732-b44c-e0c7e45779e6/NYE%20Fireworks.jpg",
+   "rt": "r}whD_eqf\\iKx`@io@ha@ed@lz@{aCf`Aq_BxY_aAhaAodDx`B}y@nbAcqBnyAewCxoAyaDbdDyWhz@moAj`BgdEzeBgcB|aAqJhVec@sXkwAwLg|Asv@ip@gCmv@ga@kvE_RisBxv@}_AxAmvApbAujFztBid@qBcz@if@u|EeUwo@~e@iX~iAy{Aha@mT`eCqtArIwr@nUgYbbBco@nxAwcBoVoeAtP_sC_FqqAzmAkeDpzA_lIvtAehMpN{fBsM_aN_BieH{wAmoDgT_aGesAi|@a_@unBe`BqnIg}AuoBlJ_vD_`@ohCzYar@sa@kUky@`JioDiUqv@g`Aei@yd@yjAgeAmX",
+   "drive": 110
+  },
+  {
+   "id": "nye-caloundra",
+   "t": "Caloundra New Year's Eve",
+   "k": "nye",
+   "start": "2026-12-31",
+   "end": "2026-12-31",
+   "when": "4pm to 10pm · fireworks 9:30pm",
+   "place": "Kings Beach Amphitheatre, Caloundra",
+   "lat": -26.803,
+   "lon": 153.141,
+   "cost": "Free (rides extra)",
+   "free": true,
+   "who": "kid",
+   "why": "Rides, stage shows, free face painting and balloon twisters, with fireworks at 9:30pm.",
+   "src": "https://www.sunshinecoast.qld.gov.au/events/sunshine-coast-new-year-s-eve-2026",
+   "img": "https://assets-au-scc.kc-usercontent.com/330b87ea-148b-3ecf-9857-698f2086fe8d/e6191748-83a6-4732-b44c-e0c7e45779e6/NYE%20Fireworks.jpg",
+   "rt": "r}whD_eqf\\iKx`@io@ha@ed@lz@{aCf`Aq_BxY_aAhaAodDx`B}y@nbAcqBnyAewCxoAyaDbdDyWhz@moAj`BgdEzeBgcB|aAqJhVec@sXkwAwLg|Asv@ip@gCmv@ga@kvE_RisBxv@}_AxAmvApbAujFztBid@qBcz@if@u|EeUwo@~e@iX~iAy{Aha@mT`eCqtArIwr@nUgYbbBco@nxAwcBoVoeAtP_sC_FqqAzmAkeDpzA_lIvtAehMpN{fBsMwdNsBq}GivAmsDeUmhGyuAmz@w`@ilAokA}o@sVwcIywAsiBxQgFyz@`b@y|@fl@ooEnl@gl@zcAwxBr@ySqYy`@lHwdA~Ir@",
+   "drive": 110
   }
  ]
 }
