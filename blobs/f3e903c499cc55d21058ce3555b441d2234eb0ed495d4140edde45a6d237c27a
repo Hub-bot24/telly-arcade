@@ -1,0 +1,771 @@
+/*
+ * Stays & Camping: a detailed map of real places to stay within about 4 hours of home.
+ *
+ * Settings (OK on the remote) > "Stays & camping map".  Switch it off with the "Stays & camping map" feature.
+ *
+ * The map itself ships inside the app (img/stays/: real terrain from open elevation data with the real
+ * coastline and the main roads baked in), so the TV downloads no map tiles. The list of places (ratings with
+ * their source and review count, price guide, drive time, road route, checked deals with end dates) ships in
+ * js/stays-data.js and a fresh copy is read at most once a day from the Telly data branch (about 80 KB).
+ * Photos load only for the place you're looking at, and can be switched off. No trackers, nothing is sent.
+ * Everything from the file is shown as plain text, never as HTML.
+ *
+ * Remote: arrows hop between places, OK flies in and opens the full card, Rewind/Fast-forward (or CH -/+)
+ * zoom, Up from the top of the map reaches the filter chips, Play/Pause jumps to the deal on screen, Back closes.
+ */
+(function () {
+  'use strict';
+  var S = window.DASH_SETTINGS || {}, SS = S.stays || {};
+  var DEMO = !!window.DASH_DEMO;
+  var URL = SS.url || 'https://raw.githubusercontent.com/Hub-bot24/telly-arcade/tv-events/stays.json';
+  var HOUR = 3600000, DAY = 86400000, D2R = Math.PI / 180, W = 1920, H = 1080, MAXDRIVE = 250;
+  var TILE = 512, TPATH = 'img/stays/';
+  var MON3 = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+  // the six kinds of stay: colour, name, line icon (64 x 64)
+  var TYPES = {
+    camp: ['#5dff9e', 'Camping', 'M8 52L32 12l24 40z M32 12v40 M23 52l9-15 9 15'],
+    park: ['#4fd8ff', 'Holiday parks', 'M6 20h38a10 10 0 0 1 10 10v14H6z M15 44a5 5 0 1 0 10 0 M38 44a5 5 0 1 0 10 0 M54 40h6 M12 26h10v8H12z M28 26h10v8H28z'],
+    glamp: ['#ff9be8', 'Glamping & cabins', 'M8 30L32 10l24 20 M14 26v26h36V26 M27 52V38h10v14'],
+    motel: ['#ffd36b', 'Motels', 'M6 46V18 M6 36h52v16 M58 36v-6a6 6 0 0 0-6-6H26v12 M16 29a5 5 0 1 0 0.1 0z'],
+    hotel: ['#a9bcff', 'Hotels', 'M14 56V10h28v46 M42 24h10v32 M20 18h4 M30 18h4 M20 28h4 M30 28h4 M20 38h4 M30 38h4 M24 56v-8h8v8'],
+    resort: ['#ff8f6b', 'Resorts', 'M30 56c2-14 2-26-2-36 M28 20c-8-6-18-4-22 2 8-2 16 0 22-2z M28 20c4-8 14-12 22-8-8 2-16 4-22 8z M28 20c10-2 20 4 22 12-8-6-16-8-22-12z M10 56h40']
+  };
+  var KORDER = ['camp', 'park', 'glamp', 'motel', 'hotel', 'resort'];
+  // the chips along the top: Everything, one per kind, then the smart ones
+  var CHIPS = [['all', 'Everything']].concat(KORDER.map(function (k) { return [k, TYPES[k][1]]; }))
+    .concat([['@deals', 'Real deals'], ['@saved', '♥ Shortlist'], ['@top', 'Top rated'], ['@kids', 'Kids love it'], ['@spin', 'Surprise me'], ['@opts', 'Hide & show']]);
+  var TOWNS = [['Brisbane', -27.469, 153.026, 0], ['Gold Coast', -28.0, 153.43, 0], ['Sunshine Coast', -26.65, 153.07, 0], ['Byron Bay', -28.645, 153.61, 0], ['Toowoomba', -27.56, 151.955, 0],
+    ['Ipswich', -27.615, 152.76, 1], ['Noosa', -26.39, 153.09, 1], ['Coolangatta', -28.17, 153.54, 1], ['Ballina', -28.87, 153.56, 1], ['Lismore', -28.81, 153.28, 1], ['Warwick', -28.215, 152.03, 1],
+    ['Stanthorpe', -28.655, 151.93, 1], ['Yamba', -29.44, 153.36, 1], ['Gympie', -26.19, 152.665, 1], ['Caloundra', -26.80, 153.13, 1], ['Murwillumbah', -28.33, 153.41, 1], ['Beaudesert', -27.99, 152.996, 1],
+    ['Tamborine Mtn', -27.93, 153.19, 1], ['Rainbow Beach', -25.905, 153.09, 1], ['Tenterfield', -29.05, 152.01, 1], ['Casino', -28.865, 153.05, 1],
+    ['Canungra', -28.017, 153.165, 2], ['Boonah', -27.997, 152.68, 2], ['Maleny', -26.76, 152.85, 2], ['Kyogle', -28.62, 153.0, 2], ['Nimbin', -28.6, 153.22, 2], ['Killarney', -28.335, 152.29, 2],
+    ['Imbil', -26.46, 152.68, 2], ['Kenilworth', -26.6, 152.73, 2], ['Rathdowney', -28.21, 152.865, 2], ['Evans Head', -29.115, 153.43, 2], ['Kingscliff', -28.26, 153.575, 2], ['Kingaroy', -26.54, 151.84, 2],
+    ['Esk', -27.24, 152.42, 2], ['Kilcoy', -26.94, 152.565, 2], ['Redcliffe', -27.23, 153.10, 2], ['Cleveland', -27.53, 153.27, 2], ['Straddie', -27.5, 153.45, 2], ['Moreton Island', -27.17, 153.4, 2],
+    ['Bunya Mtns', -26.87, 151.6, 2], ['Mt Warning', -28.4, 153.27, 2], ['Lamington NP', -28.23, 153.13, 2], ['Girraween NP', -28.87, 151.94, 2], ['Mullumbimby', -28.55, 153.5, 2], ['Gatton', -27.555, 152.27, 2]];
+
+  function $(id) { return document.getElementById(id); }
+  function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } }
+  function load(k, d) { try { var v = JSON.parse(store(k) || 'null'); return v == null ? d : v; } catch (e) { return d; } }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function features() { try { return JSON.parse(store('dash.features') || '{}') || {}; } catch (e) { return {}; } }
+  function on(k, def) { var f = features(); if (f.hasOwnProperty(k)) return !!f[k]; var d = S.features || {}; return d.hasOwnProperty(k) ? !!d[k] : def; }
+  function str(v, max) { v = v == null ? '' : String(v).replace(/[\u0000-\u001f]/g, ' '); return v.length > max ? v.slice(0, max - 1) + '…' : v; }
+  function num(v) { return (typeof v === 'number' && isFinite(v)) ? v : null; }
+  function host(u) { var m = /^https:\/\/(?:www\.)?([^\/?#]+)/i.exec(String(u || '')); return m ? m[1].toLowerCase() : ''; }
+  function okUrl(u) { return /^https:\/\/[^\s"'<>()\\]+$/.test(String(u || '')) ? String(u).slice(0, 400) : ''; }
+  function hrs(min) { return min >= 60 ? Math.floor(min / 60) + 'h ' + (min % 60 ? ('0' + min % 60).slice(-2) + 'm' : '') : min + ' min'; }
+  function ymd(s) { var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || '')); return m ? new Date(+m[1], +m[2] - 1, +m[3], 23, 59) : null; }
+  function today() { var d = new Date(); return new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
+  function fmtN(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
+  function icon(k, px, col) { return '<svg viewBox="0 0 64 64" width="' + px + '" height="' + px + '" fill="none" stroke="' + (col || 'currentColor') + '" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="' + TYPES[k][2] + '"/></svg>'; }
+
+  // ---------------------------------------------------------------- map maths (web mercator, 256-px world at zoom 0)
+  function mx(lon) { return (lon + 180) / 360 * 256; }
+  function my(lat) { var r = lat * D2R; return (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * 256; }
+  function decRoute(s) {
+    if (typeof s !== 'string' || s.length < 4 || s.length > 6000) return null;
+    var out = [], i = 0, la = 0, lo = 0;
+    try {
+      while (i < s.length && out.length < 600) {
+        var b, sh = 0, r = 0; do { b = s.charCodeAt(i++) - 63; r |= (b & 31) << sh; sh += 5; } while (b >= 32 && i < s.length);
+        la += (r & 1) ? ~(r >> 1) : (r >> 1); sh = 0; r = 0;
+        do { b = s.charCodeAt(i++) - 63; r |= (b & 31) << sh; sh += 5; } while (b >= 32 && i < s.length);
+        lo += (r & 1) ? ~(r >> 1) : (r >> 1);
+        out.push([mx(lo / 1e5), my(la / 1e5)]);
+      }
+    } catch (e) { return null; }
+    return out.length > 1 ? out : null;
+  }
+
+  // ---------------------------------------------------------------- the data: shipped copy, saved copy, daily download
+  var HOME = [-27.8167, 153.2833];
+  function clean(raw) {
+    if (!raw || typeof raw !== 'object' || !raw.places || !raw.places.length) return null;
+    var out = [], i, p;
+    for (i = 0; i < raw.places.length && out.length < 400; i++) {
+      p = raw.places[i]; if (!p || typeof p !== 'object' || !p.n || !TYPES[p.k]) continue;
+      var la = num(p.la), lo = num(p.lo); if (la == null || lo == null || la > -24 || la < -31 || lo < 150 || lo > 154.2) continue;
+      var drive = Math.max(0, Math.min(600, Math.round(+p.drive || 0))); if (drive > MAXDRIVE) continue;
+      var rs = [], j, best = 0, cnt = 0;
+      for (j = 0; p.rs && j < p.rs.length && j < 4; j++) {
+        var r = p.rs[j]; if (!r || typeof r.v !== 'number') continue;
+        var u = r.u === '%' ? '%' : '/10', v = u === '%' ? Math.max(0, Math.min(100, r.v)) : Math.max(0, Math.min(10, r.v)), c = Math.max(0, Math.round(+r.c || 0));
+        rs.push({ s: str(r.s, 20), v: v, u: u, c: c });
+        var n10 = u === '%' ? v / 10 : v; if (c > cnt || (c === cnt && n10 > best)) { best = n10; cnt = c; }
+      }
+      var deals = [];
+      for (j = 0; p.deals && j < p.deals.length && j < 4; j++) {
+        var d = p.deals[j], until = d && ymd(d.until); if (!d || !d.h || !until) continue;
+        deals.push({ h: str(d.h, 60), d: str(d.d, 150), until: until, note: str(d.note, 70), u: okUrl(d.u), src: host(d.u) });
+      }
+      var tags = []; for (j = 0; p.tags && j < p.tags.length && j < 8; j++) tags.push(str(p.tags[j], 16));
+      var X = mx(lo), Y = my(la);
+      out.push({
+        id: str(p.id || ('s' + i), 44), n: str(p.n, 60), k: p.k, town: str(p.town, 30), st: str(p.st, 4), la: la, lo: lo, X: X, Y: Y,
+        drive: drive, km: Math.round(+p.km || 0), ferry: Math.round(+p.ferry || 0), rs: rs, score: best, cnt: cnt,
+        rank: cnt ? (best * cnt + 8.6 * 60) / (cnt + 60) : 0,
+        url: okUrl(p.url), img: OPT_IMG(okUrl(p.img)), aud: Math.round(+p.aud || 0) || 0, audnote: str(p.audnote, 40), stars: num(p.stars),
+        tags: tags, why: str(p.why, 200), deals: deals, rt: decRoute(p.rt), official: tags.indexOf('official') >= 0
+      });
+    }
+    if (!out.length) return null;
+    return { at: str(raw.researched, 10), rv: str(raw.researched, 10) + '|' + str(raw.rev || '', 20), note: str(raw.note, 300), pl: out };
+  }
+  function OPT_IMG(u) { return /^https:\/\/[a-z0-9.-]+\.cloudfront\.net\//i.test(u) ? u : (u && /^https:\/\//.test(u) ? u : ''); }
+  var D = null;
+  function pickBest() {
+    var a = window.STAYS_DATA || null, b = load('stays.data', null), best = a;
+    function key(o) { return String(o.researched || '') + '|' + String(o.rev || ''); }
+    if (b && b.researched && (!a || key(b) >= key(a))) best = b;
+    D = clean(best) || clean(a);
+  }
+  var fetching = false;
+  function fetchRemote(force) {
+    if (DEMO || fetching || !on('stays', true)) return;
+    if (!force && Date.now() - (+store('stays.fetchT') || 0) < 24 * HOUR) return;
+    fetching = true; store('stays.fetchT', String(Date.now()));
+    var x = new XMLHttpRequest(), done = false;
+    function fin() { if (done) return; done = true; fetching = false; }
+    try {
+      x.open('GET', URL + '?w=' + Math.floor(Date.now() / (12 * HOUR)), true);
+      x.timeout = 20000;
+      x.onreadystatechange = function () {
+        if (x.readyState !== 4) return;
+        if (x.status === 200 && x.responseText && x.responseText.length < 600000) {
+          try { var j = JSON.parse(x.responseText), c = clean(j); if (c && (!D || c.rv >= D.rv)) { store('stays.data', x.responseText); D = c; if (open) { applyFilter(); drawCard(); } } } catch (e) { }
+        }
+        fin();
+      };
+      x.ontimeout = x.onerror = fin;
+      x.send();
+    } catch (e) { fin(); }
+  }
+
+  // ---------------------------------------------------------------- options (Hide & show), kept on the TV only
+  var OPT = load('stays.opts', {}); if (typeof OPT !== 'object' || !OPT) OPT = {};
+  var OPTROWS = [['photos', 'Photos of places', true], ['dealpop', 'Deal pop-ups', true], ['route', 'Road route from home', true], ['tilt', '3D tilt', true],
+    ['labels', 'Town names', true], ['pulse', 'Glowing animations', true], ['official', 'National park campgrounds', true], ['reach', 'How far we\'ll drive', 240]];
+  var REACH = [60, 90, 120, 180, 240];
+  function opt(k) { if (OPT.hasOwnProperty(k)) return OPT[k]; for (var i = 0; i < OPTROWS.length; i++) if (OPTROWS[i][0] === k) return OPTROWS[i][2]; return true; }
+  function saveOpt() { store('stays.opts', JSON.stringify(OPT)); }
+
+  // ---------------------------------------------------------------- filtering
+  var flt = 'all', LIST = [];
+  function activeDeals(p) { var t = Date.now(), o = []; for (var i = 0; i < p.deals.length; i++) if (p.deals[i].until.getTime() >= t) o.push(p.deals[i]); return o; }
+  function isKids(p) { return p.tags.indexOf('kids') >= 0 || p.tags.indexOf('water park') >= 0 || p.k === 'park' || p.k === 'resort'; }
+  var SAVED = (function () { try { var a = JSON.parse(store('stays.saved') || '[]'); return a instanceof Array ? a.slice(0, 12) : []; } catch (e) { return []; } })();
+  function isSaved(p) { return !!p && SAVED.indexOf(p.id) >= 0; }
+  function toggleSave(p) { var i = SAVED.indexOf(p.id); if (i >= 0) SAVED.splice(i, 1); else { SAVED.unshift(p.id); if (SAVED.length > 12) SAVED.length = 12; } store('stays.saved', JSON.stringify(SAVED)); }
+  function savedList() { var o = []; if (!D) return o; for (var i = 0; i < SAVED.length; i++) for (var j = 0; j < D.pl.length; j++) if (D.pl[j].id === SAVED[i]) { o.push(D.pl[j]); break; } return o; }
+  function isTop(p) { return p.cnt >= 100 && p.score >= 9.5; }
+  function pass(p, f) {
+    if (p.drive > +opt('reach')) return false;
+    if (p.official && !opt('official')) return false;
+    if (f === 'all') return true;
+    if (TYPES[f]) return p.k === f;
+    if (f === '@deals') return activeDeals(p).length > 0;
+    if (f === '@top') return isTop(p);
+    if (f === '@kids') return isKids(p);
+    if (f === '@saved') return isSaved(p);
+    return true;
+  }
+  function count(f) { if (!D) return 0; var n = 0; for (var i = 0; i < D.pl.length; i++) if (pass(D.pl[i], f)) n++; return n; }
+  function applyFilter() {
+    if (!D) pickBest(); LIST = [];
+    if (!D) return;
+    for (var i = 0; i < D.pl.length; i++) if (pass(D.pl[i], flt)) LIST.push(D.pl[i]);
+    if (LIST.indexOf(selP) < 0) selP = null;
+    baseDirty = true;
+  }
+
+  // ---------------------------------------------------------------- state
+  var open = false, orbEl, cmpEl, el, mapWrap, cvBase, gB, cvOv, gO, cardEl, chipsEl, toastEl, detEl, optEl, hintEl, headEl;
+  var zone = 'map', chipIdx = 0, optRow = 0, selP = null, detail = false, baseDirty = true;
+  var cam = { x: mx(153.0), y: my(-27.75), z: 8.6 }, tw = null;
+  var IMG = {}, imgN = 0;
+  var TL = window.STAYS_TILES || {};
+  var HAVE = {}; (function () { for (var L in TL) { if (!TL.hasOwnProperty(L)) continue; for (var i = 0; i < TL[L].length; i++) HAVE[L + '/' + TL[L][i][0] + '_' + TL[L][i][1]] = 1; } })();
+  var ZMIN = 7.4, ZMAX = 12.6;
+  var VIEW = { cx: 690, cy: 600 };          // where the selected place sits on screen (the card covers the right side)
+
+  function sc() { return Math.pow(2, cam.z); }
+  function toScr(X, Y) { var s = sc(); return [(X - cam.x) * s + W / 2, (Y - cam.y) * s + H / 2]; }
+
+  // tiles: load on demand, keep the most recent ~48 decoded (about 50 MB at most)
+  function tileImg(L, x, y) {
+    var k = L + '/' + x + '_' + y; if (!HAVE[k]) return null;
+    var t = IMG[k];
+    if (!t) {
+      t = IMG[k] = { im: new Image(), ok: false, used: 0 };
+      t.im.onload = function () { t.ok = true; baseDirty = true; };
+      t.im.src = TPATH + k + '.webp'; imgN++;
+      if (imgN > 48) evict();
+    }
+    t.used = Date.now(); return t;
+  }
+  function evict() {
+    var ks = [], k; for (k in IMG) if (IMG.hasOwnProperty(k)) ks.push(k);
+    ks.sort(function (a, b) { return IMG[a].used - IMG[b].used; });
+    for (var i = 0; i < ks.length - 36; i++) { IMG[ks[i]].im.onload = null; IMG[ks[i]].im.src = ''; delete IMG[ks[i]]; imgN--; }
+  }
+  function drawTiles() {
+    var z = cam.z, L = Math.max(8, Math.min(11, Math.ceil(z - 0.25))), s = Math.pow(2, z - L) * 1, ts = TILE * s;
+    var wx0 = cam.x * Math.pow(2, L) - (W / 2) / s, wy0 = cam.y * Math.pow(2, L) - (H / 2) / s;   // world px at level L (256-tile scale)
+    var tx0 = Math.floor(wx0 / TILE), ty0 = Math.floor(wy0 / TILE), tx1 = Math.floor((wx0 + W / s) / TILE), ty1 = Math.floor((wy0 + H / s) / TILE);
+    gB.fillStyle = '#02040b'; gB.fillRect(0, 0, W, H);
+    for (var ty = ty0; ty <= ty1; ty++) for (var tx = tx0; tx <= tx1; tx++) {
+      var dx = Math.round((tx * TILE - wx0) * s), dy = Math.round((ty * TILE - wy0) * s), dw = Math.ceil(ts) + 1;
+      var t = tileImg(L, tx, ty);
+      if (t && t.ok) { gB.drawImage(t.im, dx, dy, dw, dw); continue; }
+      // fall back to the coarser level, cropped and scaled, so there is never a hole
+      for (var up = 1; up <= 3; up++) {
+        var L2 = L - up; if (L2 < 8) break;
+        var f = Math.pow(2, up), px = Math.floor(tx / f), py = Math.floor(ty / f), t2 = tileImg(L2, px, py);
+        if (t2 && t2.ok) { var sw = TILE / f; gB.drawImage(t2.im, (tx - px * f) * sw, (ty - py * f) * sw, sw, sw, dx, dy, dw, dw); break; }
+      }
+    }
+  }
+  var BOX = [];
+  function free(x, y, w, h) { for (var i = 0; i < BOX.length; i++) { var b = BOX[i]; if (x < b[0] + b[2] && x + w > b[0] && y < b[1] + b[3] && y + h > b[1]) return false; } BOX.push([x, y, w, h]); return true; }
+  function drawTowns() {
+    BOX = [];
+    if (!opt('labels')) return;
+    var z = cam.z, tier = z < 8.3 ? 0 : z < 9.6 ? 1 : 2;
+    gB.textAlign = 'center'; gB.textBaseline = 'middle';
+    for (var i = 0; i < TOWNS.length; i++) {
+      var T = TOWNS[i]; if (T[3] > tier) continue;
+      var p = toScr(mx(T[2]), my(T[1])); if (p[0] < -100 || p[0] > W + 100 || p[1] < -40 || p[1] > H + 40) continue;
+      gB.font = (T[3] === 0 ? '700 25px' : T[3] === 1 ? '600 20px' : '600 17px') + ' Manrope, Arial, sans-serif';
+      var tw0 = gB.measureText(T[0].toUpperCase()).width + 8, th0 = T[3] === 0 ? 28 : 22; if (!free(p[0] - tw0 / 2, p[1] - th0 / 2, tw0, th0)) continue;
+      gB.lineWidth = 4; gB.strokeStyle = 'rgba(2,6,14,0.6)'; gB.strokeText(T[0].toUpperCase(), p[0], p[1]);
+      gB.fillStyle = T[3] === 0 ? 'rgba(235,245,255,0.8)' : 'rgba(180,200,215,0.55)'; gB.fillText(T[0].toUpperCase(), p[0], p[1]);
+    }
+  }
+  var PIN = [];   // screen positions of what's drawn (for hops and taps)
+  var introT = 0;
+  function popScale(p) {                  // places appear as a wave rolling out from home, by drive time
+    if (!introT) return 1;
+    var t = (Date.now() - introT) - p.drive * 9; return t <= 0 ? 0 : t >= 380 ? 1 : (function (u) { return 1 + 0.5 * Math.sin(u * Math.PI) * (1 - u) * 2 - 0 * u; })(t / 380);
+  }
+  function drawPins() {
+    PIN = [];
+    var z = cam.z, cluster = z < 9.4, cell = 54, grid = {}, i, p, q, k;
+    for (i = 0; i < LIST.length; i++) {
+      p = LIST[i]; q = toScr(p.X, p.Y);
+      if (q[0] < -40 || q[0] > W + 40 || q[1] < -40 || q[1] > H + 40) continue;
+      PIN.push({ p: p, x: q[0], y: q[1] });
+      if (cluster && p !== selP) { k = Math.floor(q[0] / cell) + ':' + Math.floor(q[1] / cell); (grid[k] = grid[k] || []).push({ p: p, x: q[0], y: q[1] }); }
+    }
+    gB.textAlign = 'center'; gB.textBaseline = 'middle';
+    if (cluster) {
+      for (k in grid) {
+        if (!grid.hasOwnProperty(k)) continue;
+        var G = grid[k];
+        if (G.length === 1) { pin(G[0].p, G[0].x, G[0].y); continue; }
+        var sx = 0, sy = 0, tally = {}, top = 'camp', tn = 0, anyDeal = false, ps = 0;
+        for (i = 0; i < G.length; i++) { sx += G[i].x; sy += G[i].y; tally[G[i].p.k] = (tally[G[i].p.k] || 0) + 1; if (tally[G[i].p.k] > tn) { tn = tally[G[i].p.k]; top = G[i].p.k; } if (activeDeals(G[i].p).length) anyDeal = true; ps = Math.max(ps, popScale(G[i].p)); }
+        if (ps <= 0) continue;
+        var cx = sx / G.length, cy = sy / G.length, r = (17 + Math.min(14, G.length * 1.6)) * ps, col = TYPES[top][0];
+        gB.beginPath(); gB.arc(cx, cy, r + 9, 0, 6.283); gB.fillStyle = hexA(col, 0.16); gB.fill();
+        gB.beginPath(); gB.arc(cx, cy, r, 0, 6.283); gB.fillStyle = 'rgba(6,12,22,0.88)'; gB.fill();
+        gB.lineWidth = 3; gB.strokeStyle = anyDeal ? '#ffd76a' : col; gB.stroke();
+        gB.font = '800 ' + Math.round(19 * ps) + 'px Manrope, Arial, sans-serif'; gB.fillStyle = '#fff'; gB.fillText(String(G.length), cx, cy + 1);
+      }
+    } else for (i = 0; i < PIN.length; i++) if (PIN[i].p !== selP) pin(PIN[i].p, PIN[i].x, PIN[i].y);
+    if (z >= 10.6) {                         // close in: names under the pins
+      gB.font = '700 16px Manrope, Arial, sans-serif';
+      var ord = PIN.slice().sort(function (a, b) { return b.p.rank - a.p.rank; });
+      for (i = 0; i < ord.length; i++) {
+        var P = ord[i]; if (P.p === selP) continue;
+        var nm = P.p.n.length > 26 ? P.p.n.slice(0, 25) + '…' : P.p.n, lw = gB.measureText(nm).width + 6;
+        if (!free(P.x - lw / 2, P.y + 16, lw, 20)) continue;
+        gB.lineWidth = 4; gB.strokeStyle = 'rgba(2,6,14,0.9)'; gB.strokeText(nm, P.x, P.y + 26); gB.fillStyle = '#dfe9f2'; gB.fillText(nm, P.x, P.y + 26);
+      }
+    }
+  }
+  function pin(p, x, y) {
+    var s = popScale(p); if (s <= 0) return;
+    var col = TYPES[p.k][0], r = (8 + Math.max(0, p.rank - 8.4) * 5) * s, deal = activeDeals(p).length > 0;
+    gB.beginPath(); gB.arc(x, y, r * 2.1, 0, 6.283); gB.fillStyle = hexA(col, 0.14); gB.fill();
+    gB.beginPath(); gB.arc(x, y, r, 0, 6.283); gB.fillStyle = col; gB.fill();
+    gB.lineWidth = 2.5; gB.strokeStyle = deal ? '#ffd76a' : 'rgba(5,10,20,0.9)'; gB.stroke();
+    if (deal) { gB.beginPath(); gB.arc(x, y, r + 5, 0, 6.283); gB.lineWidth = 2; gB.strokeStyle = 'rgba(255,215,106,0.85)'; gB.stroke(); }
+  }
+  function hexA(hex, a) { var m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex) || [0, 'ff', 'ff', 'ff']; return 'rgba(' + parseInt(m[1], 16) + ',' + parseInt(m[2], 16) + ',' + parseInt(m[3], 16) + ',' + a + ')'; }
+  function drawBase() {
+    if (!gB) return;
+    drawTiles(); drawTowns(); drawPins(); baseDirty = false;
+  }
+  // the live layer: home beacon, the road route with a travelling light, the selected place, deal glows
+  function drawOv(t) {
+    gO.clearRect(0, 0, W, H);
+    var hp = toScr(mx(HOME[1]), my(HOME[0])), pul = opt('pulse') && !lite;
+    // the intro wave
+    if (introT) {
+      var it = Date.now() - introT, R = Math.max(0, it) * 0.9 * Math.pow(2, cam.z - 8.6);
+      if (it < 0) { } else if (it < 2600) { gO.beginPath(); gO.arc(hp[0], hp[1], R, 0, 6.283); gO.lineWidth = 3; gO.strokeStyle = 'rgba(120,230,255,' + (0.55 * (1 - it / 2600)).toFixed(3) + ')'; gO.stroke(); }
+      else { introT = 0; baseDirty = true; }
+    }
+    // home
+    var hb = pul ? (t % 2000) / 2000 : 0.3;
+    gO.beginPath(); gO.arc(hp[0], hp[1], 12 + hb * 26, 0, 6.283); gO.strokeStyle = 'rgba(255,255,255,' + (0.6 * (1 - hb)).toFixed(3) + ')'; gO.lineWidth = 2; gO.stroke();
+    gO.beginPath(); gO.arc(hp[0], hp[1], 9, 0, 6.283); gO.fillStyle = '#fff'; gO.fill();
+    gO.font = '800 18px Manrope, Arial, sans-serif'; gO.textAlign = 'center'; gO.textBaseline = 'middle';
+    gO.lineWidth = 4; gO.strokeStyle = 'rgba(2,6,14,0.9)'; gO.strokeText('HOME', hp[0], hp[1] - 24); gO.fillStyle = '#fff'; gO.fillText('HOME', hp[0], hp[1] - 24);
+    // deal glows on screen
+    if (pul) for (var i = 0; i < PIN.length; i++) if (activeDeals(PIN[i].p).length && PIN[i].p !== selP) {
+      var ph = ((t / 1600) + i * 0.13) % 1; gO.beginPath(); gO.arc(PIN[i].x, PIN[i].y, 12 + ph * 22, 0, 6.283); gO.strokeStyle = 'rgba(255,215,106,' + (0.7 * (1 - ph)).toFixed(3) + ')'; gO.lineWidth = 2.5; gO.stroke();
+    }
+    if (!selP) return;
+    var sp = toScr(selP.X, selP.Y), col = TYPES[selP.k][0];
+    if (selP.rt && opt('route')) {
+      var R2 = selP.rt, pts = [], tot = 0, L = [0], j;
+      for (j = 0; j < R2.length; j++) { pts.push(toScr(R2[j][0], R2[j][1])); if (j) { tot += Math.sqrt(Math.pow(pts[j][0] - pts[j - 1][0], 2) + Math.pow(pts[j][1] - pts[j - 1][1], 2)); L.push(tot); } }
+      var drawn = selT ? Math.min(1, (t - selT) / 900) : 1;
+      gO.lineJoin = 'round'; gO.lineCap = 'round';
+      for (var pass2 = 0; pass2 < 2; pass2++) {
+        gO.beginPath(); var lim = drawn * tot;
+        for (j = 0; j < pts.length; j++) { if (L[j] > lim) { var a = pts[j - 1], b = pts[j], u = (lim - L[j - 1]) / ((L[j] - L[j - 1]) || 1); gO.lineTo(a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u); break; } if (j) gO.lineTo(pts[j][0], pts[j][1]); else gO.moveTo(pts[j][0], pts[j][1]); }
+        if (pass2 === 0) { gO.lineWidth = 12; gO.strokeStyle = 'rgba(255,214,90,0.22)'; } else { gO.lineWidth = 4; gO.strokeStyle = '#ffe07a'; }
+        gO.stroke();
+      }
+      if (drawn >= 1 && tot > 20 && pul) {              // a light that drives the route, home to the door
+        var f = ((t - selT) % 3200) / 3200, d = f * tot, k2 = 1; while (k2 < L.length - 1 && L[k2] < d) k2++;
+        var A = pts[k2 - 1], B = pts[k2], uu = (d - L[k2 - 1]) / ((L[k2] - L[k2 - 1]) || 1), bx = A[0] + (B[0] - A[0]) * uu, by = A[1] + (B[1] - A[1]) * uu;
+        var gr = gO.createRadialGradient(bx, by, 0, bx, by, 20); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.3, 'rgba(255,230,140,0.9)'); gr.addColorStop(1, 'rgba(255,200,80,0)');
+        gO.fillStyle = gr; gO.beginPath(); gO.arc(bx, by, 20, 0, 6.283); gO.fill();
+      }
+    }
+    // the selected place: big ring, its colour, name flag
+    var ring = pul ? (t % 1400) / 1400 : 0;
+    gO.beginPath(); gO.arc(sp[0], sp[1], 22 + ring * 30, 0, 6.283); gO.strokeStyle = hexA(col, 0.7 * (1 - ring)); gO.lineWidth = 3; gO.stroke();
+    gO.beginPath(); gO.arc(sp[0], sp[1], 17, 0, 6.283); gO.fillStyle = col; gO.fill(); gO.lineWidth = 4; gO.strokeStyle = '#fff'; gO.stroke();
+    var nm = selP.n.length > 34 ? selP.n.slice(0, 33) + '…' : selP.n;
+    gO.font = '800 24px Manrope, Arial, sans-serif'; var tw2 = gO.measureText(nm).width + 34, fx = Math.max(10, Math.min(W - tw2 - 10, sp[0] - tw2 / 2)), fy = sp[1] - 74;
+    gO.fillStyle = 'rgba(6,12,22,0.9)'; rr(gO, fx, fy, tw2, 42, 21); gO.fill(); gO.lineWidth = 2; gO.strokeStyle = col; gO.stroke();
+    gO.fillStyle = '#fff'; gO.textAlign = 'left'; gO.fillText(nm, fx + 17, fy + 22);
+    gO.beginPath(); gO.moveTo(sp[0] - 8, fy + 42); gO.lineTo(sp[0], fy + 54); gO.lineTo(sp[0] + 8, fy + 42); gO.fillStyle = col; gO.fill();
+  }
+  function rr(g, x, y, w, h, r) { g.beginPath(); g.moveTo(x + r, y); g.lineTo(x + w - r, y); g.arc(x + w - r, y + r, r, -1.571, 0); g.lineTo(x + w, y + h - r); g.arc(x + w - r, y + h - r, r, 0, 1.571); g.lineTo(x + r, y + h); g.arc(x + r, y + h - r, r, 1.571, 3.142); g.lineTo(x, y + r); g.arc(x + r, y + r, r, 3.142, 4.712); g.closePath(); }
+
+  // ---------------------------------------------------------------- camera moves (a little arc: zoom out, glide, zoom in)
+  function ease(u) { return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2; }
+  function flyTo(X, Y, z, ms) {
+    z = Math.max(ZMIN, Math.min(ZMAX, z));
+    var s0 = sc(), dist = Math.sqrt(Math.pow((X - cam.x) * s0, 2) + Math.pow((Y - cam.y) * s0, 2));
+    tw = { x0: cam.x, y0: cam.y, z0: cam.z, x1: X, y1: Y, z1: z, t0: Date.now(), ms: ms || 700, bump: dist > 900 ? Math.min(2.2, Math.log(dist / 900) / Math.LN2 + 0.6) : 0 };
+  }
+  function stepCam() {
+    if (!tw) return false;
+    var u = Math.min(1, (Date.now() - tw.t0) / tw.ms), e = ease(u);
+    cam.x = tw.x0 + (tw.x1 - tw.x0) * e; cam.y = tw.y0 + (tw.y1 - tw.y0) * e; cam.z = tw.z0 + (tw.z1 - tw.z0) * e - tw.bump * Math.sin(Math.PI * u);
+    if (u >= 1) tw = null;
+    return true;
+  }
+  // centre on a place, keeping it left of the card
+  function focus(p, z, ms) {
+    z = z == null ? cam.z : z; var s = Math.pow(2, z);
+    flyTo(p.X + (W / 2 - VIEW.cx) / s, p.Y + (H / 2 - VIEW.cy) / s, z, ms);
+  }
+  function keepInView(p) {
+    var q = toScr(p.X, p.Y);
+    if (q[0] < 190 || q[0] > 1240 || q[1] < 260 || q[1] > H - 150) focus(p, null, 520);
+  }
+  function zoomBy(dz) {
+    var z = Math.max(ZMIN, Math.min(ZMAX, (tw ? tw.z1 : cam.z) + dz));
+    if (selP) focus(selP, z, 380); else flyTo(cam.x, cam.y, z, 380);
+  }
+
+  // ---------------------------------------------------------------- hopping between places with the arrows
+  function hop(dir) {                       // 0 left 1 up 2 right 3 down
+    if (!LIST.length) return false;
+    if (!selP) { select(nearestTo(VIEW.cx, VIEW.cy)); return true; }
+    var a = toScr(selP.X, selP.Y), ang = [Math.PI, -Math.PI / 2, 0, Math.PI / 2][dir], best = null, bs = 1e12;
+    for (var i = 0; i < LIST.length; i++) {
+      var p = LIST[i]; if (p === selP) continue;
+      var q = toScr(p.X, p.Y), dx = q[0] - a[0], dy = q[1] - a[1], d = Math.sqrt(dx * dx + dy * dy); if (d < 2) { d = 2; }
+      var off = Math.abs(Math.atan2(Math.sin(Math.atan2(dy, dx) - ang), Math.cos(Math.atan2(dy, dx) - ang)));
+      if (off > 1.15 || d > 720) continue;
+      var score = d * (1 + off * 2.2);
+      if (score < bs) { bs = score; best = p; }
+    }
+    if (!best) return false;
+    select(best); return true;
+  }
+  function nearestTo(x, y) { var best = null, bd = 1e12; for (var i = 0; i < LIST.length; i++) { var q = toScr(LIST[i].X, LIST[i].Y), d = Math.pow(q[0] - x, 2) + Math.pow(q[1] - y, 2); if (d < bd) { bd = d; best = LIST[i]; } } return best; }
+  var selT = 0, cardT = 0;
+  function select(p) {
+    if (!p) return; selP = p; selT = Date.now(); baseDirty = true; keepInView(p);
+    clearTimeout(cardT); cardT = setTimeout(drawCard, 110);      // no photo churn while hopping fast
+  }
+
+  // ---------------------------------------------------------------- the card on the right
+  function stars(v10) {
+    var h = '', i, f = v10 / 2;
+    for (i = 0; i < 5; i++) { var fill = Math.max(0, Math.min(1, f - i)); h += '<i class="st"><b style="width:' + Math.round(fill * 100) + '%"></b></i>'; }
+    return '<span class="sts">' + h + '</span>';
+  }
+  function ratingBlock(p, big) {
+    if (!p.rs.length) return '<div class="sy-rate none">' + (p.official ? 'Official national park campground. No public score to show.' : 'No public rating yet') + '</div>';
+    var h = '<div class="sy-rate' + (big ? ' big' : '') + '">';
+    for (var i = 0; i < p.rs.length; i++) {
+      var r = p.rs[i], v10 = r.u === '%' ? r.v / 10 : r.v;
+      h += '<div class="sy-r"><div class="sy-rv">' + (r.u === '%' ? r.v + '<small>%</small>' : r.v.toFixed(1) + '<small>/10</small>') + '</div><div class="sy-rt">' + (r.u === '%' ? '' : stars(v10)) +
+        '<div>' + (r.u === '%' ? 'recommend' : 'guest score') + ' · <b>' + fmtN(r.c) + '</b> reviews</div><div class="sy-rs">' + esc(r.s) + '</div></div></div>';
+    }
+    return h + '</div>';
+  }
+  function price(p) {
+    if (p.aud) return 'Seen from <b>$' + p.aud + '</b> a night' + (p.audnote && /\(/.test(p.audnote) ? ' <small>' + esc(p.audnote.replace(/^.*?\(/, '(')) + '</small>' : '');
+    return { camp: 'Camping: usually the cheapest way to stay', park: 'Sites and cabins: prices vary by season', glamp: 'Cabins and glamping: prices vary', motel: 'Motel rooms', hotel: 'Hotel rooms', resort: 'Resort stays' }[p.k];
+  }
+  function daysLeft(d) { var n = Math.ceil((d.getTime() - Date.now()) / DAY); return n <= 0 ? 'ends today' : n === 1 ? '1 day left' : n + ' days left'; }
+  function dealHtml(p, big) {
+    var A = activeDeals(p); if (!A.length) return '';
+    var h = '<div class="sy-deals">';
+    for (var i = 0; i < A.length && i < (big ? 3 : 2); i++) {
+      var d = A[i];
+      h += '<div class="sy-deal"><div class="sy-dh"><span class="sy-dtag">REAL DEAL</span>' + esc(d.h) + '</div><div class="sy-dd">' + esc(d.d) + '</div>' +
+        '<div class="sy-dm">' + esc(d.note) + ' · <b>' + daysLeft(d.until) + '</b> · ' + esc(d.src) + '</div></div>';
+    }
+    return h + '</div>';
+  }
+  function tagsHtml(p) {
+    var T = { kids: 'Kids love it', pool: 'Pool', 'water park': 'Water park', pets: 'Pets OK', creek: 'Creek', campfire: 'Campfires', beach: 'Beach', lake: 'Lake', mountain: 'Mountains', island: 'Island', official: 'National park' };
+    var h = '', i; for (i = 0; i < p.tags.length; i++) if (T[p.tags[i]]) h += '<span>' + T[p.tags[i]] + '</span>';
+    if (isTop(p)) h = '<span class="top">Top rated</span>' + h;
+    return h ? '<div class="sy-tags">' + h + '</div>' : '';
+  }
+  function pic(p) { return p.img && opt('photos') ? p.img : ''; }
+  function artHtml(p) { var c = TYPES[p.k][0]; return '<div class="sy-art" style="background:radial-gradient(circle at 30% 30%,' + hexA(c, 0.35) + ',rgba(8,14,26,0.2) 60%),linear-gradient(160deg,#0c1626,#070b14)">' + icon(p.k, 130, c) + '</div>'; }
+  function driveTxt(p) { return p.ferry ? hrs(p.drive) + ' to the ferry + ' + hrs(p.ferry) + ' boat' : hrs(p.drive) + ' drive · ' + p.km + ' km'; }
+  var qrCache = {};
+  function qrSvg(url, px) {
+    if (!url || !window.qrcode) return '';
+    var k = url + '|' + px; if (qrCache[k]) return qrCache[k];
+    try {
+      var q = qrcode(0, 'M'); q.addData(url); q.make();
+      var n = q.getModuleCount(), d = '', r, c;
+      for (r = 0; r < n; r++) for (c = 0; c < n; c++) if (q.isDark(r, c)) d += 'M' + c + ' ' + r + 'h1v1h-1z';
+      return (qrCache[k] = '<svg viewBox="-2 -2 ' + (n + 4) + ' ' + (n + 4) + '" width="' + px + '" height="' + px + '" shape-rendering="crispEdges"><rect x="-2" y="-2" width="' + (n + 4) + '" height="' + (n + 4) + '" fill="#fff" rx="2"/><path d="' + d + '" fill="#0b1018"/></svg>');
+    } catch (e) { return ''; }
+  }
+  function drawCard() {
+    if (!cardEl) return;
+    if (!selP) {
+      var n = LIST.length, dl = 0, i; for (i = 0; i < LIST.length; i++) if (activeDeals(LIST[i]).length) dl++;
+      cardEl.className = 'sy-card empty';
+      cardEl.innerHTML = '<div class="sy-ct">' + n + ' places to stay</div><div class="sy-cs">' + (flt === 'all' ? 'Everything' : chipName(flt)) + ' within ' + hrs(+opt('reach')) + ' of home' + (dl ? ' · <b class="gold">' + dl + ' with real deals</b>' : '') + '</div>' +
+        '<div class="sy-legend">' + KORDER.map(function (k) { return '<div><i style="background:' + TYPES[k][0] + '"></i>' + TYPES[k][1] + ' <small>' + count(k) + '</small></div>'; }).join('') + '<div><i class="dl"></i>Has a real deal</div></div>' +
+        '<div class="sy-help">Use the arrows to hop between places</div>';
+      return;
+    }
+    var p = selP, c = TYPES[p.k][0], ph = pic(p);
+    cardEl.className = 'sy-card';
+    cardEl.innerHTML = '<div class="sy-ph">' + artHtml(p) + (ph ? '<div class="sy-img" style="background-image:url(\'' + ph.replace(/'/g, '%27') + '\')"></div>' : '') +
+      '<div class="sy-kind" style="background:' + c + '">' + icon(p.k, 26, '#08111c') + TYPES[p.k][1].replace(/s$/, '').replace('Glamping & cabin', 'Glamping & cabins') + '</div></div>' +
+      '<div class="sy-body"><div class="sy-name">' + esc(p.n) + '</div><div class="sy-where">' + esc(p.town) + ', ' + esc(p.st) + ' · <b>' + driveTxt(p) + '</b></div>' +
+      ratingBlock(p, false) + dealHtml(p, false) + tagsHtml(p) +
+      (p.why ? '<div class="sy-why">' + esc(p.why) + '</div>' : '') + '<div class="sy-price">' + price(p) + '</div>' +
+      '<div class="sy-ok">' + (isSaved(p) ? '<span class="sy-heart">♥ On your shortlist</span> · ' : '') + 'OK: fly in, save, compare, 3D</div></div>';
+    if (ph) { var im = new Image(); im.onerror = function () { var d = cardEl.querySelector('.sy-img'); if (d) d.style.display = 'none'; }; im.src = ph; }
+  }
+  function chipName(f) { for (var i = 0; i < CHIPS.length; i++) if (CHIPS[i][0] === f) return CHIPS[i][1]; return f; }
+  function drawChips() {
+    var h = '';
+    for (var i = 0; i < CHIPS.length; i++) {
+      var c = CHIPS[i], k = c[0], col = TYPES[k] ? TYPES[k][0] : k === '@deals' ? '#ffd76a' : '';
+      var nn = (k === 'all' || TYPES[k] || k === '@deals' || k === '@saved' || k === '@top' || k === '@kids') ? ' <small>' + count(k) + '</small>' : '';
+      h += '<span class="sy-chip' + (flt === k ? ' on' : '') + (zone === 'chips' && chipIdx === i ? ' sel' : '') + '" data-c="' + i + '">' + (col ? '<i style="background:' + col + '"></i>' : '') + esc(c[1]) + nn + '</span>';
+    }
+    chipsEl.innerHTML = '<div class="sy-crow">' + h + '</div>';
+    var row = chipsEl.firstChild, ch = row.childNodes[zone === 'chips' ? chipIdx : 0], off = 0;
+    if (ch && ch.offsetLeft + ch.offsetWidth > 1780) off = ch.offsetLeft + ch.offsetWidth - 1780;
+    row.style.webkitTransform = row.style.transform = 'translateX(' + (-off) + 'px)';
+  }
+  function drawOpts() {
+    if (zone !== 'opts') { optEl.className = 'sy-opts'; return; }
+    var h = '<div class="sy-ot">Hide & show</div>';
+    for (var i = 0; i < OPTROWS.length; i++) {
+      var r = OPTROWS[i], v = opt(r[0]), val = r[0] === 'reach' ? 'Up to ' + hrs(+v) : (v ? 'On' : 'Off');
+      h += '<div class="sy-or' + (optRow === i ? ' sel' : '') + '" data-o="' + i + '"><span>' + esc(r[1]) + '</span><b class="' + (r[0] === 'reach' || v ? 'y' : 'n') + '">' + val + '</b></div>';
+    }
+    optEl.innerHTML = h + '<div class="sy-oh">OK changes · Back closes</div>'; optEl.className = 'sy-opts show';
+  }
+  function drawDetail() {
+    if (!detail || !selP) { detEl.className = 'sy-det'; return; }
+    var p = selP, c = TYPES[p.k][0], ph = pic(p), qr = qrSvg(p.url, 170);
+    detEl.innerHTML = '<div class="sy-dpanel" style="border-color:' + hexA(c, 0.6) + '"><div class="sy-dpic">' + artHtml(p) + (ph ? '<div class="sy-img" style="background-image:url(\'' + ph.replace(/'/g, '%27') + '\')"></div>' : '') + '</div>' +
+      '<div class="sy-dinfo"><div class="sy-kind" style="background:' + c + '">' + icon(p.k, 26, '#08111c') + TYPES[p.k][1] + '</div><div class="sy-name big">' + esc(p.n) + '</div>' +
+      '<div class="sy-where">' + esc(p.town) + ', ' + esc(p.st) + ' · <b>' + driveTxt(p) + '</b></div>' + ratingBlock(p, true) + dealHtml(p, true) + tagsHtml(p) +
+      (p.why ? '<div class="sy-why">' + esc(p.why) + '</div>' : '') + '<div class="sy-price">' + price(p) + '</div>' +
+      (qr ? '<div class="sy-qr">' + qr + '<div><b>Scan to see it on your phone</b><br>' + esc(host(p.url)) + (activeDeals(p).length ? '<br>Deal page: ' + esc(activeDeals(p)[0].src) : '') + '</div></div>' : '') +
+      '</div>' + actsHtml(p) + '</div>';
+    detEl.className = 'sy-det show';
+  }
+
+  var actI = 0, ACTS = ['save', 'orbit', 'cmp'];
+  function actsHtml(p) {
+    var nm = { save: isSaved(p) ? '♥ Saved' : '♡ Save to shortlist', orbit: '◎ 3D fly-around', cmp: '⇄ Compare' + (SAVED.length ? ' (' + Math.min(4, savedList().length + (isSaved(p) ? 0 : 1)) + ')' : '') };
+    var h = '<div class="sy-acts">';
+    for (var i = 0; i < ACTS.length; i++) h += '<span class="sy-act' + (i === actI ? ' sel' : '') + (ACTS[i] === 'save' && isSaved(p) ? ' on' : '') + '" data-a="' + i + '">' + nm[ACTS[i]] + '</span>';
+    return h + '</div>';
+  }
+  function act(i) {
+    var a = ACTS[i], p = selP; if (!p) return;
+    if (a === 'save') { toggleSave(p); if (flt === '@saved') applyFilter(); drawChips(); drawDetail(); }
+    else if (a === 'orbit') startOrbit(p);
+    else if (a === 'cmp') openCmp(p);
+  }
+
+  // ---------------------------------------------------------------- 3D fly-around: the map tips back and swings slowly around the place
+  var orbit = null;
+  function startOrbit(p) {
+    orbit = p; el.className = 'open sy-orbm'; detEl.className = 'sy-det';
+    flyTo(p.X, p.Y, Math.max(cam.z, 11.2), 1200);
+    mapWrap.className = 'sy-map' + (lite ? ' orbl' : ' orbit');
+    orbEl.innerHTML = '<div class="sy-on">' + icon(p.k, 30, TYPES[p.k][0]) + esc(p.n) + '</div><div class="sy-os">' + esc(p.town) + ' · ' + driveTxt(p) + ' · 3D view of the real terrain</div><div class="sy-ob">Back or OK to stop</div>';
+    hint();
+  }
+  function stopOrbit() {
+    orbit = null; el.className = 'open'; mapWrap.className = 'sy-map' + (opt('tilt') && !lite ? ' tilt' : '');
+    if (selP) { fitTrip(selP); drawDetail(); }
+    hint();
+  }
+
+  // ---------------------------------------------------------------- compare: up to 4 places side by side
+  var cmp = null, cmpI = 0;
+  function openCmp(p) {
+    var L = savedList(); if (p && L.indexOf(p) < 0) L.unshift(p); L = L.slice(0, 4);
+    if (L.length < 2) { cmp = null; cmpEl.className = 'sy-cmp show one'; cmpEl.innerHTML = '<div class="sy-cbox"><div class="sy-ct">Compare</div><div class="sy-cs">Save two or more places to your shortlist (♡ Save) and they line up here side by side.</div><div class="sy-ob">Back to return</div></div>'; cmp = []; return; }
+    cmp = L; cmpI = Math.max(0, L.indexOf(p)); drawCmp(); hideToast();
+  }
+  function drawCmp() {
+    if (!cmp) { cmpEl.className = 'sy-cmp'; return; }
+    if (!cmp.length) return;
+    var best = null, near = null, cheap = null, i, p;
+    for (i = 0; i < cmp.length; i++) { p = cmp[i]; if (p.cnt && (!best || p.rank > best.rank)) best = p; if (!near || p.drive < near.drive) near = p; }
+    var h = '<div class="sy-chead"><div class="sy-ct">Side by side</div><div class="sy-cs">◀ ▶ choose · OK open · ▲ remove from shortlist · Back to return</div></div><div class="sy-cols n' + cmp.length + '">';
+    for (i = 0; i < cmp.length; i++) {
+      p = cmp[i]; var c = TYPES[p.k][0], ph = pic(p), A = activeDeals(p), b = [];
+      if (p === best) b.push('<span class="sy-bdg g">Best rated</span>'); if (p === near) b.push('<span class="sy-bdg b">Closest</span>'); if (A.length) b.push('<span class="sy-bdg d">Real deal</span>');
+      h += '<div class="sy-col' + (i === cmpI ? ' sel' : '') + '" style="border-color:' + (i === cmpI ? c : 'rgba(255,255,255,0.08)') + '"><div class="sy-cpic">' + artHtml(p) + (ph ? '<div class="sy-img" style="background-image:url(\'' + ph.replace(/'/g, '%27') + '\')"></div>' : '') + '</div>' +
+        '<div class="sy-cb"><div class="sy-bdgs">' + b.join('') + '</div><div class="sy-kind" style="background:' + c + '">' + icon(p.k, 22, '#08111c') + TYPES[p.k][1] + '</div><div class="sy-cn">' + esc(p.n) + '</div>' +
+        '<div class="sy-crow2"><span>Drive</span><b>' + driveTxt(p) + '</b></div>' +
+        '<div class="sy-crow2"><span>Rating</span><b>' + (p.rs.length ? p.rs.map(function (r) { return (r.u === '%' ? r.v + '%' : r.v.toFixed(1) + '/10') + ' <small>' + esc(r.s) + ' · ' + fmtN(r.c) + '</small>'; }).join('<br>') : 'No public score') + '</b></div>' +
+        '<div class="sy-crow2"><span>Price</span><b>' + price(p) + '</b></div>' +
+        '<div class="sy-crow2"><span>Deal</span><b class="' + (A.length ? 'gold' : '') + '">' + (A.length ? esc(A[0].h) + ' <small>' + daysLeft(A[0].until) + '</small>' : 'None right now') + '</b></div>' +
+        '<div class="sy-crow2"><span>Good for</span><b>' + (p.tags.length ? esc(p.tags.slice(0, 4).join(', ')) : '·') + '</b></div></div></div>';
+    }
+    cmpEl.innerHTML = h + '</div>'; cmpEl.className = 'sy-cmp show';
+  }
+  function closeCmp() { cmp = null; cmpEl.className = 'sy-cmp'; if (selP && detail) drawDetail(); }
+
+  // ---------------------------------------------------------------- deal pop-ups
+  var toastI = -1, toastT = 0, toastShown = 0, DEALQ = [];
+  function dealQueue() {
+    DEALQ = []; if (!D) return;
+    for (var i = 0; i < D.pl.length; i++) { var p = D.pl[i]; if (p.drive > +opt('reach')) continue; var A = activeDeals(p); for (var j = 0; j < A.length; j++) DEALQ.push({ p: p, d: A[j] }); }
+    DEALQ.sort(function (a, b) { return a.p.drive - b.p.drive; });
+  }
+  function nextToast() {
+    clearTimeout(toastT);
+    if (!open || !opt('dealpop') || detail || cmp || orbit || zone === 'opts') { hideToast(); toastT = setTimeout(nextToast, 6000); return; }
+    dealQueue(); if (!DEALQ.length) { hideToast(); return; }
+    toastI = (toastI + 1) % DEALQ.length;
+    var q = DEALQ[toastI], c = TYPES[q.p.k][0];
+    toastEl.innerHTML = '<div class="sy-tbadge">REAL DEAL</div><div class="sy-tmain"><div class="sy-th">' + esc(q.d.h) + '</div><div class="sy-tp"><i style="background:' + c + '"></i>' + esc(q.p.n) + ' · ' + hrs(q.p.drive) + ' away</div>' +
+      '<div class="sy-tm"><b style="color:#ffd76a">' + daysLeft(q.d.until) + '</b> · ' + esc(q.d.src) + ' · ' + esc(q.d.note) + '</div></div><div class="sy-tgo">▶ Play<br><small>show me</small></div>';
+    toastEl.className = 'sy-toast show'; toastShown = Date.now();
+    toastT = setTimeout(function () { hideToast(); toastT = setTimeout(nextToast, 9000); }, 8000);
+  }
+  function hideToast() { if (toastEl) toastEl.className = 'sy-toast'; }
+  function goToast() {
+    if (!DEALQ.length || toastI < 0) return false;
+    var q = DEALQ[toastI]; if (LIST.indexOf(q.p) < 0) { flt = 'all'; applyFilter(); drawChips(); }
+    select(q.p); focus(q.p, Math.max(cam.z, 10.2), 1100); hideToast(); return true;
+  }
+
+  // ---------------------------------------------------------------- surprise me: a quick spin over the top places, then a landing
+  var spin = null;
+  function surprise() {
+    var pool = []; for (var i = 0; i < LIST.length; i++) if (LIST[i].cnt >= 50 && LIST[i].score >= 9.2) pool.push(LIST[i]);
+    if (!pool.length) pool = LIST.slice(); if (!pool.length) return;
+    spin = { n: 0, max: 6 + Math.floor(Math.random() * 3), pool: pool };
+    spinStep();
+  }
+  function spinStep() {
+    if (!spin || !open) return;
+    var p = spin.pool[Math.floor(Math.random() * spin.pool.length)];
+    if (p === selP && spin.pool.length > 1) p = spin.pool[(spin.pool.indexOf(p) + 1) % spin.pool.length];
+    selP = p; selT = Date.now(); baseDirty = true;
+    spin.n++;
+    if (spin.n >= spin.max) { focus(p, 10.4, 1400); spin = null; setTimeout(drawCard, 300); return; }
+    focus(p, 8.6, 380); drawCard(); setTimeout(spinStep, 420 + spin.n * 40);
+  }
+
+  // ---------------------------------------------------------------- the loop: base layer only when the view changes, live layer at <= 30 fps
+  var raf = 0, lastF = 0, lite = false, slow = 0, fN = 0;
+  function rq(f) { return (window.requestAnimationFrame || function (cb) { return setTimeout(function () { cb(Date.now()); }, 33); })(f); }
+  function loop() {
+    if (!open) { raf = 0; return; }
+    raf = rq(loop);
+    var now = Date.now(), moving = stepCam();
+    if (!moving && !introT && now - lastF < 33) return;
+    var dt = now - lastF; lastF = now;
+    if (moving || introT || baseDirty) drawBase();
+    drawOv(now);
+    // frame-rate guard: if the TV struggles, drop the tilt and the glows
+    if (dt < 400) { fN++; if (dt > 55) slow++; if (fN >= 90) { if (slow > 45 && !lite) { lite = true; mapWrap.className = 'sy-map'; } fN = 0; slow = 0; } }
+  }
+
+  // ---------------------------------------------------------------- open / close / keys
+  function build() {
+    el = document.createElement('div'); el.id = 'stays';
+    el.innerHTML = '<div class="sy-map"><canvas width="' + W + '" height="' + H + '"></canvas><canvas width="' + W + '" height="' + H + '"></canvas></div>' +
+      '<div class="sy-vig"></div><div class="sy-head"><div class="sy-title">Stays <i>&amp;</i> Camping</div><div class="sy-sub"></div></div>' +
+      '<div class="sy-chips"></div><div class="sy-card"></div><div class="sy-toast"></div><div class="sy-hint"></div><div class="sy-opts"></div><div class="sy-det"></div><div class="sy-orb"></div><div class="sy-cmp"></div>';
+    mapWrap = el.firstChild; cvBase = mapWrap.firstChild; cvOv = mapWrap.lastChild; gB = cvBase.getContext('2d'); gO = cvOv.getContext('2d');
+    headEl = el.childNodes[2]; chipsEl = el.childNodes[3]; cardEl = el.childNodes[4]; toastEl = el.childNodes[5]; hintEl = el.childNodes[6]; optEl = el.childNodes[7]; detEl = el.childNodes[8]; orbEl = el.childNodes[9]; cmpEl = el.childNodes[10];
+    (document.getElementById('stage') || document.body).appendChild(el);
+    el.addEventListener('click', function (ev) {
+      var t = ev.target;
+      while (t && t !== el && !(t.getAttribute && (t.getAttribute('data-c') || t.getAttribute('data-o') || t.getAttribute('data-a')))) t = t.parentNode;
+      if (t && t !== el) {
+        if (t.getAttribute('data-c') != null) { chipIdx = +t.getAttribute('data-c'); zone = 'chips'; chipAct(); }
+        else if (t.getAttribute('data-o') != null) { optRow = +t.getAttribute('data-o'); optAct(); }
+        else if (t.getAttribute('data-a') != null) { actI = +t.getAttribute('data-a'); act(actI); }
+        return;
+      }
+      if (ev.target === cvOv || ev.target === cvBase) {
+        var r = cvOv.getBoundingClientRect(), x = (ev.clientX - r.left) * W / r.width, y = (ev.clientY - r.top) * H / r.height, best = null, bd = 900;
+        for (var i = 0; i < PIN.length; i++) { var d = Math.pow(PIN[i].x - x, 2) + Math.pow(PIN[i].y - y, 2); if (d < bd) { bd = d; best = PIN[i].p; } }
+        if (best) { if (best === selP) openDetail(); else select(best); }
+      }
+    });
+    if (toastEl) toastEl.addEventListener('click', function () { goToast(); });
+  }
+  function hint() {
+    hintEl.innerHTML = zone === 'chips' ? '◀ ▶ choose · OK select · ▼ back to the map · Back closes'
+      : cmp ? '◀ ▶ choose · OK open · Back to return' : orbit ? 'Back or OK: stop the 3D fly-around' : detail ? '◀ ▶ choose a button · OK press it · ▲ ▼ next place · Back to the map'
+        : (selP ? '◀ ▲ ▶ ▼ hop between places · OK fly in · ⏪ ⏩ zoom · Back, then ▲ for filters' : '▲ filters · ◀ ▶ ▼ pick a place · ⏪ ⏩ zoom · Back closes');
+  }
+  function sub() {
+    if (!D) { headEl.lastChild.innerHTML = ''; return; }
+    headEl.lastChild.innerHTML = D.pl.length + ' real places within 4 hours · ratings from Hipcamp, Expedia & BIG4 · deals checked ' + esc(fmtDate(D.at));
+  }
+  function fmtDate(s) { var d = ymd(s); return d ? d.getDate() + ' ' + MON3[d.getMonth()] : s; }
+  function openScreen() {
+    if (!on('stays', true)) return;
+    if (!el) build();
+    pickBest(); flt = 'all'; applyFilter(); selP = null; detail = false; zone = 'map'; orbit = null; cmp = null; actI = 0; if (cmpEl) cmpEl.className = 'sy-cmp';
+    open = true; el.className = 'open'; lite = false;
+    mapWrap.className = 'sy-map' + (opt('tilt') ? ' tilt' : '');
+    try { if (window.SKY && SKY.pause) SKY.pause(true); } catch (e) { }
+    cam = { x: mx(152.4), y: my(-27.6), z: 7.4 };
+    introT = Date.now() + 500;
+    setTimeout(function () { flyTo(mx(153.02) + (W / 2 - VIEW.cx) / Math.pow(2, 9.05), my(-28.0) + (H / 2 - VIEW.cy) / Math.pow(2, 9.05), 9.05, 2000); }, 350);
+    sub(); drawChips(); drawCard(); drawOpts(); drawDetail(); hint();
+    toastI = -1; clearTimeout(toastT); hideToast(); toastT = setTimeout(nextToast, 3200);
+    if (!raf) raf = rq(loop);
+    fetchRemote(false);
+  }
+  function close() {
+    open = false; clearTimeout(toastT); spin = null;
+    if (el) { el.className = ''; detEl.className = 'sy-det'; }
+    for (var k in IMG) if (IMG.hasOwnProperty(k)) { IMG[k].im.onload = null; IMG[k].im.src = ''; } IMG = {}; imgN = 0;    // free the map memory
+    try { if (window.SKY && SKY.pause && !(window.ARCADE && ARCADE.isOpen && ARCADE.isOpen())) SKY.pause(false); } catch (e) { }
+  }
+  function openDetail() { if (!selP) return; detail = true; actI = 0; fitTrip(selP); selT = Date.now(); drawDetail(); hint(); hideToast(); }
+  // frame home, the road and the place in the open space left of the big card
+  function fitTrip(p) {
+    var x0 = Math.min(p.X, mx(HOME[1])), x1 = Math.max(p.X, mx(HOME[1])), y0 = Math.min(p.Y, my(HOME[0])), y1 = Math.max(p.Y, my(HOME[0])), i;
+    if (p.rt) for (i = 0; i < p.rt.length; i++) { x0 = Math.min(x0, p.rt[i][0]); x1 = Math.max(x1, p.rt[i][0]); y0 = Math.min(y0, p.rt[i][1]); y1 = Math.max(y1, p.rt[i][1]); }
+    var bw = Math.max(1e-4, x1 - x0), bh = Math.max(1e-4, y1 - y0), z = Math.log(Math.min(640 / bw, 560 / bh)) / Math.LN2;
+    z = Math.max(8, Math.min(11.4, z)); var s = Math.pow(2, z);
+    flyTo((x0 + x1) / 2 + (W / 2 - 540) / s, (y0 + y1) / 2 + (H / 2 - 610) / s, z, 1100);
+  }
+  function chipAct() {
+    var c = CHIPS[chipIdx][0];
+    if (c === '@saved' && flt === '@saved' && savedList().length >= 2) { zone = 'map'; openCmp(null); return; }
+    if (c === '@spin') { zone = 'map'; surprise(); }
+    else if (c === '@opts') { zone = 'opts'; optRow = 0; }
+    else {
+      flt = c; applyFilter(); selP = null; drawCard();
+      if (c === '@deals' && LIST.length) { zone = 'map'; select(LIST[0]); focus(LIST[0], 9.6, 1100); }
+      else if (LIST.length) flyTo(mx(152.95) + (W / 2 - VIEW.cx) / Math.pow(2, 8.4), my(-27.9) + (H / 2 - VIEW.cy) / Math.pow(2, 8.4), 8.4, 900);
+    }
+    drawChips(); drawOpts(); hint();
+  }
+  function optAct() {
+    var r = OPTROWS[optRow];
+    if (r[0] === 'reach') { var cur = +opt('reach'), i = REACH.indexOf(cur); OPT.reach = REACH[(i + 1) % REACH.length]; }
+    else OPT[r[0]] = !opt(r[0]);
+    saveOpt(); applyFilter(); mapWrap.className = 'sy-map' + (opt('tilt') && !lite ? ' tilt' : '');
+    drawOpts(); drawChips(); drawCard(); if (r[0] === 'dealpop' && !opt('dealpop')) hideToast();
+  }
+  function keyH(e) {
+    if (!open) return;
+    var k = e.keyCode, back = k === 10009 || k === 27 || k === 8 || k === 4, handled = true;
+    var play = k === 415 || k === 179 || k === 10252 || k === 19 || k === 85 || k === 126 || k === 80;
+    var zin = k === 417 || k === 427 || k === 187 || k === 107 || k === 228 || k === 33, zout = k === 412 || k === 428 || k === 189 || k === 109 || k === 227 || k === 34;
+    if (spin && !back) { e.preventDefault(); e.stopPropagation(); return; }
+    if (orbit) { if (back || k === 13) stopOrbit(); else if (zin) zoomBy(0.6); else if (zout) zoomBy(-0.6); e.preventDefault(); e.stopPropagation(); return; }
+    if (cmp) {
+      if (back) closeCmp();
+      else if (cmp.length && (k === 37 || k === 39)) { cmpI = Math.max(0, Math.min(cmp.length - 1, cmpI + (k === 39 ? 1 : -1))); drawCmp(); }
+      else if (cmp.length && k === 13) { var cp = cmp[cmpI]; closeCmp(); if (LIST.indexOf(cp) < 0) { flt = 'all'; applyFilter(); drawChips(); } select(cp); openDetail(); }
+      else if (cmp.length && k === 38) { var rp = cmp[cmpI]; if (isSaved(rp)) toggleSave(rp); cmp.splice(cmpI, 1); if (cmp.length < 1) closeCmp(); else { cmpI = Math.min(cmpI, cmp.length - 1); drawCmp(); } if (flt === '@saved') applyFilter(); drawChips(); }
+      e.preventDefault(); e.stopPropagation(); hint(); return;
+    }
+    if (zone === 'opts') {
+      if (back) zone = 'map';
+      else if (k === 38) { if (optRow > 0) optRow--; }
+      else if (k === 40) { if (optRow < OPTROWS.length - 1) optRow++; }
+      else if (k === 13 || k === 37 || k === 39) optAct();
+      else handled = false;
+      drawOpts();
+    } else if (zone === 'chips') {
+      if (back) close();
+      else if (k === 37 || k === 39) chipIdx = (chipIdx + (k === 39 ? 1 : -1) + CHIPS.length) % CHIPS.length;
+      else if (k === 13) chipAct();
+      else if (k === 40) zone = 'map';
+      else if (play) goToast();
+      else handled = false;
+      drawChips();
+    } else if (detail) {
+      if (back) { detail = false; drawDetail(); keepInView(selP); }
+      else if (k === 13) act(actI);
+      else if (k === 37 || k === 39) { actI = (actI + (k === 39 ? 1 : ACTS.length - 1)) % ACTS.length; drawDetail(); }
+      else if ((k === 38 || k === 40) && LIST.length > 1) { var R2 = LIST.slice().sort(function (a, b) { return b.rank - a.rank; }), ix = R2.indexOf(selP); select(R2[(ix + (k === 40 ? 1 : R2.length - 1)) % R2.length]); fitTrip(selP); drawDetail(); }
+      else if (zin) zoomBy(0.8); else if (zout) zoomBy(-0.8);
+      else handled = false;
+    } else {
+      if (back) { if (selP) { selP = null; baseDirty = true; drawCard(); } else close(); }
+      else if (k >= 37 && k <= 40) { var d = [37, 38, 39, 40].indexOf(k), sy = selP ? toScr(selP.X, selP.Y)[1] : 0; if ((d === 1 && (!selP || sy < 330)) || (!hop(d) && d === 1)) { zone = 'chips'; for (var i = 0; i < CHIPS.length; i++) if (CHIPS[i][0] === flt) chipIdx = i; drawChips(); } }
+      else if (k === 13) { if (selP) openDetail(); else hop(2); }
+      else if (zin) zoomBy(0.8); else if (zout) zoomBy(-0.8);
+      else if (play) { if (!goToast()) handled = false; }
+      else if (k === 82 || k === 18) { zone = 'chips'; drawChips(); }
+      else handled = false;
+    }
+    if (open) hint();
+    if (handled) { e.preventDefault(); e.stopPropagation(); }
+  }
+
+  // ---------------------------------------------------------------- a deal line for the dashboard headline (switch off: "Stays deal alerts")
+  function headline() {
+    if (!on('stays', true) || !on('staysDeals', true)) return '';
+    if (!D) pickBest(); if (!D) return '';
+    dealQueue(); if (!DEALQ.length) return '';
+    var q = DEALQ[Math.floor(Date.now() / (20 * 60000)) % DEALQ.length];
+    return 'Real deal: ' + q.d.h + ' at ' + q.p.n + ' (' + daysLeft(q.d.until) + '). OK > Stays map';
+  }
+
+  window.addEventListener('keydown', keyH, true);
+  pickBest();
+  setTimeout(function () { fetchRemote(false); }, 150 * 1000);
+  setInterval(function () { fetchRemote(false); }, 3 * HOUR);
+  window.STAYS = { open: openScreen, close: close, isOpen: function () { return open; }, headline: headline, refresh: function () { fetchRemote(true); } };
+})();
