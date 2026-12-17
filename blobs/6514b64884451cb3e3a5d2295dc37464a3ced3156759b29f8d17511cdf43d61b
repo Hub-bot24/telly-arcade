@@ -1,0 +1,1313 @@
+/*
+ * Out & About: family things to do, today plus the next 30 days, on one calendar page.
+ *
+ * Settings (OK on the remote) > Out & About.  Switch it off with "Out & About weekly picks".
+ *
+ * Where the list comes from: once a week Claude researches real events within 2 hours' drive of home
+ * (dates, place, drive time, cost and the page it came from) and puts one small file (about 25 KB) on
+ * the Telly update branch. The TV reads that file at most twice a day. A copy ships inside the app
+ * (js/outings-data.js) so the calendar works even before the first download.
+ * Data: about 50 KB a day at most. Nothing is sent anywhere; no trackers; the TV only reads.
+ * Everything in the file is shown as plain text (never as HTML or links), so a bad file can't do harm.
+ */
+(function () {
+  'use strict';
+  var S = window.DASH_SETTINGS || {}, OS = S.outings || {};
+  var DEMO = !!window.DASH_DEMO;
+  var URL = OS.url || 'https://raw.githubusercontent.com/Hub-bot24/telly-arcade/tv-events/events.json';
+  var DAY = 86400000, HOUR = 3600000, MIN = 60000, SPAN = 31, MAXDRIVE = 130;
+  var DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  var DAYS3 = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  var MON = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  var MON3 = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+  // colours and little line icons for each kind of outing
+  var KIND = {
+    christmas: ['#ff6f6f', 'Christmas', 'M32 8l5 11 12 1-9 8 3 12-11-6-11 6 3-12-9-8 12-1z'],
+    nye: ['#c79bff', 'New Year', 'M32 32L32 10M32 32L50 22M32 32L52 40M32 32L38 54M32 32L18 50M32 32L12 30M32 32L22 12'],
+    show: ['#ffb347', 'Show', 'M10 20h44v8a5 5 0 0 0 0 10v8H10v-8a5 5 0 0 0 0-10z M26 22v22'],
+    festival: ['#ff8fd1', 'Festival', 'M10 52L32 16l22 36z M32 16V6l10 4-10 4 M26 52l6-12 6 12'],
+    music: ['#ff8fd1', 'Music', 'M26 46V14l22-4v32 M26 46a6 6 0 1 1-12 0a6 6 0 0 1 12 0z M48 42a6 6 0 1 1-12 0a6 6 0 0 1 12 0z'],
+    sport: ['#5fd3ff', 'Sport', 'M32 10a22 22 0 1 0 0.1 0z M14 22c10 6 26 6 36 0 M14 42c10-6 26-6 36 0'],
+    run: ['#8dff7a', 'Fun run', 'M38 10a5 5 0 1 0 0.1 0z M22 30l10-8 8 8 8 2 M32 22l-4 16 10 6-2 12 M28 38l-10 14'],
+    outdoor: ['#3ee6b0', 'Outdoors', 'M8 50c8-14 16-14 24 0 M24 50c8-20 18-26 32 0 M44 14a6 6 0 1 0 0.1 0z'],
+    nature: ['#3ee6b0', 'Nature', 'M32 54V24 M32 24c-14 0-18-10-18-16 10 0 18 4 18 16z M32 34c12 0 16-8 16-14-8 0-16 4-16 14z'],
+    animals: ['#ffd166', 'Animals', 'M20 22a5 6 0 1 0 0.1 0z M44 22a5 6 0 1 0 0.1 0z M12 34a4 5 0 1 0 0.1 0z M52 34a4 5 0 1 0 0.1 0z M32 34c-8 0-14 8-14 14 0 5 6 6 14 4 8 2 14 1 14-4 0-6-6-14-14-14z'],
+    expo: ['#8fb8ff', 'Exhibition', 'M10 24L32 12l22 12z M14 28v18 M24 28v18 M40 28v18 M50 28v18 M10 52h44'],
+    market: ['#ffa36b', 'Market', 'M10 24l4-12h36l4 12z M14 24v28h36V24 M26 52V36h12v16'],
+    theme: ['#ff7ad9', 'Theme park', 'M32 14a18 18 0 1 0 0.1 0z M32 14v36 M14 32h36 M20 20l24 24 M44 20L20 44 M24 58h16']
+  };
+  var WHO = { kid: 'Younger kids', teen: 'Teens & adults', both: 'Both kids' };
+  var FILTERS = [['all', 'Everything'], ['both', 'Both kids'], ['kid', 'Younger kids'], ['teen', 'Teens & adults'], ['free', 'Free'], ['run', 'Fun runs'], ['rain', 'Rainy day']];
+
+  function $(id) { return document.getElementById(id); }
+  function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } }
+  function load(k, d) { try { var v = JSON.parse(store(k) || 'null'); return v == null ? d : v; } catch (e) { return d; } }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function features() { try { return JSON.parse(store('dash.features') || '{}') || {}; } catch (e) { return {}; } }
+  function on(k, def) { var f = features(); if (f.hasOwnProperty(k)) return !!f[k]; var d = S.features || {}; return d.hasOwnProperty(k) ? !!d[k] : def; }
+  function sod(d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
+  function addDays(d, n) { return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n); }
+  function ymd(s) { var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || '')); return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null; }
+  function key(d) { return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate(); }
+  function between(a, b) { return Math.round((sod(b) - sod(a)) / DAY); }
+  function str(v, max) { v = v == null ? '' : String(v).replace(/[\u0000-\u001f]/g, ' '); return v.length > max ? v.slice(0, max - 1) + '…' : v; }
+  function host(u) { var m = /^https:\/\/(?:www\.)?([^\/?#]+)/i.exec(String(u || '')); return m ? m[1].toLowerCase() : ''; }
+  function hrs(min) { return min >= 60 ? Math.floor(min / 60) + 'h' + (min % 60 ? ('0' + min % 60).slice(-2) : '') : min + ' min'; }
+  function num(v) { return (typeof v === 'number' && isFinite(v)) ? v : null; }
+  function shortDate(d) { return d.getDate() + ' ' + MON3[d.getMonth()]; }
+
+  // ---------------------------------------------------------------- the data: shipped copy, saved copy, weekly download
+  function clean(raw) {
+    if (!raw || typeof raw !== 'object' || !raw.events || !raw.events.length) return null;
+    var out = [], i, e, s, en;
+    for (i = 0; i < raw.events.length && out.length < 200; i++) {
+      e = raw.events[i]; if (!e || typeof e !== 'object') continue;
+      s = ymd(e.start); en = ymd(e.end || e.start);
+      if (!s || !en || en < s || !e.t) continue;
+      var drive = Math.max(0, Math.min(600, Math.round(+e.drive || 0)));
+      if (drive > MAXDRIVE) continue;                       // the 2-hour rule, enforced on the TV too
+      out.push({
+        id: str(e.id || ('e' + i), 40), t: str(e.t, 70), k: KIND[e.k] ? e.k : 'outdoor', s: s, e: en,
+        rep: e.repeat === 'sat' ? 6 : e.repeat === 'sun' ? 0 : -1,
+        when: str(e.when, 110), place: str(e.place, 70), drive: drive, cost: str(e.cost, 48), free: !!e.free,
+        who: WHO[e.who] ? e.who : 'both', why: str(e.why, 170), src: host(e.src), url: /^https:\/\/[^\s"<>]+$/.test(String(e.src || '')) ? String(e.src).slice(0, 300) : '', star: !!e.star, rain: !!e.rain,
+        la: num(e.lat), lo: num(e.lon), img: /^https:\/\/[^\s"'<>()\\]+$/.test(String(e.img || '')) ? String(e.img).slice(0, 400) : '', rt: decRoute(e.rt)
+      });
+    }
+    if (!out.length) return null;
+    return { at: str(raw.researched, 10), rv: str(raw.researched, 10) + '|' + str(raw.rev || '', 20), next: str(raw.nextResearch, 10), home: str((S.home || {}).name || (S.weather || {}).name || 'home', 30), note: str(raw.note, 200), ev: out };
+  }
+  var D = null;
+  function pickBest() {
+    var a = window.OUTINGS_DATA || null, b = load('out.data', null), best = a;
+    // newest wins: research date first, then the 'rev' stamp (a same-day fix such as added photos or routes)
+    function key(o) { return String(o.researched || '') + '|' + String(o.rev || ''); }
+    if (b && b.researched && (!a || key(b) >= key(a))) best = b;
+    D = clean(best) || clean(a);
+  }
+  var fetching = false;
+  function fetchRemote(force) {
+    if (DEMO || fetching || !on('outings', true)) return;
+    var av = String(window.TELLY_VERSION || (window.OUTINGS_DATA && OUTINGS_DATA.rev) || '');
+    if (av && store('out.av') !== av) { store('out.av', av); force = true; }
+    if (!force && Date.now() - (+store('out.fetchT') || 0) < 12 * HOUR) return;
+    fetching = true; store('out.fetchT', String(Date.now()));
+    var x = new XMLHttpRequest(), done = false;
+    function fin() { if (done) return; done = true; fetching = false; }
+    try {
+      x.open('GET', URL + '?w=' + Math.floor(Date.now() / (6 * HOUR)), true);   // one fresh copy per 6 hours, no cookies
+      x.timeout = 20000;
+      x.onreadystatechange = function () {
+        if (x.readyState !== 4) return;
+        if (x.status === 200 && x.responseText && x.responseText.length < 400000) {
+          try {
+            var j = JSON.parse(x.responseText), c = clean(j);
+            if (c && (!D || c.rv >= D.rv)) { store('out.data', x.responseText); D = c; if (open) render(); }
+          } catch (e) { }
+        }
+        fin();
+      };
+      x.ontimeout = x.onerror = fin;
+      x.send();
+    } catch (e) { fin(); }
+  }
+
+  // ---------------------------------------------------------------- what's on when
+  function occurs(ev, d) {
+    if (d < ev.s || d > ev.e) return false;
+    return ev.rep < 0 || d.getDay() === ev.rep;
+  }
+  function isLong(ev) { return ev.rep < 0 && between(ev.s, ev.e) > 6; }
+  var filter = 'all';
+  // things Joel has hidden, and the two group switches (all-month events, weekly runs); kept on the TV only
+  var HID = load('out.hidden', {}), OPT = load('out.opts', {});
+  if (typeof HID !== 'object' || !HID) HID = {}; if (typeof OPT !== 'object' || !OPT) OPT = {};
+  var GO = load('out.going', {}); if (typeof GO !== 'object' || !GO) GO = {};
+  function isGoing(ev) { return GO.hasOwnProperty(ev.id); }
+  function saveGo() { store('out.going', JSON.stringify(GO)); }
+  // real driving route, shipped as a Google-style encoded polyline (lat, lon at 1e-5)
+  function decRoute(str) {
+    if (typeof str !== 'string' || str.length < 4 || str.length > 4000) return null;
+    var out = [], i = 0, la = 0, lo = 0;
+    try {
+      while (i < str.length && out.length < 400) {
+        for (var n = 0; n < 2; n++) {
+          var r = 0, sh = 0, b;
+          do { b = str.charCodeAt(i++) - 63; r |= (b & 0x1f) << sh; sh += 5; } while (b >= 0x20 && i <= str.length);
+          var v = (r & 1) ? ~(r >> 1) : (r >> 1);
+          if (n) lo += v; else la += v;
+        }
+        out.push([la / 1e5, lo / 1e5]);
+      }
+    } catch (e) { return null; }
+    return out.length > 1 ? out : null;
+  }
+  function pic(ev) { return ev && ev.img && OPT.photos !== false ? ev.img : ''; }
+  function bgPic(ev, a) { var u = pic(ev); return u ? 'background-image:linear-gradient(180deg,rgba(10,14,22,' + (a || 0.35) + '),rgba(10,14,22,0.8) 45%,rgba(10,14,22,0.95) 80%),url(' + u + ');' : ''; }
+  function isHidden(ev) { return HID.hasOwnProperty(ev.id); }
+  function optOn(k) { return OPT[k] !== false; }
+  function saveHid() { store('out.hidden', JSON.stringify(HID)); store('out.opts', JSON.stringify(OPT)); }
+  function hidCount() { var n = 0, i; if (!D) return 0; for (i = 0; i < D.ev.length; i++) if (isHidden(D.ev[i])) n++; return n; }
+  // how far the family is happy to drive (Hide & show > How far we'll drive); plans you've marked always stay
+  var REACH = [30, 60, 90, 120, 180, 240];
+  function maxDrive() { var m = +OPT.reach; return m > 0 ? m : 240; }
+  function tooFar(ev) { return ev.drive > maxDrive() && !isGoing(ev); }
+  function reachTxt(m) { return m < 60 ? m + ' min' : (m / 60) + (m === 60 ? ' hour' : ' hours'); }
+  function passes(ev) {
+    if (tooFar(ev)) return false;
+    switch (filter) {
+      case 'both': return ev.who === 'both';
+      case 'kid': return ev.who === 'kid' || ev.who === 'both';
+      case 'teen': return ev.who === 'teen' || ev.who === 'both';
+      case 'free': return ev.free;
+      case 'run': return ev.k === 'run';
+      case 'rain': return ev.rain;
+    }
+    return true;
+  }
+  function rank(a, b) {
+    var ga = isGoing(a) ? 0 : 1, gb = isGoing(b) ? 0 : 1; if (ga !== gb) return ga - gb;
+    if (a.star !== b.star) return a.star ? -1 : 1;
+    var wa = a.who === 'both' ? 0 : 1, wb = b.who === 'both' ? 0 : 1;
+    if (wa !== wb) return wa - wb;
+    return a.drive - b.drive;
+  }
+  // the same, but a pick outdoors under a storm or heat warning drops below the indoor ones that day
+  function rankOn(d) {
+    return function (a, b) {
+      var ga = isGoing(a) ? 0 : 1, gb = isGoing(b) ? 0 : 1; if (ga !== gb) return ga - gb;
+      var pa = penalty(a, d), pb = penalty(b, d);
+      if (pa !== pb) return pa - pb;
+      return rank(a, b);
+    };
+  }
+  function penalty(ev, d) {
+    if (ev.rain) return 0;
+    var w = wxAt(ev, d), W = w ? warnings(w, ev) : [];
+    for (var i = 0; i < W.length; i++) if (W[i][0] === 'bad') return 2;
+    for (i = 0; i < W.length; i++) if (W[i][0] === 'meh' && /Rain/.test(W[i][1])) return 1;
+    return 0;
+  }
+  // events of one day: [short ones (start and end within a week), weekly ones, long-running ones]
+  function dayLists(d) {
+    var sh = [], wk = [], lg = [], i, ev;
+    if (!D) return { sh: sh, wk: wk, lg: lg };
+    for (i = 0; i < D.ev.length; i++) {
+      ev = D.ev[i];
+      if (!passes(ev) || !occurs(ev, d) || isHidden(ev)) continue;
+      if (ev.rep >= 0) { if (optOn('weekly')) wk.push(ev); }
+      else if (isLong(ev)) { if (optOn('long')) lg.push(ev); }
+      else sh.push(ev);
+    }
+    var r = rankOn(d); sh.sort(r); wk.sort(r); lg.sort(r);
+    return { sh: sh, wk: wk, lg: lg };
+  }
+
+  // ---------------------------------------------------------------- weather where each outing is, 16 days ahead
+  // One small Open-Meteo request (the same free service the dashboard uses) covers home plus every place with
+  // something on in the next 16 days, at most every 3 hours and only while Out & About is switched on (~15 KB).
+  var WX = load('out.wx', null), wxBusy = false;
+  function locKey(la, lo) { return (Math.round(la * 20) / 20).toFixed(2) + ',' + (Math.round(lo * 20) / 20).toFixed(2); }
+  function dstr(d) { return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
+  function homeLL() { var h = S.home || {}, w = S.weather || {}; var la = +h.lat || +w.lat, lo = +h.lon || +w.lon; return la && lo ? [la, lo] : null; }
+  function wxPlaces() {
+    var out = [], seen = {}, t = sod(new Date()), end = addDays(t, 15), hm = homeLL(), i, ev, k;
+    if (hm) { k = locKey(hm[0], hm[1]); seen[k] = 1; out.push([hm[0], hm[1], k]); }
+    for (i = 0; D && i < D.ev.length && out.length < 40; i++) {
+      ev = D.ev[i];
+      if (ev.la == null || ev.lo == null || ev.e < t || ev.s > end) continue;
+      k = locKey(ev.la, ev.lo); if (seen[k]) continue; seen[k] = 1; out.push([ev.la, ev.lo, k]);
+    }
+    return out;
+  }
+  function fetchWx(force) {
+    if (wxBusy || !on('outings', true) || !D) return;
+    if (!force && WX && WX.t && Date.now() - WX.t < 3 * HOUR) return;
+    var P = wxPlaces(); if (!P.length) return;
+    if (DEMO) { demoWx(P); return; }
+    var la = [], lo = [], i;
+    for (i = 0; i < P.length; i++) { la.push(P[i][0].toFixed(3)); lo.push(P[i][1].toFixed(3)); }
+    var url = 'https://api.open-meteo.com/v1/forecast?latitude=' + la.join(',') + '&longitude=' + lo.join(',') +
+      '&daily=weather_code,temperature_2m_max,precipitation_probability_max,precipitation_sum,wind_gusts_10m_max,uv_index_max&timezone=Australia%2FBrisbane&forecast_days=16';
+    wxBusy = true;
+    var x = new XMLHttpRequest(), done = false;
+    function fin() { if (!done) { done = true; wxBusy = false; } }
+    try {
+      x.open('GET', url, true); x.timeout = 20000;
+      x.onreadystatechange = function () {
+        if (x.readyState !== 4) return;
+        if (x.status === 200) {
+          try {
+            var j = JSON.parse(x.responseText), arr = (j && j.length) ? j : [j], days = {};
+            for (var n = 0; n < arr.length && n < P.length; n++) if (arr[n] && arr[n].daily && arr[n].daily.time) days[P[n][2]] = arr[n].daily;
+            WX = { t: Date.now(), days: days }; store('out.wx', JSON.stringify(WX));
+            if (open) render();
+          } catch (e) { }
+        }
+        fin();
+      };
+      x.ontimeout = x.onerror = fin;
+      x.send();
+    } catch (e) { fin(); }
+  }
+  // preview only: made-up weather so the warnings can be seen (never used on the TV)
+  function demoWx(P) {
+    var days = {}, t = sod(new Date()), i, n;
+    for (i = 0; i < P.length; i++) {
+      var dl = { time: [], weather_code: [], temperature_2m_max: [], precipitation_probability_max: [], precipitation_sum: [], wind_gusts_10m_max: [], uv_index_max: [] };
+      for (n = 0; n < 16; n++) {
+        var d = addDays(t, n), storm = d.getDay() === 0 && n < 7, hot = n === 1, wet = n === 4 || n === 5;
+        dl.time.push(dstr(d)); dl.weather_code.push(storm ? 95 : wet ? 63 : n % 3 ? 2 : 1);
+        dl.temperature_2m_max.push(hot ? 36 : 28 + (n % 4)); dl.precipitation_probability_max.push(storm ? 80 : wet ? 70 : 10);
+        dl.precipitation_sum.push(storm ? 18 : wet ? 9 : 0); dl.wind_gusts_10m_max.push(storm ? 65 : 30); dl.uv_index_max.push(12);
+      }
+      days[P[i][2]] = dl;
+    }
+    WX = { t: Date.now(), days: days };
+  }
+  function pickDay(dl, d) {
+    var k = dstr(d);
+    for (var i = 0; i < dl.time.length; i++) if (dl.time[i] === k) return {
+      code: dl.weather_code[i], max: dl.temperature_2m_max[i], pop: dl.precipitation_probability_max ? dl.precipitation_probability_max[i] : null,
+      sum: dl.precipitation_sum ? dl.precipitation_sum[i] : null, gust: dl.wind_gusts_10m_max ? dl.wind_gusts_10m_max[i] : null, uv: dl.uv_index_max ? dl.uv_index_max[i] : null };
+    return null;
+  }
+  // forecast at an outing's own place on a given day (null when it's more than 16 days out)
+  function wxAt(ev, d) {
+    if (!WX || !WX.days || !ev || ev.la == null) return null;
+    var dl = WX.days[locKey(ev.la, ev.lo)];
+    if (!dl) {                                                  // a place added since the last download: use the nearest one
+      var best = null, bd = 0.35;
+      for (var k in WX.days) if (WX.days.hasOwnProperty(k)) { var p = k.split(','), dd = Math.abs(p[0] - ev.la) + Math.abs(p[1] - ev.lo); if (dd < bd) { bd = dd; best = k; } }
+      dl = best && WX.days[best];
+    }
+    return dl ? pickDay(dl, d) : null;
+  }
+  // ---- hour by hour rain at the event's own place, fetched only when its card is opened (one tiny request, kept 2 h)
+  var HR = {}, hrBusy = {}, hrDry = false;
+  function endMin(ev) {
+    var re = /(\d{1,2})(?::(\d\d))?\s?(am|pm)/ig, m, last = null, n = 0;
+    while ((m = re.exec(ev.when || ''))) { last = m; n++; }
+    if (n < 2 || !/\bto\b|–|-/.test(ev.when || '')) return -1;
+    var h = +last[1] % 12 + (/pm/i.test(last[3]) ? 12 : 0); return h * 60 + (+last[2] || 0);
+  }
+  function hourly(ev, d) {
+    if (!ev || ev.la == null || OPT.hourly === false) return null;
+    var dd = Math.round((sod(d) - sod(new Date())) / DAY); if (dd < 0 || dd > 15) return null;
+    var k = locKey(ev.la, ev.lo) + '|' + dstr(d), c = HR[k];
+    if (c && Date.now() - c.t < 2 * HOUR) return c;
+    if (hrBusy[k]) return c || null;
+    if (DEMO) { var pp = [], mm = [], i; for (i = 0; i < 24; i++) { var r = i >= 13 && i <= 16; pp.push(r ? 70 + i : i > 16 && i < 19 ? 30 : 5); mm.push(r ? (i === 14 ? 4.2 : 1.6) : i === 17 ? 0.3 : 0); } HR[k] = { t: Date.now(), p: pp, m: mm }; return HR[k]; }
+    hrBusy[k] = 1;
+    var x = new XMLHttpRequest();
+    try {
+      x.open('GET', 'https://api.open-meteo.com/v1/forecast?latitude=' + ev.la.toFixed(3) + '&longitude=' + ev.lo.toFixed(3) +
+        '&hourly=precipitation_probability,precipitation&timezone=Australia%2FBrisbane&start_date=' + dstr(d) + '&end_date=' + dstr(d), true);
+      x.timeout = 15000;
+      x.onreadystatechange = function () {
+        if (x.readyState !== 4) return; hrBusy[k] = 0;
+        if (x.status === 200) try { var j = JSON.parse(x.responseText).hourly; HR[k] = { t: Date.now(), p: j.precipitation_probability, m: j.precipitation }; if (open && zone === 'day' && hideAsk >= 0) render(); } catch (e) { }
+      };
+      x.ontimeout = x.onerror = function () { hrBusy[k] = 0; };
+      x.send();
+    } catch (e) { hrBusy[k] = 0; }
+    return c || null;
+  }
+  function rainWords(H, a, b) {                     // when it rains between hours a and b, in words
+    var wet = [], i; for (i = a; i < b && i < 24; i++) if (H.m[i] >= 0.2 && H.p[i] >= 40) wet.push(i);
+    if (!wet.length) return '';
+    var heavy = 0; for (i = 0; i < wet.length; i++) heavy = Math.max(heavy, H.m[wet[i]]);
+    var w = heavy >= 4 ? 'Heavy rain' : heavy >= 1.5 ? 'Rain' : 'Showers';
+    return w + ' ' + clock(wet[0] * 60) + ' to ' + clock((wet[wet.length - 1] + 1) * 60);
+  }
+  function rainStrip(ev, d) {
+    var H = hourly(ev, d);
+    if (!H || !H.p) return OPT.hourly === false || ev.la == null ? '' : (Math.round((sod(d) - sod(new Date())) / DAY) <= 15 ? '<div class="oa-rh wait">Hour-by-hour rain loading…</div>' : '');
+    var st = startMin(ev), en = endMin(ev), a = st >= 0 ? Math.floor(st / 60) : -1, b = en > st ? Math.ceil(en / 60) : (a >= 0 ? a + 3 : -1);
+    var h = '<div class="oa-rh"><div class="oa-hrb">', i, tot = 0;
+    for (i = 6; i < 24; i++) {
+      var mm = H.m[i] || 0, p = H.p[i] || 0, ht = mm < 0.1 ? 3 : Math.min(64, 8 + mm * 13), inEv = a >= 0 && i >= a && i < b;
+      if (inEv) tot += mm;
+      h += '<i class="' + (inEv ? 'ev' : '') + '"><b style="height:' + ht + 'px;opacity:' + (0.35 + p / 160).toFixed(2) + ';background:' + (mm >= 4 ? '#5aa0ff' : mm >= 1 ? '#6fd0ff' : mm >= 0.2 ? '#9fe3ff' : '#3a4656') + '"></b>' +
+        (i % 3 === 0 ? '<u>' + clock(i * 60).replace(':00', '') + '</u>' : '') + '</i>';
+    }
+    h += '</div>';
+    var day = rainWords(H, 6, 24), during = a >= 0 ? rainWords(H, a, b) : '';
+    hrDry = a >= 0 && !during;
+    if (ev.rain && during) during += ' (it\'s indoors, so only the trip gets wet)';
+    var line = !day ? '<b class="dry">Dry all day</b>' : a < 0 ? '<b>' + day + '</b>' :
+      during ? '<b>' + during + '</b> while it\'s on (' + (Math.round(tot * 10) / 10) + ' mm)' : '<b>' + day + '</b>, <b class="dry">dry while it\'s on</b>';
+    return h + '<div class="oa-hrt">' + line + (a >= 0 ? '<span><i></i>Event hours</span>' : '') + '</div></div>';
+  }
+  // plain-English warnings for being outdoors: [level, short title, what to do]
+  function evening(ev) { return !!ev && /(\b([4-9]|1[01])(:\d\d)?\s?pm|evening|night|twilight|sundown|dusk|fireworks)/i.test(ev.when + ' ' + ev.t); }
+  function warnings(w, ev) {
+    var W = [];
+    if (!w) return W;
+    if (w.code >= 95) W.push(['bad', 'Storms forecast', 'Check BoM warnings before you leave.']);
+    else if ((w.pop || 0) >= 60 && (w.sum || 0) >= 3) W.push(['meh', 'Rain likely (' + Math.round(w.pop) + '%)', 'About ' + Math.round(w.sum) + ' mm. Take raincoats.']);
+    if (w.max >= 35 && evening(ev)) W.push(['meh', 'Hot day (' + Math.round(w.max) + '°)', 'Cooler by evening. Take water.']);
+    else if (w.max >= 35) W.push(['bad', 'Very hot (' + Math.round(w.max) + '°)', 'Go early or late, find shade.']);
+    else if (w.max >= 32) W.push(['meh', 'Hot (' + Math.round(w.max) + '°)', 'Take water and hats.']);
+    if (w.gust >= 60) W.push(['meh', 'Strong winds (gusts ' + Math.round(w.gust) + ' km/h)', 'Outdoor rides can close.']);
+    if (w.uv >= 11) W.push(['meh', 'Extreme UV (' + Math.round(w.uv) + ')', 'Shade from 9am to 3pm.']);
+    return W;
+  }
+  function big(W) { var o = []; for (var i = 0; i < W.length; i++) if (!/UV/.test(W[i][1])) o.push(W[i]); return o; }   // UV is high most summer days: not headline news
+  function bringList(ev, w) {
+    var b = [];
+    if (w && !ev.rain) {
+      if (w.uv >= 6) b.push('hats and sunscreen');
+      if (w.max >= 29) b.push('plenty of water');
+      if ((w.pop || 0) >= 40) b.push('raincoats');
+    }
+    if (ev.k === 'nature' || ev.k === 'outdoor') b.push('insect repellent');
+    if (ev.k === 'run') b.push('running shoes and a drink bottle');
+    if (ev.k === 'nye' || /firework|movie/i.test(ev.when)) b.push('a picnic rug');
+    if (/glow worm/i.test(ev.t)) b.push('a torch with red cellophane');
+    return b;
+  }
+  function homeWx(d) { var hm = homeLL(); return hm ? wxAt({ la: hm[0], lo: hm[1] }, d) : null; }
+  function wxFor(d) {
+    var hw = homeWx(d); if (hw) return hw;
+    try {
+      var W = window.DASHU && DASHU.DATA && DASHU.DATA.wx, dl = W && W.daily;
+      if (!dl || !dl.time) return null;
+      var k = d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
+      for (var i = 0; i < dl.time.length; i++) if (dl.time[i] === k) return { code: dl.weather_code[i], max: dl.temperature_2m_max[i], pop: dl.precipitation_probability_max ? dl.precipitation_probability_max[i] : null };
+    } catch (e) { }
+    return null;
+  }
+  function wxIcon(w) { return (window.DASHU && DASHU.weatherIcon) ? DASHU.weatherIcon(w.code, 1) : ''; }
+
+  // ---------------------------------------------------------------- drawing
+  function icon(k, size) {
+    var K = KIND[k] || KIND.outdoor;
+    return '<svg class="oa-ic" viewBox="0 0 64 64" width="' + size + '" height="' + size + '" fill="none" stroke="' + K[0] + '" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"><path d="' + K[2] + '"/></svg>';
+  }
+  function whoPill(w) { return '<span class="oa-who oa-' + w + '">' + WHO[w] + '</span>'; }
+  function driveRing(min) {
+    var r = 34, c = 2 * Math.PI * r, f = Math.min(1, Math.max(0.03, min / 120));
+    var col = min <= 30 ? '#3ee6b0' : min <= 60 ? '#5fd3ff' : min <= 90 ? '#ffd166' : '#ff9a6b';
+    return '<div class="oa-ring"><svg viewBox="0 0 84 84" width="84" height="84"><circle cx="42" cy="42" r="' + r + '" class="oa-rt"/>' +
+      '<circle cx="42" cy="42" r="' + r + '" fill="none" stroke="' + col + '" stroke-width="7" stroke-linecap="round" stroke-dasharray="' + (c * f).toFixed(1) + ' ' + c.toFixed(1) + '" transform="rotate(-90 42 42)"/></svg>' +
+      '<div class="oa-rn' + (min >= 60 ? ' long' : '') + '">' + (min < 5 ? '<b>Here</b>' : '<b>' + (min >= 60 ? hrs(min) : min) + '</b><small>' + (min >= 60 ? 'drive' : 'min') + '</small>') + '</div></div>';
+  }
+  // how far away, seen from the day you picked (a market on all weekend reads "Saturday · until 20 Dec")
+  function countdown(ev, d) {
+    var n = between(sod(new Date()), d), till = between(d, ev.e);
+    var lab = n <= 0 ? 'Today' : n === 1 ? 'Tomorrow' : n < 7 ? 'This ' + DAYS[d.getDay()] : 'In ' + n + ' days';
+    if (ev.rep >= 0) return lab + ' · every ' + DAYS[ev.rep];
+    if (n <= 0 && d > ev.s && till > 0) return 'On now · until ' + shortDate(ev.e);
+    if (till > 0) return lab + ' · until ' + shortDate(ev.e);
+    return lab;
+  }
+  function dateRange(ev) {
+    if (ev.rep >= 0) return 'Every ' + DAYS[ev.rep];
+    if (+ev.s === +ev.e) return DAYS[ev.s.getDay()] + ' ' + ev.s.getDate() + ' ' + MON[ev.s.getMonth()];
+    return shortDate(ev.s) + ' to ' + shortDate(ev.e) + (ev.e.getFullYear() !== ev.s.getFullYear() ? ' ' + ev.e.getFullYear() : '');
+  }
+
+  // the weather strip on the big card: forecast at that place, warnings, what to bring, and an indoor swap
+  function wxBlock(ev, d, list) {
+    var w = wxAt(ev, d), h = '<div class="oa-wxb">', i;
+    if (!w) {
+      h += '<div class="oa-wxl dim">' + (between(sod(new Date()), d) > 15 ? 'The forecast for this day shows up 16 days ahead.' : 'Getting the forecast…') + '</div>';
+    } else {
+      h += '<div class="oa-wxl">' + wxIcon(w) + '<b>' + Math.round(w.max) + '°</b>' +
+        '<span>Rain ' + Math.round(w.pop || 0) + '%</span><span>UV ' + Math.round(w.uv || 0) + '</span><span>Gusts ' + Math.round(w.gust || 0) + ' km/h</span></div>';
+      var W = ev.rain ? [] : warnings(w, ev);
+      if (ev.rain && (w.code >= 95 || (w.pop || 0) >= 60)) h += '<div class="oa-warn ok">Indoors, so the weather won\'t spoil it.</div>';
+      for (i = 0; i < W.length && i < 2; i++) h += '<div class="oa-warn ' + W[i][0] + '"><b>⚠ ' + esc(W[i][1]) + '.</b> ' + esc(W[i][2]) + '</div>';
+      if (penalty(ev, d)) {
+        for (i = 0; i < list.length; i++) if (list[i] !== ev && !penalty(list[i], d)) { h += '<div class="oa-alt">Better idea that day: <b>' + esc(list[i].t) + '</b> (' + (list[i].rain ? 'indoors, ' : '') + (list[i].drive < 5 ? 'right here' : hrs(list[i].drive)) + ')</div>'; break; }
+      }
+    }
+    var b = bringList(ev, w);
+    if (b.length) h += '<div class="oa-bring">Bring ' + esc(b.join(', ')) + '</div>';
+    return h + '</div>';
+  }
+  // "Our picks this weekend" along the bottom, weather-aware
+  function weekendLine() {
+    var t = sod(new Date()), out = [], i;
+    for (i = 0; i < 9 && out.length < 2; i++) {
+      var d = addDays(t, i); if (d.getDay() !== 6 && d.getDay() !== 0) continue;
+      var L = dayLists(d), p = L.sh[0] || L.wk[0]; if (!p) continue;
+      var w = wxAt(p, d), W = p.rain ? [] : big(warnings(w, p));
+      out.push('<span class="oa-wk"><em>' + DAYS[d.getDay()] + '</em>' + esc(p.t) + (w ? '<small>' + Math.round(w.max) + '°' + (W.length ? ' · ' + esc(W[0][1].replace(/ \(.*/, '').toLowerCase()) : '') + '</small>' : '') + '</span>');
+    }
+    return '<span class="oa-legh">★ This weekend</span>' + (out.join('') || '<span class="oa-wk">Nothing on yet. The list refreshes every Thursday.</span>');
+  }
+
+
+
+  // ---------------------------------------------------------------- times, QR codes, phone
+  // the first clock time in "From 5:30pm · movie 7pm" -> minutes after midnight
+  function startMin(ev) {
+    var m = /(\d{1,2})(?::(\d\d))?\s?(am|pm)/i.exec(ev.when || ''); if (!m) return /\bnoon\b/i.test(ev.when || '') ? 720 : -1;
+    var h = +m[1] % 12 + (/pm/i.test(m[3]) ? 12 : 0); return h * 60 + (+m[2] || 0);
+  }
+  function clock(mins) { mins = (mins + 1440) % 1440; var h = Math.floor(mins / 60), m = mins % 60, ap = h >= 12 ? 'pm' : 'am'; h = h % 12 || 12; return h + (m ? ':' + ('0' + m).slice(-2) : '') + ap; }
+  function leaveBy(ev) { var st = startMin(ev); if (st < 0 || ev.drive < 5) return ''; var l = st - ev.drive - 10; l = Math.floor(l / 5) * 5; return clock(l); }
+  var qrCache = {};
+  function qrSvg(url, px) {
+    if (!url || !window.qrcode) return '';
+    var k = url + '|' + px; if (qrCache[k]) return qrCache[k];
+    try {
+      var q = qrcode(0, 'M'); q.addData(url); q.make();
+      var n = q.getModuleCount(), d = '', r, c;
+      for (r = 0; r < n; r++) for (c = 0; c < n; c++) if (q.isDark(r, c)) d += 'M' + c + ' ' + r + 'h1v1h-1z';
+      return (qrCache[k] = '<svg class="oa-qr" viewBox="-2 -2 ' + (n + 4) + ' ' + (n + 4) + '" width="' + px + '" height="' + px + '" shape-rendering="crispEdges"><rect x="-2" y="-2" width="' + (n + 4) + '" height="' + (n + 4) + '" fill="#fff" rx="2"/><path d="' + d + '" fill="#0b1018"/></svg>');
+    } catch (e) { return ''; }
+  }
+  function phoneTopic() { return OS.phoneTopic || (S.rainPush || {}).topic || (S.family || {}).topic || ''; }
+  var sentAt = {};
+  function sendPhone(ev, d) {
+    var t = phoneTopic(); if (!t || !/^[\w-]{6,64}$/.test(t)) return false;
+    var lb = leaveBy(ev), body = DAYS[d.getDay()] + ' ' + d.getDate() + ' ' + MON[d.getMonth()] + (ev.when ? ', ' + ev.when : '') + '\n' + ev.place + ' (' + hrs(ev.drive) + ' drive' + (lb ? ', leave by ' + lb : '') + ')\n' + (ev.cost || '');
+    try {
+      var x = new XMLHttpRequest(); x.open('POST', 'https://ntfy.sh/' + t, true);
+      x.setRequestHeader('Title', ev.t.replace(/[^\x20-\x7e]/g, ''));
+      x.setRequestHeader('Tags', 'calendar');
+      if (ev.url) x.setRequestHeader('Click', ev.url);
+      if (ev.la != null) x.setRequestHeader('Actions', 'view, Directions, https://www.google.com/maps/dir/?api=1&destination=' + ev.la + ',' + ev.lo);
+      x.send(body); sentAt[ev.id] = Date.now(); return true;
+    } catch (e) { return false; }
+  }
+  var TICKET = '<svg class="oa-tk" viewBox="0 0 64 64" width="22" height="22" fill="none" stroke="currentColor" stroke-width="5" stroke-linejoin="round"><path d="M6 20h52v8a5 5 0 0 0 0 10v8H6v-8a5 5 0 0 0 0-10z"/><path d="M40 22v20" stroke-dasharray="4 4"/></svg>';
+
+  function relDay(n) { return n === 0 ? 'Today' : n === 1 ? 'Tomorrow' : 'In ' + n + ' days'; }
+  function kindsOf(L) { var o = [], i; for (i = 0; i < L.length && o.length < 3; i++) { var k = KIND[L[i].k][1].toLowerCase() + 's'; if (o.indexOf(k) < 0) o.push(k); } return o.join(', ').replace('christmass', 'Christmas').replace('new years', 'New Year'); }
+  function shortWarn(ev, d) {
+    if (ev.rain) return '';
+    var w = wxAt(ev, d), W = w ? big(warnings(w, ev)) : [];
+    return W.length ? '<em class="' + W[0][0] + '">⚠ ' + esc(W[0][1].replace(/ \(.*/, '')) + '</em>' : '';
+  }
+  // one row of the day's agenda
+  function agRow(ev, d, i) {
+    var meta = [];
+    var lb0 = leaveBy(ev);
+    if (ev.when) meta.push(esc(str(ev.when, 34)));
+    if (lb0 && isGoing(ev)) meta.push('<span class="y">leave ' + lb0 + '</span>');
+    meta.push(ev.drive < 5 ? 'right here' : hrs(ev.drive));
+    if (ev.free) meta.push('<span class="g">Free</span>');
+    return '<div class="oa-ar' + (isGoing(ev) ? ' go' : '') + '" data-i="' + i + '">' + (pic(ev) ? '<i class="oa-th2" style="background-image:url(' + pic(ev) + ')"></i>' : icon(ev.k, 40)) + (isGoing(ev) ? '<span class="oa-gob">' + TICKET + 'Going</span>' : '') +
+      '<div class="oa-at">' + (ev.star ? '<span class="oa-st">★</span>' : '') + esc(ev.t) + '</div>' +
+      '<div class="oa-am">' + meta.join(' · ') + ' <span class="oa-w2 oa-' + ev.who + '">' + WHO[ev.who] + '</span>' + shortWarn(ev, d) + '</div></div>';
+  }
+
+  // the drive map: home in the middle, every outing that day placed by its real direction and drive time
+  var COMPASS = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'];
+  function bearing(ev) {
+    var hm = homeLL(); if (!hm || ev.la == null) return null;
+    var dx = (ev.lo - hm[1]) * Math.cos(hm[0] * Math.PI / 180), dy = ev.la - hm[0];
+    if (Math.abs(dx) + Math.abs(dy) < 0.004) return { a: 0, here: true };
+    return { a: Math.atan2(dx, dy), here: false };
+  }
+  function dirWord(ev) { var b = bearing(ev); if (!b) return ''; if (b.here || ev.drive < 5) return 'right here'; var i = Math.round(((b.a * 180 / Math.PI) + 360) % 360 / 45) % 8; return COMPASS[i]; }
+  function driveMap(d, list) {
+    var W = 560, C = W / 2, R = 232, i, maxM = 30;
+    for (i = 0; i < list.length; i++) if (list[i].drive > maxM) maxM = list[i].drive;
+    maxM = Math.min(120, Math.ceil(maxM / 30) * 30);
+    var h = '<div class="oa-map"><div class="oa-mt">Where they are <small>by drive time from home</small></div><div class="oa-mbox">' +
+      '<svg viewBox="0 0 ' + W + ' ' + W + '" width="' + W + '" height="' + W + '"><defs>' +
+      '<radialGradient id="oaMg" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#ffb36b" stop-opacity="0.16"/><stop offset="1" stop-color="#ffb36b" stop-opacity="0"/></radialGradient>' +
+      '<linearGradient id="oaSw" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ffd9a8" stop-opacity="0"/><stop offset="1" stop-color="#ffd9a8" stop-opacity="0.18"/></linearGradient></defs>' +
+      '<circle cx="' + C + '" cy="' + C + '" r="' + R + '" fill="url(#oaMg)"/>';
+    var RINGS = [15, 30, 60, 90, 120];
+    for (var q = 0; q < RINGS.length; q++) {
+      var m = RINGS[q]; if (m > maxM) break;
+      var rr = R * Math.sqrt(m / maxM);
+      h += '<circle cx="' + C + '" cy="' + C + '" r="' + rr.toFixed(1) + '" class="oa-mr"/>' +
+        '<text x="' + (C + 6) + '" y="' + (C - rr + 18).toFixed(1) + '" class="oa-ml">' + (m < 60 ? m + ' min' : hrs(m)) + '</text>';
+    }
+    h += '<line x1="' + C + '" y1="' + (C - R - 8) + '" x2="' + C + '" y2="' + (C + R + 8) + '" class="oa-mx"/><line x1="' + (C - R - 8) + '" y1="' + C + '" x2="' + (C + R + 8) + '" y2="' + C + '" class="oa-mx"/>' +
+      '<text x="' + C + '" y="16" class="oa-mn">N</text>' +
+      '';
+    // dots: work out where each goes, then gently push apart any that overlap so every number can be read
+    var P = [], i2, j2, it;
+    for (i = 0; i < list.length; i++) {
+      var b = bearing(list[i]); if (!b) continue;
+      var r = b.here ? 0 : Math.max(32, R * Math.sqrt(Math.min(list[i].drive, maxM) / maxM));
+      P.push({ i: i, x: C + r * Math.sin(b.a) + (b.here ? 0.1 * i : 0), y: C - r * Math.cos(b.a) + (b.here ? 0.1 : 0) });
+    }
+    for (it = 0; it < 60; it++) {
+      for (i2 = 0; i2 < P.length; i2++) {
+        for (j2 = i2 + 1; j2 < P.length; j2++) {
+          var dx2 = P[j2].x - P[i2].x, dy2 = P[j2].y - P[i2].y, dd2 = Math.sqrt(dx2 * dx2 + dy2 * dy2) || 0.01, need = (P[i2].i === dIdx || P[j2].i === dIdx) ? 38 : 31;
+          if (dd2 < need) { var pu = (need - dd2) / 2 / dd2; P[i2].x -= dx2 * pu; P[i2].y -= dy2 * pu; P[j2].x += dx2 * pu; P[j2].y += dy2 * pu; }
+        }
+        var hx = P[i2].x - C, hy = P[i2].y - C, hd = Math.sqrt(hx * hx + hy * hy) || 0.01;
+        if (hd < 32) { P[i2].x = C + hx / hd * 32; P[i2].y = C + hy / hd * 32; }
+      }
+    }
+    var dots = '', selDot = '';
+    for (i2 = 0; i2 < P.length; i2++) {
+      var ev = list[P[i2].i], x = P[i2].x, y = P[i2].y, col = KIND[ev.k][0], on = P[i2].i === dIdx, n = P[i2].i + 1;
+      var g = '<g class="oa-dot' + (on ? ' on' : '') + '" data-c="' + P[i2].i + '">' + (on ? '<circle cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="27" fill="none" stroke="' + col + '" stroke-width="3" class="oa-ping"/>' : '') +
+        '<circle cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="' + (on ? 19 : 14) + '" fill="' + col + '"' + (on ? ' stroke="#fff" stroke-width="2"' : ' fill-opacity="0.8"') + '/>' +
+        '<text x="' + x.toFixed(1) + '" y="' + (y + (on ? 7 : 5)).toFixed(1) + '" class="oa-dn2' + (on ? ' on' : '') + '">' + n + '</text></g>';
+      if (on) selDot = g; else dots += g;
+    }
+    h += dots + '<circle cx="' + C + '" cy="' + C + '" r="11" fill="#fff"/><circle cx="' + C + '" cy="' + C + '" r="20" fill="none" stroke="#fff" stroke-opacity="0.5" stroke-width="2" class="oa-home"/>' + selDot + '</svg><div class="oa-sweep"><svg viewBox="0 0 ' + W + ' ' + W + '" width="' + W + '" height="' + W + '"><path d="M' + C + ' ' + C + ' L' + (C + R) + ' ' + C + ' A' + R + ' ' + R + ' 0 0 0 ' + (C + R * Math.cos(-0.7)).toFixed(1) + ' ' + (C + R * Math.sin(-0.7)).toFixed(1) + ' Z" fill="url(#oaSw)"/></svg></div></div>';
+    if (window.OAHOLO) h = '<div class="oa-map"><div class="oa-mt">Live map <small>each light is an event · the arc is your drive</small></div><div class="oa-mbox holo-slot"></div>';
+    var cur = list[dIdx];
+    fxEv = cur || null;
+    if (cur) {
+      var dw = dirWord(cur), bl = bringList(cur, wxAt(cur, d)), alt = '';
+      if (penalty(cur, d)) for (i = 0; i < list.length; i++) if (list[i] !== cur && !penalty(list[i], d)) { alt = list[i]; break; }
+      var qr = qrSvg(cur.url, 132), lbm = leaveBy(cur);
+      h += '<div class="oa-mi' + (qr ? ' hasqr' : '') + '">' + (qr ? '<div class="oa-qrw">' + qr + '<small>Scan to book</small></div>' : '') + '<div class="oa-mit"><span class="oa-cn" style="background:' + KIND[cur.k][0] + '">' + (dIdx + 1) + '</span>' + esc(cur.t) + '</div>' +
+        '<div class="oa-mid">' + (cur.drive < 5 ? 'Right here at home' : hrs(cur.drive) + ' drive' + (dw ? ', ' + dw : '')) + (lbm ? ' · <b class="y">leave by ' + lbm + '</b>' : '') + '</div>' +
+        (alt ? '<div class="oa-alt">Weather looks rough. Better idea: <b>' + esc(alt.t) + '</b> (' + (alt.rain ? 'indoors, ' : '') + hrs(alt.drive) + ')</div>' : '') +
+        (bl.length ? '<div class="oa-mib">Bring ' + esc(bl.join(', ')) + '</div>' : '') +
+        '<div class="oa-mis">Checked on ' + esc(cur.src || 'the organiser\'s site') + '. Check it before you go.</div></div>';
+    }
+    // quick answers for the whole day
+    var near = null, inn = [], fr = [];
+    for (i = 0; i < list.length; i++) {
+      var e3 = list[i];
+      if (!near || e3.drive < near.drive) near = e3;
+      if (e3.rain && inn.length < 3) inn.push(i);
+      if (e3.free && e3.who === 'both' && fr.length < 3) fr.push(i);
+    }
+    function nums(a) { var o = []; for (var q = 0; q < a.length; q++) o.push('<span class="oa-cn sm" style="background:' + KIND[list[a[q]].k][0] + '">' + (a[q] + 1) + '</span>' + esc(str(list[a[q]].t, 26))); return o.join(''); }
+    if (near) {
+      h += '<div class="oa-qa">' +
+        '<div><em>Closest</em><span class="oa-cn sm" style="background:' + KIND[near.k][0] + '">' + (list.indexOf(near) + 1) + '</span>' + esc(near.t) + ' · ' + (near.drive < 5 ? 'right here' : hrs(near.drive)) + '</div>' +
+        (fr.length ? '<div><em>Free, both kids</em>' + nums(fr) + '</div>' : '') +
+        (inn.length ? '<div><em>If it rains</em>' + nums(inn) + '</div>' : '') + '</div>';
+    }
+    return h + '</div>';
+  }
+
+  // OK on a card: what do you want to do with it?
+  var shSel = 0, shMsg = '';
+  function sheetOpts(ev) {
+    var o = [['go', isGoing(ev) ? 'Not going any more' : 'We\'re going!']];
+    if (phoneTopic()) o.push(['phone', sentAt[ev.id] ? 'Sent to your phone ✓' : 'Send to my phone']);
+    o.push(['hide', 'Hide it'], ['back', 'Close']);
+    return o;
+  }
+  function sheetHTML(ev) {
+    var o = sheetOpts(ev), h = '<div class="oa-ask"><b>' + esc(ev.t) + '</b><div class="oa-sh">';
+    if (shSel >= o.length) shSel = o.length - 1;
+    for (var i = 0; i < o.length; i++) h += '<span class="oa-so' + (i === shSel ? ' sel' : '') + (o[i][0] === 'go' && !isGoing(ev) ? ' gold' : '') + '" data-so="' + i + '">' + (o[i][0] === 'go' ? TICKET : '') + o[i][1] + '</span>';
+    h += '</div>' + (shMsg ? '<small>' + esc(shMsg) + '</small>' : (!phoneTopic() && ev.url ? '<small>Scan the code on the right to open it on your phone</small>' : '')) + '</div>';
+    return h;
+  }
+  function sheetDo(ev, d) {
+    var o = sheetOpts(ev)[shSel]; if (!o) return;
+    shMsg = '';
+    if (o[0] === 'go') { if (isGoing(ev)) { delete GO[ev.id]; unlog(ev); } else { GO[ev.id] = key(d); logGo(ev, d); celebrate(); } saveGo(); }
+    else if (o[0] === 'phone') { shMsg = sendPhone(ev, d) ? 'Sent. Check your phone.' : 'Couldn\'t send it just now.'; }
+    else if (o[0] === 'hide') { HID[ev.id] = 1; delete GO[ev.id]; saveHid(); saveGo(); hideAsk = -1; }
+    else hideAsk = -1;
+  }
+  // a burst of gold confetti when you commit to something
+  function celebrate() {
+    if (!el || !document.body.className.match(/\bmotion\b/)) return;
+    var c = document.createElement('div'); c.className = 'oa-conf'; var h = '', i;
+    for (i = 0; i < 40; i++) {
+      var a = (i / 40) * 360 + (i * 37 % 20), dist = 220 + (i * 53 % 260), col = ['#ffd166', '#ffb36b', '#ff8fd1', '#8dff7a', '#5fd3ff'][i % 5];
+      h += '<i style="-webkit-transform:rotate(' + a + 'deg);transform:rotate(' + a + 'deg)"><b class="d' + (i % 4) + '" style="background:' + col + ';-webkit-animation-delay:' + (i % 6) * 30 + 'ms;animation-delay:' + (i % 6) * 30 + 'ms"></b></i>';
+    }
+    c.innerHTML = h; el.appendChild(c);
+    setTimeout(function () { if (c.parentNode) c.parentNode.removeChild(c); }, 1800);
+  }
+
+  // ---------------------------------------------------------------- living backdrops (CSS only, composited, paused when hidden)
+  function rnd(seed) { var x = Math.sin(seed * 9301 + 49297) * 233280; return x - Math.floor(x); }
+  function fxType(ev) {
+    if (!ev) return '';
+    var tx = ev.t + ' ' + ev.when + ' ' + ev.place;
+    if (ev.k === 'nye' || /firework/i.test(tx)) return 'fw';
+    if (ev.k === 'christmas') return 'xmas';
+    if (/aqua|water|beach|surf|swim|whale|ocean|sea\b|river|lake/i.test(tx)) return 'water';
+    if (evening(ev)) return 'night';
+    return 'glow';
+  }
+  function fxHTML(type, col) {
+    var h = '', i, r;
+    if (type === 'fw') {
+      var FC = ['#ffd166', '#ff8fd1', '#5fd3ff', '#8dff7a', '#c79bff', '#ff6f6f'];
+      for (i = 0; i < 5; i++) {
+        var fx = 8 + rnd(i + 1) * 84, fy = 8 + rnd(i + 11) * 50, fc = FC[i % FC.length], dl = (i * 0.83).toFixed(2), sz = 0.7 + rnd(i + 5) * 0.8;
+        h += '<div class="fw" style="left:' + fx + '%;top:' + fy + '%;-webkit-transform:scale(' + sz + ');transform:scale(' + sz + ')">';
+        for (r = 0; r < 12; r++) h += '<i style="-webkit-transform:rotate(' + (r * 30) + 'deg);transform:rotate(' + (r * 30) + 'deg)"><b style="background:' + fc + ';-webkit-animation-delay:' + dl + 's;animation-delay:' + dl + 's"></b></i>';
+        h += '<u style="background:' + fc + ';-webkit-animation-delay:' + dl + 's;animation-delay:' + dl + 's"></u></div>';
+      }
+    } else if (type === 'xmas') {
+      var XC = ['#ff4d4d', '#ffd166', '#3ee68a', '#ff9a6b', '#fff1c1'];
+      for (i = 0; i < 12; i++) {
+        var bs = 18 + rnd(i + 3) * 110, bc = XC[i % XC.length];
+        h += '<i class="bk" style="left:' + (rnd(i + 7) * 100).toFixed(1) + '%;top:' + (rnd(i + 17) * 100).toFixed(1) + '%;width:' + bs + 'px;height:' + bs + 'px;background:radial-gradient(circle,' + bc + ' 0%,' + bc + '00 68%);-webkit-animation-delay:-' + (rnd(i + 9) * 4).toFixed(2) + 's;animation-delay:-' + (rnd(i + 9) * 4).toFixed(2) + 's;-webkit-animation-duration:' + (2.4 + rnd(i) * 3).toFixed(2) + 's;animation-duration:' + (2.4 + rnd(i) * 3).toFixed(2) + 's"></i>';
+      }
+      h += '<div class="lights">'; for (i = 0; i < 26; i++) h += '<i style="background:' + XC[i % 4] + ';-webkit-animation-delay:-' + (i % 4 * 0.5) + 's;animation-delay:-' + (i % 4 * 0.5) + 's"></i>'; h += '</div>';
+    } else if (type === 'water') {
+      var WV = ['M0 60 Q 120 20 240 60 T 480 60 T 720 60 T 960 60 T 1200 60 T 1440 60 T 1680 60 T 1920 60 T 2160 60 T 2400 60 T 2640 60 T 2880 60 T 3120 60 T 3360 60 T 3600 60 T 3840 60 V 200 H 0 Z'];
+      for (i = 0; i < 3; i++) h += '<div class="wv wv' + i + '"><svg viewBox="0 0 3840 200" width="3840" height="200" preserveAspectRatio="none"><path d="' + WV[0] + '" fill="' + ['#1fa2d6', '#38c8e8', '#7fe3ff'][i] + '" fill-opacity="' + [0.22, 0.16, 0.10][i] + '"/></svg></div>';
+      for (i = 0; i < 8; i++) h += '<i class="bub" style="left:' + (rnd(i + 2) * 100).toFixed(1) + '%;-webkit-animation-delay:-' + (rnd(i + 4) * 9).toFixed(1) + 's;animation-delay:-' + (rnd(i + 4) * 9).toFixed(1) + 's"></i>';
+    } else if (type === 'night') {
+      for (i = 0; i < 50; i++) { var ss = rnd(i + 21) < 0.85 ? 2 : 4; h += '<i class="st" style="left:' + (rnd(i + 31) * 100).toFixed(1) + '%;top:' + (rnd(i + 41) * 72).toFixed(1) + '%;width:' + ss + 'px;height:' + ss + 'px;-webkit-animation-delay:-' + (rnd(i) * 5).toFixed(1) + 's;animation-delay:-' + (rnd(i) * 5).toFixed(1) + 's"></i>'; }
+      h += '<div class="moon"></div><i class="shoot"></i>';
+    } else if (type === 'glow') {
+      for (i = 0; i < 3; i++) h += '<i class="orb" style="left:' + (rnd(i + 51) * 90).toFixed(1) + '%;top:' + (rnd(i + 61) * 80).toFixed(1) + '%;background:radial-gradient(circle,' + col + '55 0%,' + col + '00 70%);-webkit-animation-delay:-' + (i * 3) + 's;animation-delay:-' + (i * 3) + 's"></i>';
+    }
+    return h;
+  }
+  function setFxOn(host, ev, lvl) {
+    if (!host) return;
+    var t = fxType(ev), col = ev ? KIND[ev.k][0] : '', k = t + col;
+    host.className = 'oa-fx lv-' + lvl + (t ? ' fx-' + t : '');
+    if (host.getAttribute('data-k') === k) return;
+    host.setAttribute('data-k', k);
+    host.innerHTML = t ? '<div class="fxw">' + fxHTML(t, col) + '</div>' : '';
+  }
+
+  // ---------------------------------------------------------------- Our plans + adventure badges
+  var mRow = 0, LOG = load('out.log', {}); if (typeof LOG !== 'object' || !LOG) LOG = {};
+  function logGo(ev, d) { LOG[ev.id] = { t: ev.t, k: ev.k, f: ev.free ? 1 : 0, r: ev.drive, n: evening(ev) ? 1 : 0, d: key(d) }; store('out.log', JSON.stringify(LOG)); }
+  function unlog(ev) { delete LOG[ev.id]; store('out.log', JSON.stringify(LOG)); }
+  function doneList() { var t = key(sod(new Date())), o = [], k; for (k in LOG) if (LOG.hasOwnProperty(k) && LOG[k].d < t) o.push(LOG[k]); o.sort(function (a, b) { return b.d - a.d; }); return o; }
+  var BADGES = [
+    ['First adventure', 'Your first outing together', function (L) { return L.length >= 1; }],
+    ['High five', '5 outings', function (L) { return L.length >= 5; }],
+    ['Summer legends', '10 outings', function (L) { return L.length >= 10; }],
+    ['Fun runners', 'A parkrun or fun run', function (L) { return cnt(L, function (x) { return x.k === 'run'; }) >= 1; }],
+    ['Night owls', '2 evening events', function (L) { return cnt(L, function (x) { return x.n; }) >= 2; }],
+    ['Road trippers', 'Went an hour or more away', function (L) { return cnt(L, function (x) { return x.r >= 60; }) >= 1; }],
+    ['Free fun', '3 free outings', function (L) { return cnt(L, function (x) { return x.f; }) >= 3; }],
+    ['Christmas spirit', '3 Christmas events', function (L) { return cnt(L, function (x) { return x.k === 'christmas'; }) >= 3; }],
+    ['Culture club', 'A show or exhibition', function (L) { return cnt(L, function (x) { return x.k === 'show' || x.k === 'expo'; }) >= 1; }],
+    ['Wild ones', 'Animals or nature', function (L) { return cnt(L, function (x) { return x.k === 'animals' || x.k === 'nature'; }) >= 1; }]
+  ];
+  function cnt(L, f) { var n = 0; for (var i = 0; i < L.length; i++) if (f(L[i])) n++; return n; }
+  function cd(ev, d) {
+    var st = startMin(ev), at = new Date(d.getFullYear(), d.getMonth(), d.getDate(), st >= 0 ? Math.floor(st / 60) : 9, st >= 0 ? st % 60 : 0), ms = at - new Date();
+    if (ms <= 0) return between(sod(new Date()), d) === 0 ? 'Today' : 'On now';
+    var dd = Math.floor(ms / DAY), hh = Math.floor(ms % DAY / HOUR), mm = Math.floor(ms % HOUR / MIN), ss = Math.floor(ms % MIN / 1000);
+    if (dd >= 2) return dd + ' days';
+    if (dd === 1) return '1 day ' + hh + ' h';
+    return ('0' + hh).slice(-2) + ':' + ('0' + mm).slice(-2) + ':' + ('0' + ss).slice(-2);
+  }
+  function mineView() {
+    var G = goList(), L = doneList(), h = '', i;
+    h += '<div class="oa-vh"><div class="oa-title">Our <i>plans</i></div><div class="oa-sub">Things you\'re going to · <b>OK</b> opens that day · <span class="oa-okb">Back</span> calendar</div></div>';
+    h += '<div class="oa-mine">';
+    if (!G.length) h += '<div class="oa-hn big">Nothing marked yet. Open any day, pick an event, press OK and choose <b>We\'re going!</b></div>';
+    if (mRow >= G.length) mRow = Math.max(0, G.length - 1);
+    for (i = 0; i < G.length && i < 6; i++) {
+      var g = G[i], ev = g.ev, K = KIND[ev.k], w = wxAt(ev, g.d), lb = leaveBy(ev), on = i === mRow;
+      if (on) fxEv = ev;
+      h += '<div class="oa-mr2' + (on ? ' sel' : '') + '" data-m="' + i + '" style="border-color:' + K[0] + '66">' +
+        '<div class="oa-mdt"><b>' + g.d.getDate() + '</b><span>' + MON3[g.d.getMonth()] + '</span><small>' + DAYS3[g.d.getDay()] + '</small></div>' +
+        '<div class="oa-mbody"><div class="oa-mtt">' + icon(ev.k, 34) + esc(ev.t) + '</div><div class="oa-mmeta">' + esc(str(ev.when, 60)) + ' · ' + hrs(ev.drive) + (lb ? ' · <b class="y">leave by ' + lb + '</b>' : '') + (w ? ' · ' + Math.round(w.max) + '° there' : '') + '</div></div>' +
+        '<div class="oa-mcd" data-cd="' + i + '"><small>Starts in</small><b>' + cd(ev, g.d) + '</b></div></div>';
+    }
+    h += '</div><div class="oa-adv"><div class="oa-advh"><b>' + L.length + '</b>adventure' + (L.length === 1 ? '' : 's') + ' so far</div><div class="oa-bdg">';
+    for (i = 0; i < BADGES.length; i++) { var got = BADGES[i][2](L); h += '<div class="oa-bg' + (got ? ' got' : '') + '"><i>' + (got ? '★' : '☆') + '</i><b>' + BADGES[i][0] + '</b><small>' + BADGES[i][1] + '</small></div>'; }
+    h += '</div><div class="oa-advf">Events you mark as going count once the day has passed.</div></div>';
+    return h;
+  }
+
+  // ---------------------------------------------------------------- Surprise me: a slot-machine spin for a great family outing
+  var spinPick = null, spinDay = null, spinPhase = 0, spinReel = [], spinT = 0, spinN = 0;
+  function spinPool() {
+    var t = sod(new Date()), o = [], i, j, saved = filter; filter = 'all';
+    for (i = 0; i < 15; i++) { var d = addDays(t, i), L = dayLists(d), A = L.sh.concat(L.wk);
+      for (j = 0; j < A.length; j++) { var ev = A[j]; if (ev.who === 'teen' || isGoing(ev)) continue; var sc = (ev.who === 'both' ? 3 : 1) + (ev.star ? 2 : 0) + (ev.free ? 1 : 0) - penalty(ev, d) * 2 - ev.drive / 60 + (d.getDay() === 0 || d.getDay() === 6 ? 1 : 0); if (sc > 1.5) o.push({ ev: ev, d: d, sc: sc }); } }
+    filter = saved; return o;
+  }
+  function spinStart() {
+    var P = spinPool(); spinN++;
+    if (!P.length) { spinPick = null; spinPhase = 2; return; }
+    var w = 0, i; for (i = 0; i < P.length; i++) w += P[i].sc;
+    var r = rnd(Date.now() % 100000 + spinN) * w, pick = P[0];
+    for (i = 0; i < P.length; i++) { r -= P[i].sc; if (r <= 0) { pick = P[i]; break; } }
+    spinPick = pick.ev; spinDay = pick.d; spinPhase = 1; spinReel = [];
+    for (i = 0; i < 26; i++) spinReel.push(P[Math.floor(rnd(i * 7 + spinN) * P.length)].ev);
+    spinReel.push(pick.ev);
+    clearTimeout(spinT);
+    setTimeout(function () { var r2 = el && el.querySelector('.oa-reel'); if (r2) { r2.style.webkitTransform = r2.style.transform = 'translateY(-' + (spinReel.length - 1) * 120 + 'px)'; } }, 60);
+    spinT = setTimeout(function () { spinPhase = 2; if (open && zone === 'spin') { render(); celebrate(); } }, 3600);
+  }
+  function spinView() {
+    var h = '<div class="oa-vh"><div class="oa-title">Surprise <i>me</i></div><div class="oa-sub">A great outing for both kids in the next two weeks, picked around the weather</div></div>', i;
+    if (!spinPick) return h + '<div class="oa-hn big oa-vemp">Nothing left to pick right now. Check back after Thursday\'s research.</div>';
+    fxEv = spinPhase === 2 ? spinPick : null;
+    h += '<div class="oa-slot' + (spinPhase === 2 ? ' done' : '') + '"><div class="oa-win"><div class="oa-reel"' + (spinPhase === 2 ? ' style="-webkit-transform:translateY(-' + (spinReel.length - 1) * 120 + 'px);transform:translateY(-' + (spinReel.length - 1) * 120 + 'px);-webkit-transition:none;transition:none"' : '') + '>';
+    for (i = 0; i < spinReel.length; i++) h += '<div class="oa-rl">' + icon(spinReel[i].k, 56) + '<span>' + esc(spinReel[i].t) + '</span></div>';
+    h += '</div></div></div>';
+    if (spinPhase === 2) {
+      var ev = spinPick, d = spinDay, w = wxAt(ev, d), lb = leaveBy(ev), qr = qrSvg(ev.url, 170);
+      if (pic(ev)) h += '<div class="oa-sppic" style="background-image:url(' + pic(ev) + ')"></div>';
+      h += '<div class="oa-spr"><div class="oa-spw">' + relDay(between(sod(new Date()), d)) + ' · ' + DAYS[d.getDay()] + ' ' + d.getDate() + ' ' + MON[d.getMonth()] + '</div>' +
+        '<div class="oa-spm">' + esc(ev.when || '') + '</div>' +
+        '<div class="oa-spm"><b>' + hrs(ev.drive) + ' drive</b>' + (lb ? ' · <b class="y">leave by ' + lb + '</b>' : '') + ' · ' + esc(ev.place) + '</div>' +
+        '<div class="oa-pills"><span class="oa-cost' + (ev.free ? ' free' : '') + '">' + esc(ev.cost || 'See source') + '</span>' + whoPill(ev.who) + (w ? '<span class="oa-pwx">' + Math.round(w.max) + '° there</span>' : '') + '</div>' +
+        '<div class="oa-spy">' + esc(ev.why) + '</div>' + (qr ? '<div class="oa-spq">' + qr + '<small>Scan to book</small></div>' : '') + '</div>' +
+        '<div class="oa-vf"><span class="oa-okb">OK</span> We\'re going! · <span class="oa-okb">Right</span> spin again · <span class="oa-okb">Down</span> see that day · <span class="oa-okb">Back</span> calendar</div>';
+    }
+    return h;
+  }
+
+  // ---------------------------------------------------------------- the dashboard spotlight scene
+  var spHolo = null, spEl = null, spIdx = 0, spTick = 0, spRot = 0, spBd = null, spCur = null;
+  function spotPicks() {
+    var o = [], G = goList(), t = sod(new Date()), i, j, saved = filter;
+    for (i = 0; i < G.length && o.length < 2; i++) if (between(t, G[i].d) <= 14) o.push({ ev: G[i].ev, d: G[i].d, going: true });
+    filter = 'all';
+    for (i = 0; i < 8 && o.length < 3; i++) { var d = addDays(t, i), L = dayLists(d); for (j = 0; j < L.sh.length; j++) { var ev = L.sh[j]; if (ev.star && !isGoing(ev) && !penalty(ev, d)) { var dup = false; for (var q = 0; q < o.length; q++) if (o[q].ev === ev) dup = true; if (!dup) { o.push({ ev: ev, d: d }); break; } } } }
+    filter = saved; return o;
+  }
+  function spotRender() {
+    if (!spEl) return;
+    var P = spotPicks(); if (!P.length) return;
+    var p = P[spIdx % P.length], ev = p.ev, d = p.d, K = KIND[ev.k], w = wxAt(ev, d), W = ev.rain ? [] : big(warnings(w, ev)), lb = leaveBy(ev), qr = qrSvg(ev.url, 230);
+    spCur = p;
+    setFxOn(spBd, lite() ? null : ev, spHolo ? 'low' : 'full');
+    if (spHolo) {
+      var E = [];
+      for (var z = 0; z < P.length; z++) { var lz = leaveBy(P[z].ev); E.push({ la: P[z].ev.la, lo: P[z].ev.lo, col: KIND[P[z].ev.k][0], rt: P[z].ev.rt, n: z + 1, star: true, go: !!P[z].going, info: hrs(P[z].ev.drive) + (lz ? ' · leave ' + lz : '') }); }
+      spHolo.set(homeLL(), E); spHolo.sel = -2; spHolo.focus(spIdx % P.length);
+    }
+    var h = (pic(ev) ? '<div class="sp-pic" style="background-image:url(' + pic(ev) + ')"></div>' : '') + '<div class="sp-in"><div class="sp-eye" style="color:' + K[0] + '">' + icon(ev.k, 44) + (p.going ? 'You\'re going' : between(sod(new Date()), d) <= 1 ? 'Coming up' : 'Big pick this week') + '</div>' +
+      '<div class="sp-t">' + esc(ev.t) + '</div>' +
+      '<div class="sp-w">' + relDay(between(sod(new Date()), d)) + ' · ' + DAYS[d.getDay()] + ' ' + d.getDate() + ' ' + MON[d.getMonth()] + (ev.when ? ' · ' + esc(str(ev.when, 60)) : '') + '</div>' +
+      '<div class="sp-row"><div class="sp-cd"><small>Starts in</small><b id="sp-cd">' + cd(ev, d) + '</b></div>' +
+      '<div class="sp-f"><small>Drive</small><b>' + hrs(ev.drive) + '</b>' + (lb ? '<em>leave by ' + lb + '</em>' : '') + '</div>' +
+      (w ? '<div class="sp-f">' + wxIcon(w) + '<b>' + Math.round(w.max) + '°</b><em>' + (W.length ? '⚠ ' + esc(W[0][1]) : 'rain ' + Math.round(w.pop || 0) + '%') + '</em></div>' : '') +
+      '<div class="sp-f"><small>Who</small><b class="sp-who">' + WHO[ev.who] + '</b><em>' + esc(str(ev.cost, 28)) + '</em></div></div>' +
+      '<div class="sp-y">' + esc(ev.why) + '</div>' +
+      (qr ? '<div class="sp-qr">' + qr + '<small>Scan to book</small></div>' : '') +
+      '<div class="sp-dots">'; for (var i = 0; i < P.length; i++) h += '<i' + (i === spIdx % P.length ? ' class="on"' : '') + '></i>'; h += '</div></div>';
+    spEl.lastChild.innerHTML = h;
+  }
+  if (window.SCENES) {
+    spEl = document.createElement('div'); spEl.className = 'scene sc-outspot'; spEl.id = 'sc-outspot';
+    spEl.innerHTML = '<div class="oa-fx lv-full"></div><div class="sp-holo"></div><div class="sp-c"></div>'; spBd = spEl.firstChild;
+    if (window.OAHOLO) spHolo = OAHOLO.create(spEl.childNodes[1], 960, 540, { scale: 2, orbit: true, ox: 0.72, minD: 95 });
+    window.SCENES.outspot = {
+      id: 'outspot', el: spEl,
+      ready: function () { if (!on('outings', true) || !on('outSpot', true)) return false; if (!D) pickBest(); return !!(D && spotPicks().length); },
+      enter: function () {
+        spIdx = 0; spotRender(); if (spHolo) spHolo.start();
+        clearInterval(spTick); spTick = setInterval(function () { var c = document.getElementById('sp-cd'); if (c && spCur) c.textContent = cd(spCur.ev, spCur.d); }, 1000);
+        clearInterval(spRot); spRot = setInterval(function () { spIdx++; spotRender(); }, 16000);
+      },
+      exit: function () { clearInterval(spTick); clearInterval(spRot); spTick = spRot = 0; if (spHolo) spHolo.stop(); }
+    };
+  }
+  // OK on a day: every outing that day as a big card, 6 to a screen
+  var dIdx = 0, PER = 99, COLS = 3, fromPlan = false;
+  function card(ev, d, i) {
+    var K = KIND[ev.k], w = wxAt(ev, d), W = ev.rain ? [] : warnings(w, ev);
+    var lb = leaveBy(ev);
+    var h = '<div class="oa-cd' + (i === dIdx ? ' sel' : '') + (isGoing(ev) ? ' go' : '') + '" data-c="' + i + '" style="border-color:' + K[0] + '44">' +
+      '<div class="oa-cb" style="background:linear-gradient(120deg,' + K[0] + '3a,' + K[0] + '06 75%)">' + icon(ev.k, 44) + '<span class="oa-cn" style="background:' + K[0] + '">' + (i + 1) + '</span>' +
+      '<span class="oa-ck" style="color:' + K[0] + '">' + (isGoing(ev) ? '<b class="oa-gol">' + TICKET + 'We\'re going</b>' : K[1] + (ev.star ? ' · ★ top pick' : '')) + '</span><span class="oa-cc">' + esc(countdown(ev, d)) + '</span></div>' +
+      '<div class="oa-ct">' + esc(ev.t) + '</div>' +
+      '<div class="oa-cw">' + (+ev.s !== +ev.e || ev.rep >= 0 ? esc(dateRange(ev)) + ' · ' : '') + esc(ev.when || '') + '</div>' +
+      '<div class="oa-cp"><b>' + (ev.drive < 5 ? 'Right here' : hrs(ev.drive) + ' drive') + '</b>' + (lb ? ' · <b class="y">leave by ' + lb + '</b>' : '') + ' · ' + esc(ev.place) + '</div>' +
+      '<div class="oa-pills"><span class="oa-cost' + (ev.free ? ' free' : '') + '">' + esc(ev.cost || 'See source') + '</span>' + whoPill(ev.who) + (ev.rain ? '<span class="oa-rain">Rain or shine</span>' : '') + '</div>';
+    if (w) h += '<div class="oa-cx">' + wxIcon(w) + '<b>' + Math.round(w.max) + '°</b><span>Rain ' + Math.round(w.pop || 0) + '%</span>' +
+      (W.length ? '<em class="' + W[0][0] + '">⚠ ' + esc(W[0][1]) + '</em>' : (ev.rain && w.code >= 95 ? '<em class="ok">Indoors, weather won\'t spoil it</em>' : '')) + '</div>';
+    else h += '<div class="oa-cx dim">' + (between(sod(new Date()), d) > 15 ? 'Forecast shows up 16 days ahead' : 'Getting the forecast…') + '</div>';
+    if (i === hideAsk) h += sheetHTML(ev);
+    return h + '<div class="oa-cy">' + esc(ev.why) + '</div></div>';
+  }
+  function dayView(d, list, LL) {
+    if (dIdx >= list.length) dIdx = Math.max(0, list.length - 1);
+    var dayN = LL.sh.length + LL.wk.length, i, n = list.length;
+    var h = '<div class="oa-vh"><div class="oa-title">' + DAYS[d.getDay()] + ' ' + d.getDate() + ' ' + MON[d.getMonth()] + '</div>' +
+      '<div class="oa-sub">' + relDay(sel) + ' · ' + dayN + ' on this day' + (LL.lg.length ? ' · ' + LL.lg.length + ' on all month' : '') + ' · everything on one page</div></div>';
+    h += driveMap(d, list);
+    if (!n) h += '<div class="oa-empty oa-vemp">Nothing on this day for this filter. Left and Right change the day.</div>';
+    COLS = n > 18 ? 4 : 3;                             // busy days: four narrower columns so everything still fits on one page
+    var rows = Math.max(1, Math.ceil(n / COLS)), th = Math.max(84, Math.min(200, Math.floor((836 - (rows - 1) * 14) / rows))), sz = th >= 170 ? 'l' : th >= 132 ? 'm' : th >= 104 ? 's' : 'xs';
+    h += '<div class="oa-tiles sz-' + sz + ' c' + COLS + '">';
+    for (i = 0; i < n; i++) h += tile(list[i], d, i, th, i >= dayN);
+    h += '</div>';
+    if (hideAsk >= 0 && list[hideAsk]) h += detailHTML(list[hideAsk], d, hideAsk, list);
+    h += '<div class="oa-vf">' + (hideAsk >= 0 ? '<span class="oa-okb">Left/Right</span> pick an action · <span class="oa-okb">OK</span> do it · <span class="oa-okb">Up/Down</span> previous or next event · <span class="oa-okb">Back</span> close' :
+      'Arrows move · <span class="oa-okb">OK</span> open it in full · Left/Right past the ends change the day · <span class="oa-okb">Back</span> calendar') + '</div>';
+    return h;
+  }
+  // the event's hours in a few characters, for small tiles: "4pm–10pm", "From 6pm", "All day"
+  function shortTime(ev) {
+    var st = startMin(ev), en = endMin(ev);
+    if (st >= 0 && en > st) { var a = clock(st), b = clock(en); if (a.slice(-2) === b.slice(-2)) a = a.slice(0, -2); return a + '–' + b; }
+    if (st >= 0) return 'From ' + clock(st);
+    return /daily|all day/i.test(ev.when || '') ? 'All day' : '';
+  }
+  function tile(ev, d, i, th, lg) {
+    var K = KIND[ev.k], w = wxAt(ev, d), W = ev.rain ? [] : big(warnings(w, ev)), lb = leaveBy(ev), g = isGoing(ev);
+    return '<div class="oa-tl' + (i === dIdx ? ' sel' : '') + (g ? ' go' : '') + (pic(ev) ? ' oa-ph' : '') + '" data-c="' + i + '" style="' + bgPic(ev, 0.15) + 'height:' + th + 'px;border-color:' + K[0] + '55;-webkit-animation-delay:' + (i * 35) + 'ms;animation-delay:' + (i * 35) + 'ms">' +
+      '<div class="oa-tbar" style="background:' + K[0] + '"></div>' +
+      '<div class="oa-th"><span class="oa-cn sm" style="background:' + K[0] + '">' + (i + 1) + '</span>' + icon(ev.k, 26) +
+      (g ? '<b class="oa-gol">' + TICKET + 'Going</b>' : ev.star ? '<b class="oa-tstar">★ Top pick</b>' : '') + ((COLS === 4 || th < 104) && shortTime(ev) ? '<span class="oa-tst">' + shortTime(ev) + '</span>' : lg ? '<span class="oa-tlg">all month</span>' : '') + (W.length ? '<em class="' + W[0][0] + '">⚠</em>' : '') + '</div>' +
+      '<div class="oa-tt">' + esc(ev.t) + '</div>' +
+      '<div class="oa-tm">' + esc(str(ev.when || dateRange(ev), 46)) + '</div>' +
+      '<div class="oa-tf"><b>' + (ev.drive < 5 ? 'here' : hrs(ev.drive)) + '</b>' + (lb ? ' · <span class="y">leave ' + lb + '</span>' : '') + (ev.free ? ' · <span class="g">Free</span>' : '') + ' <span class="oa-w2 oa-' + ev.who + '">' + WHO[ev.who] + '</span></div></div>';
+  }
+  // the big card: everything about one event, with actions along the bottom
+  function detailHTML(ev, d, i, list) {
+    var K = KIND[ev.k], w = wxAt(ev, d), W = ev.rain ? [] : warnings(w, ev), lb = leaveBy(ev), qr = qrSvg(ev.url, 210), dw = dirWord(ev), bl = bringList(ev, w), j;
+    fxEv = ev;
+    var h = '<div class="oa-det"><div class="oa-dcard" style="border-color:' + K[0] + '88">' +
+      '<div class="oa-dband" style="background:linear-gradient(120deg,' + K[0] + '55,' + K[0] + '08 70%)">' + icon(ev.k, 56) +
+      '<span class="oa-ck" style="color:' + K[0] + '">' + (isGoing(ev) ? '<b class="oa-gol">' + TICKET + 'We\'re going</b>' : K[1] + (ev.star ? ' · ★ top pick' : '')) + '</span><span class="oa-cc">' + esc(countdown(ev, d)) + ' · ' + (i + 1) + ' of ' + list.length + '</span></div>' +
+      '<div class="oa-dbody' + (pic(ev) ? ' oa-ph' : '') + '">' + (pic(ev) ? '<div class="oa-dpic" style="background-image:url(' + pic(ev) + ')"></div>' : '') + (qr ? '<div class="oa-dqr">' + qr + '<small>Scan to book on your phone</small></div>' : '') +
+      '<div class="oa-dt2">' + esc(ev.t) + '</div>' +
+      '<div class="oa-dl">' + (+ev.s !== +ev.e || ev.rep >= 0 ? esc(dateRange(ev)) + ' · ' : '') + esc(ev.when || '') + '</div>' +
+      '<div class="oa-dl"><b>' + (ev.drive < 5 ? 'Right here' : hrs(ev.drive) + ' drive' + (dw ? ' ' + dw : '')) + '</b>' + (lb ? ' · <b class="y">leave by ' + lb + '</b>' : '') + ' · ' + esc(ev.place) + '</div>' +
+      '<div class="oa-pills"><span class="oa-cost' + (ev.free ? ' free' : '') + '">' + esc(ev.cost || 'See source') + '</span>' + whoPill(ev.who) + (ev.rain ? '<span class="oa-rain">Rain or shine</span>' : '') + '</div>' +
+      (w ? '<div class="oa-dwx2">' + wxIcon(w) + '<b>' + Math.round(w.max) + '°</b><span>Rain chance ' + Math.round(w.pop || 0) + '%' + (w.sum != null ? ' · ' + (Math.round(w.sum * 10) / 10) + ' mm' : '') + '</span><span>UV ' + Math.round(w.uv || 0) + '</span><span>Gusts ' + Math.round(w.gust || 0) + ' km/h</span></div>' : '');
+    hrDry = false;
+    h += rainStrip(ev, d);
+    if (hrDry) { var W2 = []; for (j = 0; j < W.length; j++) if (!/^(Rain|Showers)/i.test(W[j][1])) W2.push(W[j]); W = W2; }
+    for (j = 0; j < W.length && j < 2; j++) h += '<div class="oa-warn ' + W[j][0] + '"><b>⚠ ' + esc(W[j][1]) + '.</b> ' + esc(W[j][2]) + '</div>';
+    if (ev.rain && w && (w.code >= 95 || (w.pop || 0) >= 60)) h += '<div class="oa-warn ok">Indoors, so the weather won\'t spoil it.</div>';
+    h += '<div class="oa-dwhy">' + esc(ev.why) + '</div>' + (bl.length ? '<div class="oa-bring">Bring ' + esc(bl.join(', ')) + '</div>' : '') +
+      '<div class="oa-src">Checked on ' + esc(ev.src || 'the organiser\'s site') + '. Check it before you go.</div></div>';
+    var o = sheetOpts(ev); if (shSel >= o.length) shSel = o.length - 1;
+    h += '<div class="oa-dact">';
+    for (j = 0; j < o.length; j++) h += '<span class="oa-so' + (j === shSel ? ' sel' : '') + (o[j][0] === 'go' && !isGoing(ev) ? ' gold' : '') + '" data-so="' + j + '">' + (o[j][0] === 'go' ? TICKET : '') + o[j][1] + '</span>';
+    h += (shMsg ? '<small>' + esc(shMsg) + '</small>' : '') + '</div></div></div>';
+    return h;
+  }
+
+
+
+  // ---------------------------------------------------------------- "Plan our weekend": morning, day and evening for Sat + Sun
+  var MORN = /\b([5-9]|1[01])(:\d\d)?\s?am\b|morning|sunrise|breakfast/i;
+  var planRow = 0, planPick = {};
+  function weekendDays() {
+    var t = sod(new Date()), o = [], i;
+    if (t.getDay() === 0) return [t];
+    for (i = 0; i < 7; i++) { var d = addDays(t, i); if (d.getDay() === 6) { o.push(d); o.push(addDays(d, 1)); break; } }
+    return o;
+  }
+  function dayMood(w) {
+    if (!w) return ['', 'Forecast arrives closer to the day'];
+    if (w.code >= 95) return ['bad', 'Storms likely: indoors at midday'];
+    if ((w.pop || 0) >= 60) return ['meh', 'Wet day: indoor picks first'];
+    if (w.max >= 35) return ['bad', 'Very hot: out early, cool at midday'];
+    if (w.max >= 32) return ['meh', 'Hot: shade and water at midday'];
+    return ['ok', 'A good day to be out'];
+  }
+  // the three slots of one day, each with its candidates best-first
+  function planSlots(d, used) {
+    var L = dayLists(d), all = L.sh.concat(L.wk).concat(L.lg), hw = wxFor(d), rough = hw && (hw.code >= 95 || (hw.pop || 0) >= 60 || hw.max >= 35);
+    var m = [], dd = [], ev = [], i, e;
+    for (i = 0; i < all.length; i++) {
+      e = all[i];
+      if (e.k === 'run' || (MORN.test(e.when + ' ' + e.t) && !evening(e))) m.push(e);
+      else if (evening(e)) ev.push(e);
+      else dd.push(e);
+    }
+    // events that run all day also work as a daytime pick; markets with evening hours also work at night
+    for (i = 0; i < all.length; i++) { e = all[i]; if (e.k !== 'run' && dd.indexOf(e) < 0 && ev.indexOf(e) < 0) dd.push(e); }
+    var r = rankOn(d);
+    function fresh(a, b) { var ua = used.indexOf(a) >= 0 ? 1 : 0, ub = used.indexOf(b) >= 0 ? 1 : 0; return ua - ub || r(a, b); }
+    m.sort(fresh); ev.sort(fresh);
+    dd.sort(function (a, b) { if (rough && a.rain !== b.rain) return a.rain ? -1 : 1; return fresh(a, b); });
+    return [
+      { k: 'm', lab: 'Morning', hint: 'Early start', ic: 'sunrise', c: m },
+      { k: 'd', lab: 'Daytime', hint: rough ? 'Out of the weather' : 'The main event', ic: 'sun', c: dd },
+      { k: 'e', lab: 'Evening', hint: 'Once it cools down', ic: 'moon', c: ev }
+    ];
+  }
+  function slotIcon(k) {
+    var P = { sunrise: 'M8 44h48 M16 36a16 16 0 0 1 32 0 M32 10v8 M14 18l5 5 M50 18l-5 5', sun: 'M32 20a12 12 0 1 0 0.1 0z M32 4v8 M32 52v8 M4 32h8 M52 32h8 M12 12l6 6 M46 46l6 6 M12 52l6-6 M46 18l6-6', moon: 'M44 40A18 18 0 0 1 26 14a18 18 0 1 0 18 26z' };
+    return '<svg class="oa-sic" viewBox="0 0 64 64" width="38" height="38" fill="none" stroke="#ffd9a8" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"><path d="' + P[k] + '"/></svg>';
+  }
+  function buildPlan() {
+    var days = weekendDays(), used = [], out = [], i, j;
+    for (i = 0; i < days.length; i++) {
+      var sl = planSlots(days[i], used), picks = [];
+      for (j = 0; j < sl.length; j++) {
+        var key = key_(days[i]) + sl[j].k, n = sl[j].c.length, p = n ? ((planPick[key] || 0) % n + n) % n : -1;
+        // don't put the same thing in two slots of one day
+        if (p >= 0 && picks.indexOf(sl[j].c[p]) >= 0 && n > 1 && !planPick.hasOwnProperty(key)) p = (p + 1) % n;
+        sl[j].p = p; if (p >= 0) { picks.push(sl[j].c[p]); used.push(sl[j].c[p]); }
+      }
+      out.push({ d: days[i], slots: sl });
+    }
+    return out;
+  }
+  function key_(d) { return String(key(d)); }
+  function planView() {
+    var P = buildPlan(), h = '', i, j, row = 0, total = 0;
+    h += '<div class="oa-vh"><div class="oa-title">Our <i>weekend</i></div><div class="oa-sub">Built around the forecast, both kids first · <b>Left/Right</b> swaps a pick · <b>Up/Down</b> moves · <b>OK</b> opens that day</div></div>';
+    h += '<div class="oa-plan' + (P.length === 1 ? ' one' : '') + '">';
+    for (i = 0; i < P.length; i++) {
+      var d = P[i].d, hw = wxFor(d), mood = dayMood(hw), drive = 0, free = 0, cnt = 0;
+      h += '<div class="oa-pc"><div class="oa-pd"><div class="oa-pdn">' + DAYS[d.getDay()] + ' <span>' + d.getDate() + ' ' + MON[d.getMonth()] + '</span></div>' +
+        (hw ? '<div class="oa-pw">' + wxIcon(hw) + '<b>' + Math.round(hw.max) + '°</b>' + (hw.pop != null ? '<span>Rain ' + Math.round(hw.pop) + '%</span>' : '') + '</div>' : '') +
+        '<div class="oa-pm ' + mood[0] + '">' + esc(mood[1]) + '</div></div>';
+      for (j = 0; j < P[i].slots.length; j++, row++) {
+        var sl = P[i].slots[j], ev = sl.p >= 0 ? sl.c[sl.p] : null, on = row === planRow;
+        if (on && ev) fxEv = ev;
+        h += '<div class="oa-ps' + (on ? ' sel' : '') + (ev ? '' : ' empty') + '" data-p="' + row + '" style="-webkit-animation-delay:' + (row * 70) + 'ms;animation-delay:' + (row * 70) + 'ms">' +
+          '<div class="oa-pl2">' + slotIcon(sl.ic) + '<b>' + sl.lab + '</b><small>' + esc(sl.hint) + '</small></div>';
+        if (!ev) { h += '<div class="oa-pe">Free time. Nothing special on, so it\'s a rest, a swim or the park.</div></div>'; continue; }
+        cnt++; drive += ev.drive; if (ev.free) free++;
+        var K = KIND[ev.k], w = wxAt(ev, d), W = ev.rain ? [] : big(warnings(w, ev));
+        h += '<div class="oa-pb" style="border-color:' + K[0] + '">' +
+          '<div class="oa-pt">' + icon(ev.k, 30) + esc(ev.t) + '</div>' +
+          '<div class="oa-pi">' + esc(str(ev.when || dateRange(ev), 60)) + ' · <b>' + (ev.drive < 5 ? 'right here' : hrs(ev.drive)) + '</b>' + (dirWord(ev) && ev.drive >= 5 ? ' ' + dirWord(ev) : '') + '</div>' +
+          '<div class="oa-pills"><span class="oa-cost' + (ev.free ? ' free' : '') + '">' + esc(str(ev.cost || 'See source', 30)) + '</span>' + whoPill(ev.who) + (ev.rain ? '<span class="oa-rain">Rain or shine</span>' : '') +
+          (w ? '<span class="oa-pwx">' + Math.round(w.max) + '° there</span>' : '') + (W.length ? '<em class="' + W[0][0] + '">⚠ ' + esc(W[0][1]) + '</em>' : '') + '</div>' +
+          '<div class="oa-py">' + esc(ev.why) + '</div></div>' +
+          (sl.c.length > 1 ? '<div class="oa-sw"><span>‹</span>' + (sl.p + 1) + ' of ' + sl.c.length + '<span>›</span></div>' : '') + '</div>';
+      }
+      h += '<div class="oa-pf">' + (cnt ? cnt + ' outing' + (cnt > 1 ? 's' : '') + ' · about ' + hrs(drive * 2) + ' in the car (there and back)' + (free ? ' · ' + free + ' free' : '') : 'A slow day at home') + '</div></div>';
+    }
+    h += '</div><div class="oa-vf"><span class="oa-okb">Back</span> calendar · Picks change as the forecast changes</div>';
+    return h;
+  }
+  function planRows() { var P = buildPlan(), n = 0; for (var i = 0; i < P.length; i++) n += P[i].slots.length; return n; }
+  function planSwap(dx) {
+    var P = buildPlan(), row = 0;
+    for (var i = 0; i < P.length; i++) for (var j = 0; j < P[i].slots.length; j++, row++) if (row === planRow) {
+      var sl = P[i].slots[j], key2 = key_(P[i].d) + sl.k; if (sl.c.length < 2) return;
+      planPick[key2] = (sl.p + dx + sl.c.length) % sl.c.length;
+    }
+  }
+  function planDayOff() { var P = buildPlan(), i = Math.floor(planRow / 3); return P[i] ? between(sod(new Date()), P[i].d) : 0; }
+
+
+  // ---------------------------------------------------------------- Hide & show
+  var hRow = 0, hideAsk = -1;
+  function hidRows() {
+    var r = [{ opt: 'reach', t: 'How far we\'ll drive', d: 'OK changes it: 30 min, 1, 1.5, 2, 3 or 4 hours. Shows only events within that drive' },
+             { opt: 'long', t: 'Events on all month', d: 'Long-running shows, exhibitions, aqua parks and theme park seasons' },
+             { opt: 'weekly', t: 'Weekly fun runs', d: 'parkrun every Saturday and junior parkrun every Sunday' },
+             { opt: 'photos', t: 'Event photos', d: 'Pictures from each event\'s own website (about 5 MB a week)' },
+             { opt: 'fx', t: 'Moving backdrops', d: 'Fireworks, lights and waves behind events. Switches itself off if the TV box struggles' }], i;
+    if (D) for (i = 0; i < D.ev.length; i++) if (isHidden(D.ev[i])) r.push({ ev: D.ev[i] });
+    return r;
+  }
+  function hiddenView() {
+    var R = hidRows(), h = '<div class="oa-vh"><div class="oa-title">Hide <i>&amp;</i> show</div><div class="oa-sub">Up/Down to pick · <b>OK</b> switches it · <span class="oa-okb">Back</span> calendar · to hide one event, open its day and press OK on its card</div></div><div class="oa-hl">';
+    if (hRow >= R.length) hRow = R.length - 1;
+    for (var i = 0; i < R.length; i++) {
+      var r = R[i], on = i === hRow;
+      if (i === 5) h += '<div class="oa-hh">Hidden events</div>';
+      if (r.opt === 'reach') h += '<div class="oa-hr' + (on ? ' sel' : '') + '" data-h="' + i + '"><div class="oa-hs on"><i></i></div><b>' + r.t + '</b><small>' + r.d + '</small><span class="oa-hst">Up to ' + reachTxt(maxDrive()) + '</span></div>';
+      else if (r.opt) h += '<div class="oa-hr' + (on ? ' sel' : '') + '" data-h="' + i + '"><div class="oa-hs' + ((r.opt === 'fx' ? !lite() : optOn(r.opt)) ? ' on' : '') + '"><i></i></div><b>' + r.t + '</b><small>' + r.d + '</small><span class="oa-hst">' + (r.opt === 'fx' ? (lite() ? 'Off' : 'On') : optOn(r.opt) ? 'Showing' : 'Hidden') + '</span></div>';
+      else h += '<div class="oa-hr' + (on ? ' sel' : '') + '" data-h="' + i + '">' + icon(r.ev.k, 40) + '<b>' + esc(r.ev.t) + '</b><small>' + esc(r.ev.place) + '</small><span class="oa-hst">OK to show again</span></div>';
+    }
+    if (R.length === 5) h += '<div class="oa-hh">Hidden events</div><div class="oa-hn">Nothing hidden yet. Open a day, pick a card and press OK to hide it.</div>';
+    return h + '</div>';
+  }
+  function hidToggle() {
+    var R = hidRows(), r = R[hRow]; if (!r) return;
+    if (r.opt === 'reach') { var ri = REACH.indexOf(maxDrive()); OPT.reach = REACH[(ri + 1) % REACH.length]; }
+    else if (r.opt) { if (r.opt === 'fx') { OPT.fx = lite(); store('out.lite', '0'); } else OPT[r.opt] = !optOn(r.opt); } else delete HID[r.ev.id];
+    applyLite();
+    saveHid();
+  }
+
+  var SPEC = [['@plan', '★ Weekend plan'], ['@mine', 'Our plans'], ['@spin', 'Surprise me']];
+  function chipList() { return SPEC.concat(FILTERS).concat([['@hide', 'Hide & show']]); }
+  function goList() {
+    var o = [], t = sod(new Date()), i, j; if (!D) return o;
+    for (i = 0; i < D.ev.length; i++) { var ev = D.ev[i]; if (!isGoing(ev) || isHidden(ev)) continue;
+      var dk = GO[ev.id], dd = (typeof dk === 'number') ? new Date(Math.floor(dk / 10000), Math.floor(dk / 100) % 100 - 1, dk % 100) : null;
+      if (!dd || !occurs(ev, dd)) { dd = null; for (j = 0; j < SPAN; j++) if (occurs(ev, addDays(t, j))) { dd = addDays(t, j); break; } }
+      if (dd && dd >= t) o.push({ ev: ev, d: dd }); }
+    o.sort(function (a, b) { return a.d - b.d || startMin(a.ev) - startMin(b.ev); });
+    return o;
+  }
+  function chipAct(c) {
+    if (c === '@plan') { zone = 'plan'; planRow = 0; }
+    else if (c === '@mine') { zone = 'mine'; mRow = 0; }
+    else if (c === '@spin') { zone = 'spin'; spinStart(); }
+    else if (c === '@hide') { zone = 'hidden'; hRow = 0; }
+  }
+  var open = false, el = null, cEl = null, bdEl = null, hoEl = null, holo = null, holoKey = '', fxEv = null, mineT = 0, zone = 'grid', sel = 0, item = 0, fIdx = 0, today = null, first = null, cellsN = 0;
+  var lastZone = '', intro = false, introT = 0;
+  function render() {
+    if (!el) return;
+    var big2 = function (z) { return z === 'grid' || z === 'chips' ? 'cal' : z; };
+    if (big2(zone) !== big2(lastZone)) { intro = true; clearTimeout(introT); introT = setTimeout(function () { intro = false; if (el) el.className = open ? 'open' + (lite() ? ' oa-lite' : '') : ''; }, 1300); }
+    lastZone = zone;
+    if (el && open) el.className = 'open' + (intro ? ' intro' : '') + (lite() ? ' oa-lite' : '');
+    today = sod(new Date());
+    var lead = (today.getDay() + 6) % 7;                       // Monday-first weeks
+    first = addDays(today, -lead);
+    cellsN = Math.ceil((lead + SPAN) / 7) * 7;
+    if (sel < 0) sel = 0; if (sel > SPAN - 1) sel = SPAN - 1;
+    var selDay = addDays(today, sel), i, h = '';
+
+    // header
+    var at = D && ymd(D.at);
+    h += '<div class="oa-head"><div class="oa-title">Out <i>&amp;</i> About</div>' +
+      '<div class="oa-sub">Today and the next 30 days · family picks within 2 hours of ' + esc(D ? D.home : 'home') +
+      (at ? ' · researched ' + DAYS3[at.getDay()] + ' ' + shortDate(at) : '') + '</div></div>';
+    var CH = chipList(), hc = hidCount() + (optOn('long') ? 0 : 1) + (optOn('weekly') ? 0 : 1), gn = goList().length;
+    h += '<div class="oa-chips' + (zone === 'chips' ? ' foc' : '') + '">';
+    for (i = 0; i < CH.length; i++) {
+      var cid = CH[i][0], sp = cid.charAt(0) === '@';
+      h += '<span class="oa-chip' + (sp ? ' sp sp-' + cid.slice(1) : '') + (!sp && cid === filter ? ' on' : '') + (zone === 'chips' && i === fIdx ? ' sel' : '') + '" data-f="' + i + '">' + esc(CH[i][1]) +
+        (cid === '@mine' && gn ? ' <b>' + gn + '</b>' : '') + (cid === '@hide' && hc ? ' <b>' + hc + '</b>' : '') + '</span>';
+    }
+    h += '</div>';
+
+    // the calendar
+    h += '<div class="oa-grid">';
+    for (i = 0; i < 7; i++) h += '<div class="oa-dow' + (i >= 5 ? ' we' : '') + '">' + DAYS3[(i + 1) % 7] + '</div>';
+    for (i = 0; i < cellsN; i++) {
+      var d = addDays(first, i), off = between(today, d), inR = off >= 0 && off < SPAN;
+      var goDay = false; if (inR) { var LG = dayLists(d), qq; for (qq = 0; qq < LG.sh.length + LG.wk.length; qq++) if (isGoing(LG.sh.concat(LG.wk)[qq])) goDay = true; }
+      var c = 'oa-cell' + (goDay ? ' go' : '') + (inR ? '' : ' out') + (off === 0 ? ' today' : '') + (inR && off === sel ? ' sel' + (zone === 'grid' ? ' foc' : '') : '') + (d.getDay() === 0 || d.getDay() === 6 ? ' we' : '');
+      h += '<div class="' + c + '" data-o="' + off + '"' + (intro ? ' style="-webkit-animation-delay:' + (Math.floor(i / 7) * 60 + (i % 7) * 25) + 'ms;animation-delay:' + (Math.floor(i / 7) * 60 + (i % 7) * 25) + 'ms"' : '') + '>';
+      var num = d.getDate() === 1 || i === 0 ? d.getDate() + ' <em>' + MON3[d.getMonth()] + '</em>' : String(d.getDate());
+      h += '<div class="oa-dn">' + num + (off === 0 ? '<span class="oa-tdy">Today</span>' : '') + '</div>';
+      if (inR) {
+        var w = wxFor(d);
+        if (w) h += '<div class="oa-wx">' + wxIcon(w) + '<span>' + Math.round(w.max) + '°</span></div>';
+        var L = dayLists(d), n = 0, maxL = 3;
+        for (var j = 0; j < L.sh.length && n < maxL; j++, n++) {
+          var ev = L.sh[j], pen = penalty(ev, d);
+          h += '<div class="oa-ln' + (ev.star ? ' star' : '') + (isGoing(ev) ? ' go' : '') + '">' + (isGoing(ev) ? TICKET : '<i style="background:' + KIND[ev.k][0] + '"></i>') + (pen ? '<b class="oa-wt w' + pen + '">!</b>' : '') + esc(ev.t) + '</div>';
+        }
+        var more = L.sh.length - n;
+        var badges = '';
+        for (j = 0; j < L.wk.length && j < 2; j++) badges += '<span class="oa-bd" style="color:' + KIND[L.wk[j].k][0] + '">' + (/parkrun/i.test(L.wk[j].t) ? (L.wk[j].who === 'kid' ? 'kids run' : 'parkrun') : esc(L.wk[j].t.split(' ')[0])) + '</span>';
+        if (more > 0) badges = '<span class="oa-more">+' + more + ' more</span>' + badges;
+        else if (!L.sh.length && L.lg.length) h += '<div class="oa-ln oa-also">' + L.lg.length + ' on all month</div>';
+        if (badges) h += '<div class="oa-bds">' + badges + '</div>';
+      }
+      h += '</div>';
+    }
+    h += '</div>';
+
+    // legend
+    h += '<div class="oa-leg">' + weekendLine() + '</div>';
+
+    // the day panel: the whole day at a glance, one row per outing (OK opens every one in full)
+    var LL = dayLists(selDay), dayN = LL.sh.length + LL.wk.length, list = LL.sh.concat(LL.wk).concat(LL.lg);
+    fxEv = null;
+    if (zone !== 'grid' && zone !== 'chips') {
+      cEl.innerHTML = zone === 'day' ? dayView(selDay, list, LL) : zone === 'plan' ? planView() : zone === 'mine' ? mineView() : zone === 'spin' ? spinView() : hiddenView();
+      setFxOn(bdEl, fxEv, zone === 'hidden' ? 'off' : 'mid'); holoSync(zone === 'day' ? list : null, selDay); return;
+    }
+    fxEv = LL.sh[0] || LL.wk[0] || null;
+    h += '<div class="oa-day"><div class="oa-dh"><div class="oa-dt">' + DAYS[selDay.getDay()] + ' ' + selDay.getDate() + ' ' + MON[selDay.getMonth()] + '</div>' +
+      '<div class="oa-dc">' + relDay(sel) + ' · ' + (dayN ? dayN + ' on this day' : 'nothing special this day') + (LL.lg.length ? ' · ' + LL.lg.length + ' on all month' : '') + '</div></div>';
+    var hw = wxFor(selDay);
+    if (hw) {
+      var HW = big(warnings(hw, { when: '', t: '' }));
+      h += '<div class="oa-dwx">' + wxIcon(hw) + '<b>' + Math.round(hw.max) + '°</b>' + (hw.pop != null ? '<span>Rain ' + Math.round(hw.pop) + '%</span>' : '') +
+        (HW.length ? '<em class="' + HW[0][0] + '">⚠ ' + esc(HW[0][1]) + '</em>' : '<em class="ok">Good day to be outside</em>') + '</div>';
+    }
+    if (!list.length) h += '<div class="oa-empty">Nothing found for this filter. Press Up to change the filter.</div>';
+    else {
+      var ROWS = 7, rows = list.slice(0, dayN ? Math.min(dayN, ROWS) : Math.min(list.length, ROWS));
+      h += '<div class="oa-ag">';
+      for (i = 0; i < rows.length; i++) h += agRow(rows[i], selDay, i);
+      h += '</div>';
+      var left = list.length - rows.length;
+      if (left > 0) h += '<div class="oa-agm">+ ' + left + ' more' + (LL.lg.length && rows.length >= dayN ? ' on all month (' + esc(kindsOf(LL.lg)) + ')' : '') + '</div>';
+      if (rows.length <= 4) {
+        var cu = '', cn = 0;
+        for (var q2 = 1; q2 < 10 && cn < 6 - rows.length; q2++) {
+          if (sel + q2 > SPAN - 1) break;
+          var d4 = addDays(today, sel + q2), L4 = dayLists(d4), p4 = L4.sh[0] || L4.wk[0]; if (!p4) continue;
+          cu += '<div class="oa-cu"><em>' + (sel + q2 === 1 ? 'Tomorrow' : DAYS3[d4.getDay()] + ' ' + d4.getDate()) + '</em>' + icon(p4.k, 26) + esc(p4.t) + '<small>' + (p4.drive < 5 ? 'here' : hrs(p4.drive)) + '</small></div>'; cn++;
+        }
+        if (cu) h += '<div class="oa-cuh">Coming up next</div>' + cu;
+      }
+      h += '<div class="oa-okh"><span class="oa-okb">OK</span>See ' + (list.length > 1 ? 'all ' + list.length + ' in full: times, weather, prices' : 'it in full') + '</div>';
+    }
+    h += '</div>';
+    if (!D) h += '<div class="oa-none">The list hasn\'t downloaded yet. It arrives with the next update.</div>';
+    cEl.innerHTML = h;
+    setFxOn(bdEl, null, 'off'); holoSync(null);
+  }
+
+  // ---------------------------------------------------------------- remote control
+  function moveSel(dx) {
+    var n = sel + dx;
+    if (n < 0 || n > SPAN - 1) return false;
+    sel = n; item = 0; return true;
+  }
+  function keyH(e) {
+    if (!open) return;
+    var k = e.keyCode, back = k === 10009 || k === 27 || k === 8 || k === 4, handled = true;
+    if (zone === 'chips') {
+      if (back) close();
+      else if (k === 37 || k === 39) { var CHk = chipList(); fIdx = (fIdx + (k === 39 ? 1 : -1) + CHk.length) % CHk.length; if (CHk[fIdx][0].charAt(0) !== '@') { filter = CHk[fIdx][0]; store('out.filter', filter); item = 0; jumpToMatch(); } }
+      else if (k === 13 && chipList()[fIdx][0].charAt(0) === '@') chipAct(chipList()[fIdx][0]);
+      else if (k === 40 || k === 13) zone = 'grid';
+      else handled = false;
+    } else if (zone === 'mine') {
+      var GL = goList();
+      if (back) zone = 'chips';
+      else if (k === 38) { if (mRow > 0) mRow--; }
+      else if (k === 40) { if (mRow < GL.length - 1) mRow++; }
+      else if (k === 13) { if (GL[mRow]) { sel = between(sod(new Date()), GL[mRow].d); zone = 'day'; dIdx = 0; fromPlan = false; } }
+      else handled = false;
+    } else if (zone === 'spin') {
+      if (spinPhase === 1) { e.preventDefault(); e.stopPropagation(); return; }
+      if (back) zone = 'chips';
+      else if (k === 39 || k === 38) spinStart();
+      else if (k === 13 && spinPick) { if (!isGoing(spinPick)) { GO[spinPick.id] = key(spinDay); logGo(spinPick, spinDay); saveGo(); celebrate(); } zone = 'mine'; mRow = 0; }
+      else if (k === 40 && spinPick) { sel = between(sod(new Date()), spinDay); zone = 'day'; dIdx = 0; fromPlan = false; }
+      else handled = false;
+    } else if (zone === 'hidden') {
+      var HR = hidRows().length;
+      if (back) zone = 'chips';
+      else if (k === 38) { if (hRow > 0) hRow--; }
+      else if (k === 40) { if (hRow < HR - 1) hRow++; }
+      else if (k === 13) hidToggle();
+      else handled = false;
+    } else if (zone === 'plan') {
+      var PR = planRows();
+      if (back) { zone = 'chips'; }
+      else if (k === 38) { if (planRow > 0) planRow--; }
+      else if (k === 40) { if (planRow < PR - 1) planRow++; }
+      else if (k === 37) planSwap(-1);
+      else if (k === 39) planSwap(1);
+      else if (k === 13) { sel = planDayOff(); zone = 'day'; dIdx = 0; fromPlan = true; }
+      else handled = false;
+    } else if (zone === 'day') {
+      var L3 = dayLists(addDays(today, sel)), n3 = L3.sh.length + L3.wk.length + L3.lg.length;
+      if (hideAsk >= 0 && !back && k !== 13) { if (k === 37) shSel = Math.max(0, shSel - 1); else if (k === 39) shSel = shSel + 1; else if (k === 38 && hideAsk > 0) { hideAsk--; dIdx = hideAsk; shMsg = ''; } else if (k === 40 && hideAsk < n3 - 1) { hideAsk++; dIdx = hideAsk; shMsg = ''; } e.preventDefault(); e.stopPropagation(); render(); return; }
+      if (back && hideAsk >= 0) { hideAsk = -1; shMsg = ''; }
+      else if (back) { zone = fromPlan ? 'plan' : 'grid'; fromPlan = false; }
+      else if (k === 37) { if (dIdx > 0) dIdx--; else if (moveSel(-1)) dIdx = 0; }
+      else if (k === 39) { if (dIdx < n3 - 1) dIdx++; else if (moveSel(1)) dIdx = 0; }
+      else if (k === 38) { if (dIdx >= COLS) dIdx -= COLS; }
+      else if (k === 40) { if (dIdx + COLS < n3) dIdx += COLS; else if (Math.floor(dIdx / COLS) < Math.floor((n3 - 1) / COLS)) dIdx = n3 - 1; }
+      else if (k === 13) { var LH = L3.sh.concat(L3.wk).concat(L3.lg), evh = LH[dIdx]; if (evh) { if (hideAsk === dIdx) sheetDo(evh, addDays(today, sel)); else { hideAsk = dIdx; shSel = 0; shMsg = ''; } } }
+      else handled = false;
+    } else {
+      if (back) close();
+      else if (k === 37) moveSel(-1);
+      else if (k === 39) moveSel(1);
+      else if (k === 38) { if (!moveSel(-7)) zone = 'chips'; }
+      else if (k === 40) moveSel(7);
+      else if (k === 13) { var L2 = dayLists(addDays(today, sel)); if (L2.sh.length + L2.wk.length + L2.lg.length) { zone = 'day'; dIdx = 0; fromPlan = false; } }
+      else handled = false;
+    }
+    if (handled) { e.preventDefault(); e.stopPropagation(); if (e.stopImmediatePropagation) e.stopImmediatePropagation(); if (open) render(); }
+  }
+  function tickMine() {
+    clearInterval(mineT);
+    mineT = setInterval(function () {
+      if (!open || zone !== 'mine') return;
+      var G = goList(), c = cEl.querySelectorAll('.oa-mcd b');
+      for (var i = 0; i < c.length && i < G.length; i++) c[i].textContent = cd(G[i].ev, G[i].d);
+    }, 1000);
+  }
+  function holoSync(list, d) {
+    if (!holo) return;
+    if (!list || !open) { hoEl.style.display = 'none'; holo.stop(); return; }
+    var k = sel + '|' + filter + '|', i, E = [];
+    for (i = 0; i < list.length; i++) k += list[i].id + (isGoing(list[i]) ? '*' : '') + ',';
+    if (k !== holoKey) {
+      holoKey = k;
+      for (i = 0; i < list.length; i++) { var ev = list[i], lb = leaveBy(ev); E.push({ la: ev.la, lo: ev.lo, col: KIND[ev.k][0], rt: ev.rt, n: i + 1, star: ev.star, go: isGoing(ev), t: ev.t, info: (ev.drive < 5 ? 'Right here' : hrs(ev.drive)) + (lb ? ' · leave ' + lb : '') }); }
+      holo.set(homeLL(), E); holo.sel = -2;
+    }
+    holo.focus(dIdx);
+    hoEl.style.display = 'block'; holo.start();
+  }
+  // a frame-rate guard: if the box can't keep up, the moving backdrops step aside and the map slows to 20 fps
+  var govT = 0;
+  function lite() { return OPT.fx === false || store('out.lite') === '1'; }
+  function applyLite() { if (el) el.className = el.className.replace(/ ?oa-lite/g, '') + (lite() ? ' oa-lite' : ''); if (holo) holo.o.fps = lite() ? 20 : 30; if (spHolo) spHolo.o.fps = lite() ? 20 : 30; }
+  function govern() {
+    if (govT || lite() || !window.requestAnimationFrame) return;
+    var n = 0, slow = 0, last = 0, t0 = 0;
+    govT = 1;
+    function f(t) {
+      if (!open) { govT = 0; return; }
+      if (last) { n++; if (t - last > 45) slow++; } else t0 = t;
+      last = t;
+      if (t - t0 < 6000) return requestAnimationFrame(f);
+      govT = 0;
+      if (n > 20 && slow / n > 0.35) { store('out.lite', '1'); applyLite(); }
+    }
+    setTimeout(function () { requestAnimationFrame(f); }, 2500);
+  }
+  function openScreen() {
+    if (!el) {
+      el = document.createElement('div'); el.id = 'outings';
+      el.innerHTML = '<div class="oa-fx"></div><div class="oa-c"></div><div class="oa-holo"></div>'; bdEl = el.firstChild; cEl = el.childNodes[1]; hoEl = el.lastChild;
+      if (window.OAHOLO) holo = OAHOLO.create(hoEl, 560, 540);
+      (document.getElementById('stage') || document.body).appendChild(el);
+      el.addEventListener('click', function (ev) {                       // mouse / phone-pad taps (handy in the preview)
+        var t = ev.target;
+        while (t && t !== el && !(t.getAttribute && (t.getAttribute('data-o') || t.getAttribute('data-f') || t.getAttribute('data-i') || t.getAttribute('data-c') || t.getAttribute('data-p') || t.getAttribute('data-h') || t.getAttribute('data-m') || t.getAttribute('data-so')))) t = t.parentNode;
+        if (!t || t === el) return;
+        if (t.getAttribute('data-o') != null) { var o = +t.getAttribute('data-o'); if (o >= 0 && o < SPAN) { sel = o; item = 0; zone = 'grid'; } }
+        else if (t.getAttribute('data-f') != null) { fIdx = +t.getAttribute('data-f'); var CHc = chipList()[fIdx]; if (CHc[0].charAt(0) === '@') chipAct(CHc[0]); else { filter = CHc[0]; store('out.filter', filter); item = 0; zone = 'chips'; } }
+        else if (t.getAttribute('data-m') != null) { mRow = +t.getAttribute('data-m'); }
+        else if (t.getAttribute('data-so') != null) { shSel = +t.getAttribute('data-so'); var L5 = dayLists(addDays(today, sel)), A5 = L5.sh.concat(L5.wk).concat(L5.lg); if (A5[hideAsk]) sheetDo(A5[hideAsk], addDays(today, sel)); }
+        else if (t.getAttribute('data-h') != null) { hRow = +t.getAttribute('data-h'); hidToggle(); }
+        else if (t.getAttribute('data-p') != null) { if (planRow === +t.getAttribute('data-p')) planSwap(1); planRow = +t.getAttribute('data-p'); }
+        else if (t.getAttribute('data-i') != null) { dIdx = +t.getAttribute('data-i'); zone = 'day'; }
+        else if (t.getAttribute('data-c') != null) { var c9 = +t.getAttribute('data-c'); if (zone === 'day' && dIdx === c9 && hideAsk < 0) { hideAsk = c9; shSel = 0; shMsg = ''; } dIdx = c9; }
+        render();
+      });
+    }
+    pickBest();
+    filter = 'all'; fIdx = SPEC.length;
+    for (var i = 0; i < FILTERS.length; i++) if (FILTERS[i][0] === filter) fIdx = SPEC.length + i;
+    open = true; zone = 'grid'; sel = firstBusyDay(); item = 0;
+    try { if (window.SKY && SKY.pause) SKY.pause(true); } catch (e) { }
+    lastZone = ''; render(); tickMine(); applyLite(); govern();
+    fetchRemote(false); fetchWx(false);
+  }
+  // after a filter change, if the picked day has nothing that matches, hop to the next day that does
+  function jumpToMatch() {
+    var t = sod(new Date()), L = dayLists(addDays(t, sel));
+    if (L.sh.length + L.wk.length) return;
+    for (var i = 0; i < SPAN; i++) { L = dayLists(addDays(t, i)); if (L.sh.length + L.wk.length) { sel = i; return; } }
+  }
+  // open on the first day (from today) that has something on, so the screen never opens empty
+  function firstBusyDay() {
+    var t = sod(new Date());
+    for (var i = 0; i < 8; i++) { var L = dayLists(addDays(t, i)); if (L.sh.length) return i; }
+    return 0;
+  }
+  function close() {
+    open = false; lastZone = ''; clearInterval(mineT); if (holo) { holo.stop(); hoEl.style.display = 'none'; } if (el) { el.className = ''; cEl.innerHTML = ''; setFxOn(bdEl, null, 'off'); }
+    try { if (window.SKY && SKY.pause && !(window.ARCADE && ARCADE.isOpen && ARCADE.isOpen())) SKY.pause(false); } catch (e) { }
+  }
+
+  // ---------------------------------------------------------------- a line for the dashboard headline
+  function headline() {
+    if (!on('outings', true)) return '';
+    if (!D) pickBest(); if (!D) return '';
+    var G0 = goList();
+    if (G0.length && between(sod(new Date()), G0[0].d) <= 7) { var g0 = G0[0], n0 = between(sod(new Date()), g0.d), lb0 = leaveBy(g0.ev); return 'You\'re going: ' + g0.ev.t + ' ' + (n0 === 0 ? 'today' : n0 === 1 ? 'tomorrow' : 'on ' + DAYS[g0.d.getDay()]) + (lb0 && n0 <= 1 ? ', leave by ' + lb0 : '') + '. OK > Out & About'; }
+    var t = sod(new Date()), best = null, bestDay = null, i, j, saved = filter;
+    filter = 'all';
+    for (i = 0; i < 4 && !best; i++) {
+      var d = addDays(t, i), L = dayLists(d);
+      for (j = 0; j < L.sh.length; j++) if (L.sh[j].star && between(L.sh[j].s, d) === 0) { best = L.sh[j]; bestDay = i; break; }
+    }
+    filter = saved;
+    if (!best) return '';
+    var when = bestDay === 0 ? 'Today' : bestDay === 1 ? 'Tomorrow' : DAYS[addDays(t, bestDay).getDay()];
+    var bw = best.rain ? [] : big(warnings(wxAt(best, addDays(t, bestDay)), best));
+    return when + ': ' + best.t + (best.drive < 5 ? ', right here' : ', ' + hrs(best.drive) + ' away') + (bw.length ? ' (' + bw[0][1].replace(/ \(.*/, '').toLowerCase() + ' there)' : '') + '. OK > Out & About';
+  }
+
+  window.addEventListener('keydown', keyH, true);
+  pickBest();
+  setTimeout(function () { fetchRemote(false); }, 90 * 1000);
+  setInterval(function () { fetchRemote(false); }, HOUR);
+  setTimeout(function () { fetchWx(false); }, 3 * MIN);
+  setInterval(function () { var hr = new Date().getHours(); if (hr >= 6 && hr < 22) fetchWx(false); }, HOUR);
+
+  window.OUTINGS = { open: openScreen, close: close, isOpen: function () { return open; }, headline: headline, refresh: function () { fetchRemote(true); } };
+})();
