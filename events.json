@@ -162,6 +162,24 @@
    "star": true
   },
   {
+   "id": "pimpama-movie-park",
+   "t": "Christmas Movie in the Park, Pimpama",
+   "k": "christmas",
+   "start": "2026-12-20",
+   "end": "2026-12-20",
+   "when": "Sun · gates 2:30pm · free pony rides, face painting and inflatables till about 5pm · Santa 6pm · Home Alone 2 at sundown · fireworks about 9pm",
+   "place": "Bim'Bimba Park, Gainsborough Dr, Pimpama",
+   "drive": 5,
+   "lat": -27.83,
+   "lon": 153.3,
+   "cost": "Book on Humanitix (price not shown)",
+   "free": false,
+   "who": "both",
+   "why": "An afternoon and night of fun right in Pimpama: pony rides, Santa, a movie and fireworks.",
+   "src": "https://events.humanitix.com/christmas-movie-26",
+   "star": true
+  },
+  {
    "id": "burleigh-boat-parade",
    "t": "Burleigh Waters Christmas Boat Parade",
    "k": "christmas",
