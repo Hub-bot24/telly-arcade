@@ -1,0 +1,92 @@
+/* Out & About (js/outings.js): today plus 30 days of family things to do */
+#outings { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; z-index: 8; display: none; overflow: hidden; color: #cdd6de;
+  font-family: 'Manrope', Arial, sans-serif;
+  background: radial-gradient(ellipse at 12% 0%, rgba(255,140,90,0.22), rgba(6,9,14,0) 46%),
+              radial-gradient(ellipse at 92% 100%, rgba(80,70,200,0.22), rgba(6,9,14,0) 52%),
+              radial-gradient(ellipse at 60% 30%, rgba(20,110,120,0.18), rgba(6,9,14,0) 55%),
+              linear-gradient(165deg, #0b1220 0%, #070a10 55%, #0b0d18 100%); }
+#outings.open { display: block; }
+
+.oa-head { position: absolute; left: 70px; top: 34px; }
+.oa-title { font-family: 'Bricolage Grotesque', Arial, sans-serif; font-weight: 300; font-size: 64px; line-height: 1.05; color: #fff; letter-spacing: -0.015em; }
+.oa-title i { font-style: normal; color: #ffb36b; }
+.oa-sub { font-size: 22px; color: #8595a3; margin-top: 4px; }
+.oa-chips { position: absolute; right: 64px; top: 58px; white-space: nowrap; }
+.oa-chip { display: inline-block; margin-left: 10px; padding: 11px 24px; border-radius: 40px; font-size: 21px; color: #9aa7b2;
+  background: rgba(22,30,42,0.7); border: 1px solid rgba(160,180,200,0.14); cursor: pointer; }
+.oa-chip.on { color: #0b1018; background: #ffd9a8; border-color: #ffd9a8; font-weight: 700; }
+.oa-chip.sel { box-shadow: 0 0 0 3px #ffb36b, 0 0 24px rgba(255,170,90,0.45); }
+
+/* the calendar */
+.oa-grid { position: absolute; left: 64px; top: 168px; width: 1196px; }
+.oa-dow { float: left; width: 162px; margin: 0 8px 10px 0; font-size: 17px; letter-spacing: 0.14em; text-transform: uppercase; color: #6f7f8d; padding-left: 14px; box-sizing: border-box; }
+.oa-dow.we { color: #d7a46e; }
+.oa-cell { position: relative; float: left; width: 162px; height: 146px; margin: 0 8px 8px 0; padding: 10px 12px; box-sizing: border-box; border-radius: 18px; overflow: hidden;
+  background: rgba(20,28,40,0.72); border: 1px solid rgba(160,180,205,0.10); cursor: pointer;
+  -webkit-transition: -webkit-transform .18s ease, box-shadow .18s ease; transition: transform .18s ease, box-shadow .18s ease; }
+.oa-cell.we { background: rgba(34,30,40,0.74); }
+.oa-cell.out { opacity: 0.22; }
+.oa-cell.today { border-color: rgba(255,179,107,0.6); }
+.oa-cell.sel { background: rgba(40,52,70,0.92); border-color: rgba(255,217,168,0.65); }
+.oa-cell.sel.foc { -webkit-transform: scale(1.04); transform: scale(1.04); z-index: 2; box-shadow: 0 0 0 3px #ffd9a8, 0 14px 40px rgba(0,0,0,0.55), 0 0 40px rgba(255,170,90,0.35); }
+.oa-dn { font-family: 'Bricolage Grotesque', Arial, sans-serif; font-size: 30px; font-weight: 400; color: #eef2f6; line-height: 1; height: 34px; white-space: nowrap; }
+.oa-dn em { font-style: normal; font-size: 17px; color: #ffb36b; font-family: Manrope, Arial, sans-serif; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; }
+.oa-tdy { display: inline-block; margin-left: 6px; padding: 2px 8px; border-radius: 10px; font: 700 13px Manrope, Arial, sans-serif; letter-spacing: 0.08em; text-transform: uppercase; color: #1a1006; background: #ffb36b; vertical-align: 6px; }
+.oa-wx { position: absolute; right: 8px; top: 6px; height: 34px; font-size: 18px; color: #c4ced7; white-space: nowrap; }
+.oa-wx svg { width: 34px; height: 34px; vertical-align: middle; }
+.oa-wx span { vertical-align: middle; margin-left: 2px; }
+.oa-ln { font-size: 16.5px; line-height: 24px; height: 24px; color: #dfe6ec; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.oa-ln i, .oa-li i, .oa-leg i { display: inline-block; width: 10px; height: 10px; border-radius: 5px; margin-right: 7px; vertical-align: 1px; }
+.oa-ln.star { color: #fff; font-weight: 700; }
+.oa-ln.oa-also { color: #5f6e7b; font-size: 15px; }
+.oa-bds { position: absolute; left: 12px; right: 8px; bottom: 7px; white-space: nowrap; overflow: hidden; font-size: 14px; }
+.oa-bd { display: inline-block; margin-right: 6px; padding: 1px 8px; border-radius: 9px; background: rgba(255,255,255,0.07); font-weight: 700; }
+.oa-more { display: inline-block; margin-right: 8px; color: #9fb0bd; }
+.motion .oa-cell.today:after { content: ''; position: absolute; left: 0; top: 0; right: 0; bottom: 0; border-radius: 18px; box-shadow: inset 0 0 0 2px rgba(255,179,107,0.7);
+  -webkit-animation: oaPulse 2.6s ease-in-out infinite; animation: oaPulse 2.6s ease-in-out infinite; }
+@-webkit-keyframes oaPulse { 0%, 100% { opacity: 0.15; } 50% { opacity: 1; } }
+@keyframes oaPulse { 0%, 100% { opacity: 0.15; } 50% { opacity: 1; } }
+
+.oa-leg { position: absolute; left: 70px; top: 1024px; width: 1190px; font-size: 17px; color: #8191a0; white-space: nowrap; overflow: hidden; }
+.oa-leg span { margin-right: 18px; }
+.oa-legk { color: #66737f; }
+
+/* the day panel */
+.oa-day { position: absolute; left: 1290px; top: 160px; width: 570px; height: 900px; }
+.oa-dt { font-family: 'Bricolage Grotesque', Arial, sans-serif; font-weight: 300; font-size: 44px; color: #fff; line-height: 1.1; white-space: nowrap; }
+.oa-dc { font-size: 19px; color: #8595a3; margin-top: 2px; }
+.oa-hero { margin-top: 18px; border-radius: 26px; background: rgba(18,26,38,0.86); border: 1px solid rgba(255,255,255,0.12); overflow: hidden; box-shadow: 0 20px 60px rgba(0,0,0,0.45); }
+.oa-hband { position: relative; height: 92px; padding: 14px 22px 0 106px; box-sizing: border-box; }
+.oa-hband .oa-ic { position: absolute; left: 24px; top: 14px; }
+.oa-hk { font-size: 17px; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; }
+.oa-hcd { font-family: 'Bricolage Grotesque', Arial, sans-serif; font-size: 34px; color: #fff; margin-top: 2px; white-space: nowrap; }
+.oa-ht { padding: 14px 24px 0; font-family: 'Bricolage Grotesque', Arial, sans-serif; font-weight: 500; font-size: 34px; line-height: 1.15; color: #fff; max-height: 80px; overflow: hidden; }
+.oa-hw { padding: 8px 24px 0; font-size: 20px; line-height: 1.35; color: #c3cdd6; max-height: 82px; overflow: hidden; }
+.oa-hrow { padding: 14px 24px 0; overflow: hidden; }
+.oa-ring { position: relative; float: left; width: 84px; height: 84px; margin-right: 18px; }
+.oa-rt { fill: none; stroke: rgba(160,180,205,0.16); stroke-width: 7; }
+.oa-rn { position: absolute; left: 0; top: 22px; width: 84px; text-align: center; line-height: 1; }
+.oa-rn b { display: block; font-family: 'Bricolage Grotesque', Arial, sans-serif; font-size: 26px; color: #fff; font-weight: 500; }
+.oa-rn.long { top: 25px; } .oa-rn.long b { font-size: 21px; }
+.oa-rn small { font-size: 13px; color: #8a99a6; text-transform: uppercase; letter-spacing: 0.1em; }
+.oa-hp { overflow: hidden; }
+.oa-pl { font-size: 21px; color: #e8eef3; line-height: 1.3; max-height: 56px; overflow: hidden; }
+.oa-pills { margin-top: 8px; white-space: nowrap; overflow: hidden; }
+.oa-pills span { display: inline-block; margin-right: 8px; padding: 4px 13px; border-radius: 14px; font-size: 16px; font-weight: 700; }
+.oa-cost { background: rgba(255,255,255,0.08); color: #dfe6ec; }
+.oa-cost.free { background: rgba(62,230,176,0.16); color: #6ff2c8; }
+.oa-who { background: rgba(255,179,107,0.15); color: #ffc58f; }
+.oa-who.oa-teen { background: rgba(143,184,255,0.16); color: #a9c6ff; }
+.oa-who.oa-both { background: rgba(255,143,209,0.16); color: #ffa6dc; }
+.oa-rain { background: rgba(95,211,255,0.14); color: #8fe0ff; }
+.oa-why { padding: 14px 24px 0; font-size: 20px; line-height: 1.45; color: #dfe6ec; max-height: 88px; overflow: hidden; }
+.oa-src { padding: 10px 24px 18px; font-size: 15px; color: #6f7f8d; }
+.oa-list { margin-top: 16px; }
+.oa-li { padding: 9px 16px; border-radius: 14px; font-size: 19px; color: #b9c4cd; white-space: nowrap; overflow: hidden; }
+.oa-li.on { background: rgba(255,255,255,0.06); color: #fff; }
+.oa-li.sel { box-shadow: inset 0 0 0 2px #ffd9a8; }
+.oa-lt { display: inline-block; max-width: 400px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.oa-lm { float: right; font-size: 15px; color: #7f8f9c; margin-top: 3px; }
+.oa-lmore { padding: 6px 16px; font-size: 15px; color: #6f7f8d; }
+.oa-empty { margin-top: 30px; font-size: 22px; color: #8595a3; }
+.oa-none { position: absolute; left: 70px; top: 130px; font-size: 18px; color: #ffb36b; }
