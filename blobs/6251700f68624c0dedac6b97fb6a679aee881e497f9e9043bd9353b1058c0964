@@ -1,0 +1,522 @@
+/*
+ * Out & About: family things to do, today plus the next 30 days, on one calendar page.
+ *
+ * Settings (OK on the remote) > Out & About.  Switch it off with "Out & About weekly picks".
+ *
+ * Where the list comes from: once a week Claude researches real events within 2 hours' drive of home
+ * (dates, place, drive time, cost and the page it came from) and puts one small file (about 25 KB) on
+ * the Telly update branch. The TV reads that file at most twice a day. A copy ships inside the app
+ * (js/outings-data.js) so the calendar works even before the first download.
+ * Data: about 50 KB a day at most. Nothing is sent anywhere; no trackers; the TV only reads.
+ * Everything in the file is shown as plain text (never as HTML or links), so a bad file can't do harm.
+ */
+(function () {
+  'use strict';
+  var S = window.DASH_SETTINGS || {}, OS = S.outings || {};
+  var DEMO = !!window.DASH_DEMO;
+  var URL = OS.url || 'https://raw.githubusercontent.com/Hub-bot24/telly-arcade/tv-events/events.json';
+  var DAY = 86400000, HOUR = 3600000, MIN = 60000, SPAN = 31, MAXDRIVE = 130;
+  var DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  var DAYS3 = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  var MON = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  var MON3 = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+  // colours and little line icons for each kind of outing
+  var KIND = {
+    christmas: ['#ff6f6f', 'Christmas', 'M32 8l5 11 12 1-9 8 3 12-11-6-11 6 3-12-9-8 12-1z'],
+    nye: ['#c79bff', 'New Year', 'M32 32L32 10M32 32L50 22M32 32L52 40M32 32L38 54M32 32L18 50M32 32L12 30M32 32L22 12'],
+    show: ['#ffb347', 'Show', 'M10 20h44v8a5 5 0 0 0 0 10v8H10v-8a5 5 0 0 0 0-10z M26 22v22'],
+    festival: ['#ff8fd1', 'Festival', 'M8 52L32 12l24 40z M32 12v40'],
+    music: ['#ff8fd1', 'Music', 'M26 46V14l22-4v32 M26 46a6 6 0 1 1-12 0a6 6 0 0 1 12 0z M48 42a6 6 0 1 1-12 0a6 6 0 0 1 12 0z'],
+    sport: ['#5fd3ff', 'Sport', 'M32 10a22 22 0 1 0 0.1 0z M14 22c10 6 26 6 36 0 M14 42c10-6 26-6 36 0'],
+    run: ['#8dff7a', 'Fun run', 'M38 10a5 5 0 1 0 0.1 0z M22 30l10-8 8 8 8 2 M32 22l-4 16 10 6-2 12 M28 38l-10 14'],
+    outdoor: ['#3ee6b0', 'Outdoors', 'M8 50c8-14 16-14 24 0 M24 50c8-20 18-26 32 0 M44 14a6 6 0 1 0 0.1 0z'],
+    nature: ['#3ee6b0', 'Nature', 'M32 54V24 M32 24c-14 0-18-10-18-16 10 0 18 4 18 16z M32 34c12 0 16-8 16-14-8 0-16 4-16 14z'],
+    animals: ['#ffd166', 'Animals', 'M20 22a5 6 0 1 0 0.1 0z M44 22a5 6 0 1 0 0.1 0z M12 34a4 5 0 1 0 0.1 0z M52 34a4 5 0 1 0 0.1 0z M32 34c-8 0-14 8-14 14 0 5 6 6 14 4 8 2 14 1 14-4 0-6-6-14-14-14z'],
+    expo: ['#8fb8ff', 'Exhibition', 'M10 24L32 12l22 12z M14 28v18 M24 28v18 M40 28v18 M50 28v18 M10 52h44'],
+    market: ['#ffa36b', 'Market', 'M10 24l4-12h36l4 12z M14 24v28h36V24 M26 52V36h12v16'],
+    theme: ['#ff7ad9', 'Theme park', 'M32 14a18 18 0 1 0 0.1 0z M32 14v36 M14 32h36 M20 20l24 24 M44 20L20 44 M24 58h16']
+  };
+  var WHO = { kid: 'Younger kids', teen: 'Teens & adults', both: 'Both kids' };
+  var FILTERS = [['all', 'Everything'], ['both', 'Both kids'], ['kid', 'Younger kids'], ['teen', 'Teens & adults'], ['free', 'Free'], ['run', 'Fun runs'], ['rain', 'Rainy day']];
+
+  function $(id) { return document.getElementById(id); }
+  function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } }
+  function load(k, d) { try { var v = JSON.parse(store(k) || 'null'); return v == null ? d : v; } catch (e) { return d; } }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function features() { try { return JSON.parse(store('dash.features') || '{}') || {}; } catch (e) { return {}; } }
+  function on(k, def) { var f = features(); if (f.hasOwnProperty(k)) return !!f[k]; var d = S.features || {}; return d.hasOwnProperty(k) ? !!d[k] : def; }
+  function sod(d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
+  function addDays(d, n) { return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n); }
+  function ymd(s) { var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || '')); return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null; }
+  function key(d) { return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate(); }
+  function between(a, b) { return Math.round((sod(b) - sod(a)) / DAY); }
+  function str(v, max) { v = v == null ? '' : String(v).replace(/[\u0000-\u001f]/g, ' '); return v.length > max ? v.slice(0, max - 1) + '…' : v; }
+  function host(u) { var m = /^https:\/\/(?:www\.)?([^\/?#]+)/i.exec(String(u || '')); return m ? m[1].toLowerCase() : ''; }
+  function hrs(min) { return min >= 60 ? Math.floor(min / 60) + 'h' + (min % 60 ? ('0' + min % 60).slice(-2) : '') : min + ' min'; }
+  function num(v) { return (typeof v === 'number' && isFinite(v)) ? v : null; }
+  function shortDate(d) { return d.getDate() + ' ' + MON3[d.getMonth()]; }
+
+  // ---------------------------------------------------------------- the data: shipped copy, saved copy, weekly download
+  function clean(raw) {
+    if (!raw || typeof raw !== 'object' || !raw.events || !raw.events.length) return null;
+    var out = [], i, e, s, en;
+    for (i = 0; i < raw.events.length && out.length < 200; i++) {
+      e = raw.events[i]; if (!e || typeof e !== 'object') continue;
+      s = ymd(e.start); en = ymd(e.end || e.start);
+      if (!s || !en || en < s || !e.t) continue;
+      var drive = Math.max(0, Math.min(600, Math.round(+e.drive || 0)));
+      if (drive > MAXDRIVE) continue;                       // the 2-hour rule, enforced on the TV too
+      out.push({
+        id: str(e.id || ('e' + i), 40), t: str(e.t, 70), k: KIND[e.k] ? e.k : 'outdoor', s: s, e: en,
+        rep: e.repeat === 'sat' ? 6 : e.repeat === 'sun' ? 0 : -1,
+        when: str(e.when, 110), place: str(e.place, 70), drive: drive, cost: str(e.cost, 48), free: !!e.free,
+        who: WHO[e.who] ? e.who : 'both', why: str(e.why, 170), src: host(e.src), star: !!e.star, rain: !!e.rain,
+        la: num(e.lat), lo: num(e.lon)
+      });
+    }
+    if (!out.length) return null;
+    return { at: str(raw.researched, 10), next: str(raw.nextResearch, 10), home: str((S.home || {}).name || (S.weather || {}).name || 'home', 30), note: str(raw.note, 200), ev: out };
+  }
+  var D = null;
+  function pickBest() {
+    var a = window.OUTINGS_DATA || null, b = load('out.data', null), best = a;
+    if (b && b.researched && (!a || String(b.researched) >= String(a.researched || ''))) best = b;
+    D = clean(best) || clean(a);
+  }
+  var fetching = false;
+  function fetchRemote(force) {
+    if (DEMO || fetching || !on('outings', true)) return;
+    if (!force && Date.now() - (+store('out.fetchT') || 0) < 12 * HOUR) return;
+    fetching = true; store('out.fetchT', String(Date.now()));
+    var x = new XMLHttpRequest(), done = false;
+    function fin() { if (done) return; done = true; fetching = false; }
+    try {
+      x.open('GET', URL + '?w=' + Math.floor(Date.now() / (6 * HOUR)), true);   // one fresh copy per 6 hours, no cookies
+      x.timeout = 20000;
+      x.onreadystatechange = function () {
+        if (x.readyState !== 4) return;
+        if (x.status === 200 && x.responseText && x.responseText.length < 400000) {
+          try {
+            var j = JSON.parse(x.responseText), c = clean(j);
+            if (c && (!D || c.at >= D.at)) { store('out.data', x.responseText); D = c; if (open) render(); }
+          } catch (e) { }
+        }
+        fin();
+      };
+      x.ontimeout = x.onerror = fin;
+      x.send();
+    } catch (e) { fin(); }
+  }
+
+  // ---------------------------------------------------------------- what's on when
+  function occurs(ev, d) {
+    if (d < ev.s || d > ev.e) return false;
+    return ev.rep < 0 || d.getDay() === ev.rep;
+  }
+  function isLong(ev) { return ev.rep < 0 && between(ev.s, ev.e) > 6; }
+  var filter = 'all';
+  function passes(ev) {
+    switch (filter) {
+      case 'both': return ev.who === 'both';
+      case 'kid': return ev.who === 'kid' || ev.who === 'both';
+      case 'teen': return ev.who === 'teen' || ev.who === 'both';
+      case 'free': return ev.free;
+      case 'run': return ev.k === 'run';
+      case 'rain': return ev.rain;
+    }
+    return true;
+  }
+  function rank(a, b) {
+    if (a.star !== b.star) return a.star ? -1 : 1;
+    var wa = a.who === 'both' ? 0 : 1, wb = b.who === 'both' ? 0 : 1;
+    if (wa !== wb) return wa - wb;
+    return a.drive - b.drive;
+  }
+  // the same, but a pick outdoors under a storm or heat warning drops below the indoor ones that day
+  function rankOn(d) {
+    return function (a, b) {
+      var pa = penalty(a, d), pb = penalty(b, d);
+      if (pa !== pb) return pa - pb;
+      return rank(a, b);
+    };
+  }
+  function penalty(ev, d) {
+    if (ev.rain) return 0;
+    var w = wxAt(ev, d), W = w ? warnings(w, ev) : [];
+    for (var i = 0; i < W.length; i++) if (W[i][0] === 'bad') return 2;
+    for (i = 0; i < W.length; i++) if (W[i][0] === 'meh' && /Rain/.test(W[i][1])) return 1;
+    return 0;
+  }
+  // events of one day: [short ones (start and end within a week), weekly ones, long-running ones]
+  function dayLists(d) {
+    var sh = [], wk = [], lg = [], i, ev;
+    if (!D) return { sh: sh, wk: wk, lg: lg };
+    for (i = 0; i < D.ev.length; i++) {
+      ev = D.ev[i];
+      if (!passes(ev) || !occurs(ev, d)) continue;
+      if (ev.rep >= 0) wk.push(ev); else if (isLong(ev)) lg.push(ev); else sh.push(ev);
+    }
+    var r = rankOn(d); sh.sort(r); wk.sort(r); lg.sort(r);
+    return { sh: sh, wk: wk, lg: lg };
+  }
+
+  // ---------------------------------------------------------------- weather where each outing is, 16 days ahead
+  // One small Open-Meteo request (the same free service the dashboard uses) covers home plus every place with
+  // something on in the next 16 days, at most every 3 hours and only while Out & About is switched on (~15 KB).
+  var WX = load('out.wx', null), wxBusy = false;
+  function locKey(la, lo) { return (Math.round(la * 20) / 20).toFixed(2) + ',' + (Math.round(lo * 20) / 20).toFixed(2); }
+  function dstr(d) { return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
+  function homeLL() { var h = S.home || {}, w = S.weather || {}; var la = +h.lat || +w.lat, lo = +h.lon || +w.lon; return la && lo ? [la, lo] : null; }
+  function wxPlaces() {
+    var out = [], seen = {}, t = sod(new Date()), end = addDays(t, 15), hm = homeLL(), i, ev, k;
+    if (hm) { k = locKey(hm[0], hm[1]); seen[k] = 1; out.push([hm[0], hm[1], k]); }
+    for (i = 0; D && i < D.ev.length && out.length < 40; i++) {
+      ev = D.ev[i];
+      if (ev.la == null || ev.lo == null || ev.e < t || ev.s > end) continue;
+      k = locKey(ev.la, ev.lo); if (seen[k]) continue; seen[k] = 1; out.push([ev.la, ev.lo, k]);
+    }
+    return out;
+  }
+  function fetchWx(force) {
+    if (wxBusy || !on('outings', true) || !D) return;
+    if (!force && WX && WX.t && Date.now() - WX.t < 3 * HOUR) return;
+    var P = wxPlaces(); if (!P.length) return;
+    if (DEMO) { demoWx(P); return; }
+    var la = [], lo = [], i;
+    for (i = 0; i < P.length; i++) { la.push(P[i][0].toFixed(3)); lo.push(P[i][1].toFixed(3)); }
+    var url = 'https://api.open-meteo.com/v1/forecast?latitude=' + la.join(',') + '&longitude=' + lo.join(',') +
+      '&daily=weather_code,temperature_2m_max,precipitation_probability_max,precipitation_sum,wind_gusts_10m_max,uv_index_max&timezone=Australia%2FBrisbane&forecast_days=16';
+    wxBusy = true;
+    var x = new XMLHttpRequest(), done = false;
+    function fin() { if (!done) { done = true; wxBusy = false; } }
+    try {
+      x.open('GET', url, true); x.timeout = 20000;
+      x.onreadystatechange = function () {
+        if (x.readyState !== 4) return;
+        if (x.status === 200) {
+          try {
+            var j = JSON.parse(x.responseText), arr = (j && j.length) ? j : [j], days = {};
+            for (var n = 0; n < arr.length && n < P.length; n++) if (arr[n] && arr[n].daily && arr[n].daily.time) days[P[n][2]] = arr[n].daily;
+            WX = { t: Date.now(), days: days }; store('out.wx', JSON.stringify(WX));
+            if (open) render();
+          } catch (e) { }
+        }
+        fin();
+      };
+      x.ontimeout = x.onerror = fin;
+      x.send();
+    } catch (e) { fin(); }
+  }
+  // preview only: made-up weather so the warnings can be seen (never used on the TV)
+  function demoWx(P) {
+    var days = {}, t = sod(new Date()), i, n;
+    for (i = 0; i < P.length; i++) {
+      var dl = { time: [], weather_code: [], temperature_2m_max: [], precipitation_probability_max: [], precipitation_sum: [], wind_gusts_10m_max: [], uv_index_max: [] };
+      for (n = 0; n < 16; n++) {
+        var d = addDays(t, n), storm = d.getDay() === 0 && n < 7, hot = n === 1, wet = n === 4 || n === 5;
+        dl.time.push(dstr(d)); dl.weather_code.push(storm ? 95 : wet ? 63 : n % 3 ? 2 : 1);
+        dl.temperature_2m_max.push(hot ? 36 : 28 + (n % 4)); dl.precipitation_probability_max.push(storm ? 80 : wet ? 70 : 10);
+        dl.precipitation_sum.push(storm ? 18 : wet ? 9 : 0); dl.wind_gusts_10m_max.push(storm ? 65 : 30); dl.uv_index_max.push(12);
+      }
+      days[P[i][2]] = dl;
+    }
+    WX = { t: Date.now(), days: days };
+  }
+  function pickDay(dl, d) {
+    var k = dstr(d);
+    for (var i = 0; i < dl.time.length; i++) if (dl.time[i] === k) return {
+      code: dl.weather_code[i], max: dl.temperature_2m_max[i], pop: dl.precipitation_probability_max ? dl.precipitation_probability_max[i] : null,
+      sum: dl.precipitation_sum ? dl.precipitation_sum[i] : null, gust: dl.wind_gusts_10m_max ? dl.wind_gusts_10m_max[i] : null, uv: dl.uv_index_max ? dl.uv_index_max[i] : null };
+    return null;
+  }
+  // forecast at an outing's own place on a given day (null when it's more than 16 days out)
+  function wxAt(ev, d) {
+    if (!WX || !WX.days || !ev || ev.la == null) return null;
+    var dl = WX.days[locKey(ev.la, ev.lo)];
+    if (!dl) {                                                  // a place added since the last download: use the nearest one
+      var best = null, bd = 0.35;
+      for (var k in WX.days) if (WX.days.hasOwnProperty(k)) { var p = k.split(','), dd = Math.abs(p[0] - ev.la) + Math.abs(p[1] - ev.lo); if (dd < bd) { bd = dd; best = k; } }
+      dl = best && WX.days[best];
+    }
+    return dl ? pickDay(dl, d) : null;
+  }
+  // plain-English warnings for being outdoors: [level, short title, what to do]
+  function evening(ev) { return !!ev && /(\b([4-9]|1[01])(:\d\d)?\s?pm|evening|night|twilight|sundown|dusk|fireworks)/i.test(ev.when + ' ' + ev.t); }
+  function warnings(w, ev) {
+    var W = [];
+    if (!w) return W;
+    if (w.code >= 95) W.push(['bad', 'Storms forecast', 'Check BoM warnings before you leave.']);
+    else if ((w.pop || 0) >= 60 && (w.sum || 0) >= 3) W.push(['meh', 'Rain likely (' + Math.round(w.pop) + '%)', 'About ' + Math.round(w.sum) + ' mm. Take raincoats.']);
+    if (w.max >= 35 && evening(ev)) W.push(['meh', 'Hot day (' + Math.round(w.max) + '°)', 'Cooler by evening. Take water.']);
+    else if (w.max >= 35) W.push(['bad', 'Very hot (' + Math.round(w.max) + '°)', 'Go early or late, find shade.']);
+    else if (w.max >= 32) W.push(['meh', 'Hot (' + Math.round(w.max) + '°)', 'Take water and hats.']);
+    if (w.gust >= 60) W.push(['meh', 'Strong winds (gusts ' + Math.round(w.gust) + ' km/h)', 'Outdoor rides can close.']);
+    if (w.uv >= 11) W.push(['meh', 'Extreme UV (' + Math.round(w.uv) + ')', 'Shade from 9am to 3pm.']);
+    return W;
+  }
+  function big(W) { var o = []; for (var i = 0; i < W.length; i++) if (!/UV/.test(W[i][1])) o.push(W[i]); return o; }   // UV is high most summer days: not headline news
+  function bringList(ev, w) {
+    var b = [];
+    if (w && !ev.rain) {
+      if (w.uv >= 6) b.push('hats and sunscreen');
+      if (w.max >= 29) b.push('plenty of water');
+      if ((w.pop || 0) >= 40) b.push('raincoats');
+    }
+    if (ev.k === 'nature' || ev.k === 'outdoor') b.push('insect repellent');
+    if (ev.k === 'run') b.push('running shoes and a drink bottle');
+    if (ev.k === 'nye' || /firework|movie/i.test(ev.when)) b.push('a picnic rug');
+    if (/glow worm/i.test(ev.t)) b.push('a torch with red cellophane');
+    return b;
+  }
+  function homeWx(d) { var hm = homeLL(); return hm ? wxAt({ la: hm[0], lo: hm[1] }, d) : null; }
+  function wxFor(d) {
+    var hw = homeWx(d); if (hw) return hw;
+    try {
+      var W = window.DASHU && DASHU.DATA && DASHU.DATA.wx, dl = W && W.daily;
+      if (!dl || !dl.time) return null;
+      var k = d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
+      for (var i = 0; i < dl.time.length; i++) if (dl.time[i] === k) return { code: dl.weather_code[i], max: dl.temperature_2m_max[i], pop: dl.precipitation_probability_max ? dl.precipitation_probability_max[i] : null };
+    } catch (e) { }
+    return null;
+  }
+  function wxIcon(w) { return (window.DASHU && DASHU.weatherIcon) ? DASHU.weatherIcon(w.code, 1) : ''; }
+
+  // ---------------------------------------------------------------- drawing
+  function icon(k, size) {
+    var K = KIND[k] || KIND.outdoor;
+    return '<svg class="oa-ic" viewBox="0 0 64 64" width="' + size + '" height="' + size + '" fill="none" stroke="' + K[0] + '" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"><path d="' + K[2] + '"/></svg>';
+  }
+  function whoPill(w) { return '<span class="oa-who oa-' + w + '">' + WHO[w] + '</span>'; }
+  function driveRing(min) {
+    var r = 34, c = 2 * Math.PI * r, f = Math.min(1, Math.max(0.03, min / 120));
+    var col = min <= 30 ? '#3ee6b0' : min <= 60 ? '#5fd3ff' : min <= 90 ? '#ffd166' : '#ff9a6b';
+    return '<div class="oa-ring"><svg viewBox="0 0 84 84" width="84" height="84"><circle cx="42" cy="42" r="' + r + '" class="oa-rt"/>' +
+      '<circle cx="42" cy="42" r="' + r + '" fill="none" stroke="' + col + '" stroke-width="7" stroke-linecap="round" stroke-dasharray="' + (c * f).toFixed(1) + ' ' + c.toFixed(1) + '" transform="rotate(-90 42 42)"/></svg>' +
+      '<div class="oa-rn' + (min >= 60 ? ' long' : '') + '">' + (min < 5 ? '<b>Here</b>' : '<b>' + (min >= 60 ? hrs(min) : min) + '</b><small>' + (min >= 60 ? 'drive' : 'min') + '</small>') + '</div></div>';
+  }
+  // how far away, seen from the day you picked (a market on all weekend reads "Saturday · until 20 Dec")
+  function countdown(ev, d) {
+    var n = between(sod(new Date()), d), till = between(d, ev.e);
+    var lab = n <= 0 ? 'Today' : n === 1 ? 'Tomorrow' : n < 7 ? 'This ' + DAYS[d.getDay()] : 'In ' + n + ' days';
+    if (ev.rep >= 0) return lab + ' · every ' + DAYS[ev.rep];
+    if (n <= 0 && d > ev.s && till > 0) return 'On now · until ' + shortDate(ev.e);
+    if (till > 0) return lab + ' · until ' + shortDate(ev.e);
+    return lab;
+  }
+  function dateRange(ev) {
+    if (ev.rep >= 0) return 'Every ' + DAYS[ev.rep];
+    if (+ev.s === +ev.e) return DAYS[ev.s.getDay()] + ' ' + ev.s.getDate() + ' ' + MON[ev.s.getMonth()];
+    return shortDate(ev.s) + ' to ' + shortDate(ev.e) + (ev.e.getFullYear() !== ev.s.getFullYear() ? ' ' + ev.e.getFullYear() : '');
+  }
+
+  // the weather strip on the big card: forecast at that place, warnings, what to bring, and an indoor swap
+  function wxBlock(ev, d, list) {
+    var w = wxAt(ev, d), h = '<div class="oa-wxb">', i;
+    if (!w) {
+      h += '<div class="oa-wxl dim">' + (between(sod(new Date()), d) > 15 ? 'The forecast for this day shows up 16 days ahead.' : 'Getting the forecast…') + '</div>';
+    } else {
+      h += '<div class="oa-wxl">' + wxIcon(w) + '<b>' + Math.round(w.max) + '°</b>' +
+        '<span>Rain ' + Math.round(w.pop || 0) + '%</span><span>UV ' + Math.round(w.uv || 0) + '</span><span>Gusts ' + Math.round(w.gust || 0) + ' km/h</span></div>';
+      var W = ev.rain ? [] : warnings(w, ev);
+      if (ev.rain && (w.code >= 95 || (w.pop || 0) >= 60)) h += '<div class="oa-warn ok">Indoors, so the weather won\'t spoil it.</div>';
+      for (i = 0; i < W.length && i < 2; i++) h += '<div class="oa-warn ' + W[i][0] + '"><b>⚠ ' + esc(W[i][1]) + '.</b> ' + esc(W[i][2]) + '</div>';
+      if (penalty(ev, d)) {
+        for (i = 0; i < list.length; i++) if (list[i] !== ev && !penalty(list[i], d)) { h += '<div class="oa-alt">Better idea that day: <b>' + esc(list[i].t) + '</b> (' + (list[i].rain ? 'indoors, ' : '') + (list[i].drive < 5 ? 'right here' : hrs(list[i].drive)) + ')</div>'; break; }
+      }
+    }
+    var b = bringList(ev, w);
+    if (b.length) h += '<div class="oa-bring">Bring ' + esc(b.join(', ')) + '</div>';
+    return h + '</div>';
+  }
+  // "Our picks this weekend" along the bottom, weather-aware
+  function weekendLine() {
+    var t = sod(new Date()), out = [], i;
+    for (i = 0; i < 9 && out.length < 2; i++) {
+      var d = addDays(t, i); if (d.getDay() !== 6 && d.getDay() !== 0) continue;
+      var L = dayLists(d), p = L.sh[0] || L.wk[0]; if (!p) continue;
+      var w = wxAt(p, d), W = p.rain ? [] : big(warnings(w, p));
+      out.push('<span class="oa-wk"><em>' + DAYS[d.getDay()] + '</em>' + esc(p.t) + (w ? '<small>' + Math.round(w.max) + '°' + (W.length ? ' · ' + esc(W[0][1].replace(/ \(.*/, '').toLowerCase()) : '') + '</small>' : '') + '</span>');
+    }
+    return '<span class="oa-legh">★ This weekend</span>' + (out.join('') || '<span class="oa-wk">Nothing on yet. The list refreshes every Thursday.</span>');
+  }
+
+  var open = false, el = null, zone = 'grid', sel = 0, item = 0, fIdx = 0, today = null, first = null, cellsN = 0;
+  function render() {
+    if (!el) return;
+    today = sod(new Date());
+    var lead = (today.getDay() + 6) % 7;                       // Monday-first weeks
+    first = addDays(today, -lead);
+    cellsN = Math.ceil((lead + SPAN) / 7) * 7;
+    if (sel < 0) sel = 0; if (sel > SPAN - 1) sel = SPAN - 1;
+    var selDay = addDays(today, sel), i, h = '';
+
+    // header
+    var at = D && ymd(D.at);
+    h += '<div class="oa-head"><div class="oa-title">Out <i>&amp;</i> About</div>' +
+      '<div class="oa-sub">Today and the next 30 days · family picks within 2 hours of ' + esc(D ? D.home : 'home') +
+      (at ? ' · researched ' + DAYS3[at.getDay()] + ' ' + shortDate(at) : '') + '</div></div>';
+    h += '<div class="oa-chips' + (zone === 'chips' ? ' foc' : '') + '">';
+    for (i = 0; i < FILTERS.length; i++) h += '<span class="oa-chip' + (FILTERS[i][0] === filter ? ' on' : '') + (zone === 'chips' && i === fIdx ? ' sel' : '') + '" data-f="' + i + '">' + FILTERS[i][1] + '</span>';
+    h += '</div>';
+
+    // the calendar
+    h += '<div class="oa-grid">';
+    for (i = 0; i < 7; i++) h += '<div class="oa-dow' + (i >= 5 ? ' we' : '') + '">' + DAYS3[(i + 1) % 7] + '</div>';
+    for (i = 0; i < cellsN; i++) {
+      var d = addDays(first, i), off = between(today, d), inR = off >= 0 && off < SPAN;
+      var c = 'oa-cell' + (inR ? '' : ' out') + (off === 0 ? ' today' : '') + (inR && off === sel ? ' sel' + (zone === 'grid' ? ' foc' : '') : '') + (d.getDay() === 0 || d.getDay() === 6 ? ' we' : '');
+      h += '<div class="' + c + '" data-o="' + off + '">';
+      var num = d.getDate() === 1 || i === 0 ? d.getDate() + ' <em>' + MON3[d.getMonth()] + '</em>' : String(d.getDate());
+      h += '<div class="oa-dn">' + num + (off === 0 ? '<span class="oa-tdy">Today</span>' : '') + '</div>';
+      if (inR) {
+        var w = wxFor(d);
+        if (w) h += '<div class="oa-wx">' + wxIcon(w) + '<span>' + Math.round(w.max) + '°</span></div>';
+        var L = dayLists(d), n = 0, maxL = 3;
+        for (var j = 0; j < L.sh.length && n < maxL; j++, n++) {
+          var ev = L.sh[j], pen = penalty(ev, d);
+          h += '<div class="oa-ln' + (ev.star ? ' star' : '') + '"><i style="background:' + KIND[ev.k][0] + '"></i>' + (pen ? '<b class="oa-wt w' + pen + '">!</b>' : '') + esc(ev.t) + '</div>';
+        }
+        var more = L.sh.length - n;
+        var badges = '';
+        for (j = 0; j < L.wk.length && j < 2; j++) badges += '<span class="oa-bd" style="color:' + KIND[L.wk[j].k][0] + '">' + (/parkrun/i.test(L.wk[j].t) ? (L.wk[j].who === 'kid' ? 'kids run' : 'parkrun') : esc(L.wk[j].t.split(' ')[0])) + '</span>';
+        if (more > 0) badges = '<span class="oa-more">+' + more + ' more</span>' + badges;
+        else if (!L.sh.length && L.lg.length) h += '<div class="oa-ln oa-also">' + L.lg.length + ' on all month</div>';
+        if (badges) h += '<div class="oa-bds">' + badges + '</div>';
+      }
+      h += '</div>';
+    }
+    h += '</div>';
+
+    // legend
+    h += '<div class="oa-leg">' + weekendLine() + '</div>';
+
+    // the day panel
+    var LL = dayLists(selDay), list = LL.sh.concat(LL.wk).concat(LL.lg);
+    if (item >= list.length) item = Math.max(0, list.length - 1);
+    var off2 = sel;
+    h += '<div class="oa-day"><div class="oa-dh"><div class="oa-dt">' + DAYS[selDay.getDay()] + ' ' + selDay.getDate() + ' ' + MON[selDay.getMonth()] + '</div>' +
+      '<div class="oa-dc">' + (off2 === 0 ? 'Today' : off2 === 1 ? 'Tomorrow' : 'In ' + off2 + ' days') + ' · ' + (LL.sh.length + LL.wk.length ? (LL.sh.length + LL.wk.length) + ' on this day' : 'nothing special this day') + (LL.lg.length ? ' · ' + LL.lg.length + ' on all month' : '') + '</div></div>';
+    if (!list.length) h += '<div class="oa-empty">Nothing found for this filter. Press Up to change the filter.</div>';
+    else {
+      var cur = list[Math.min(item, list.length - 1)], K = KIND[cur.k];
+      h += '<div class="oa-hero" style="border-color:' + K[0] + '55">' +
+        '<div class="oa-hband" style="background:linear-gradient(120deg,' + K[0] + '40,' + K[0] + '08 70%)">' + icon(cur.k, 64) +
+        '<div class="oa-hk" style="color:' + K[0] + '">' + K[1] + (cur.star ? ' · ★ top pick' : '') + '</div><div class="oa-hcd">' + esc(countdown(cur, selDay)) + '</div></div>' +
+        '<div class="oa-ht">' + esc(cur.t) + '</div>' +
+        '<div class="oa-hw">' + (+cur.s !== +cur.e || cur.rep >= 0 ? esc(dateRange(cur)) + ' · ' : '') + esc(cur.when || '') + '</div>' +
+        '<div class="oa-hrow">' + driveRing(cur.drive) + '<div class="oa-hp"><div class="oa-pl">' + esc(cur.place) + '</div><div class="oa-pills"><span class="oa-cost' + (cur.free ? ' free' : '') + '">' + esc(cur.cost || 'See source') + '</span>' + whoPill(cur.who) + (cur.rain ? '<span class="oa-rain">Rain or shine</span>' : '') + '</div></div></div>' +
+        wxBlock(cur, selDay, list) +
+        '<div class="oa-why">' + esc(cur.why) + '</div>' +
+        '<div class="oa-src">Checked on ' + esc(cur.src || 'the organiser\'s site') + '. Check it before you go.</div></div>';
+      h += '<div class="oa-list' + (zone === 'list' ? ' foc' : '') + '">';
+      var shownN = 0, LMAX = 2, start = Math.max(0, Math.min(item - 1, list.length - LMAX));
+      for (i = start; i < list.length && shownN < LMAX; i++, shownN++) {
+        var e2 = list[i], tag = (i >= LL.sh.length + LL.wk.length) ? 'all month' : (e2.rep >= 0 ? 'weekly' : '');
+        h += '<div class="oa-li' + (i === item ? ' on' : '') + (zone === 'list' && i === item ? ' sel' : '') + '" data-i="' + i + '"><i style="background:' + KIND[e2.k][0] + '"></i><span class="oa-lt">' + esc(e2.t) + '</span><span class="oa-lm">' + (tag ? tag + ' · ' : '') + (e2.drive < 5 ? 'here' : hrs(e2.drive)) + '</span></div>';
+      }
+      if (list.length > LMAX) h += '<div class="oa-lmore">' + (item + 1) + ' of ' + list.length + (zone === 'list' ? ' · Up/Down' : ' · OK to go through them') + '</div>';
+      h += '</div>';
+    }
+    h += '</div>';
+    if (!D) h += '<div class="oa-none">The list hasn\'t downloaded yet. It arrives with the next update.</div>';
+    el.innerHTML = h;
+  }
+
+  // ---------------------------------------------------------------- remote control
+  function moveSel(dx) {
+    var n = sel + dx;
+    if (n < 0 || n > SPAN - 1) return false;
+    sel = n; item = 0; return true;
+  }
+  function keyH(e) {
+    if (!open) return;
+    var k = e.keyCode, back = k === 10009 || k === 27 || k === 8 || k === 4, handled = true;
+    if (zone === 'chips') {
+      if (back) close();
+      else if (k === 37 || k === 39) { fIdx = (fIdx + (k === 39 ? 1 : -1) + FILTERS.length) % FILTERS.length; filter = FILTERS[fIdx][0]; store('out.filter', filter); item = 0; jumpToMatch(); }
+      else if (k === 40 || k === 13) zone = 'grid';
+      else handled = false;
+    } else if (zone === 'list') {
+      var LL = dayLists(addDays(today, sel)), n = LL.sh.length + LL.wk.length + LL.lg.length;
+      if (back || k === 37) zone = 'grid';
+      else if (k === 38) { if (item > 0) item--; else zone = 'grid'; }
+      else if (k === 40 || k === 13) { if (n) item = (item + 1) % n; }
+      else if (k === 39) { if (moveSel(1)) zone = 'grid'; }
+      else handled = false;
+    } else {
+      if (back) close();
+      else if (k === 37) moveSel(-1);
+      else if (k === 39) moveSel(1);
+      else if (k === 38) { if (!moveSel(-7)) zone = 'chips'; }
+      else if (k === 40) moveSel(7);
+      else if (k === 13) { var L2 = dayLists(addDays(today, sel)); if (L2.sh.length + L2.wk.length + L2.lg.length) { zone = 'list'; item = 0; } }
+      else handled = false;
+    }
+    if (handled) { e.preventDefault(); e.stopPropagation(); if (e.stopImmediatePropagation) e.stopImmediatePropagation(); if (open) render(); }
+  }
+  function openScreen() {
+    if (!el) {
+      el = document.createElement('div'); el.id = 'outings';
+      (document.getElementById('stage') || document.body).appendChild(el);
+      el.addEventListener('click', function (ev) {                       // mouse / phone-pad taps (handy in the preview)
+        var t = ev.target;
+        while (t && t !== el && !(t.getAttribute && (t.getAttribute('data-o') || t.getAttribute('data-f') || t.getAttribute('data-i')))) t = t.parentNode;
+        if (!t || t === el) return;
+        if (t.getAttribute('data-o') != null) { var o = +t.getAttribute('data-o'); if (o >= 0 && o < SPAN) { sel = o; item = 0; zone = 'grid'; } }
+        else if (t.getAttribute('data-f') != null) { fIdx = +t.getAttribute('data-f'); filter = FILTERS[fIdx][0]; store('out.filter', filter); item = 0; zone = 'chips'; }
+        else if (t.getAttribute('data-i') != null) { item = +t.getAttribute('data-i'); zone = 'list'; }
+        render();
+      });
+    }
+    pickBest();
+    filter = store('out.filter') || 'all'; fIdx = 0;
+    for (var i = 0; i < FILTERS.length; i++) if (FILTERS[i][0] === filter) fIdx = i;
+    open = true; zone = 'grid'; sel = firstBusyDay(); item = 0;
+    try { if (window.SKY && SKY.pause) SKY.pause(true); } catch (e) { }
+    render(); el.className = 'open';
+    fetchRemote(false); fetchWx(false);
+  }
+  // after a filter change, if the picked day has nothing that matches, hop to the next day that does
+  function jumpToMatch() {
+    var t = sod(new Date()), L = dayLists(addDays(t, sel));
+    if (L.sh.length + L.wk.length) return;
+    for (var i = 0; i < SPAN; i++) { L = dayLists(addDays(t, i)); if (L.sh.length + L.wk.length) { sel = i; return; } }
+  }
+  // open on the first day (from today) that has something on, so the screen never opens empty
+  function firstBusyDay() {
+    var t = sod(new Date());
+    for (var i = 0; i < 8; i++) { var L = dayLists(addDays(t, i)); if (L.sh.length) return i; }
+    return 0;
+  }
+  function close() {
+    open = false; if (el) { el.className = ''; el.innerHTML = ''; }
+    try { if (window.SKY && SKY.pause && !(window.ARCADE && ARCADE.isOpen && ARCADE.isOpen())) SKY.pause(false); } catch (e) { }
+  }
+
+  // ---------------------------------------------------------------- a line for the dashboard headline
+  function headline() {
+    if (!on('outings', true)) return '';
+    if (!D) pickBest(); if (!D) return '';
+    var t = sod(new Date()), best = null, bestDay = null, i, j, saved = filter;
+    filter = 'all';
+    for (i = 0; i < 4 && !best; i++) {
+      var d = addDays(t, i), L = dayLists(d);
+      for (j = 0; j < L.sh.length; j++) if (L.sh[j].star && between(L.sh[j].s, d) === 0) { best = L.sh[j]; bestDay = i; break; }
+    }
+    filter = saved;
+    if (!best) return '';
+    var when = bestDay === 0 ? 'Today' : bestDay === 1 ? 'Tomorrow' : DAYS[addDays(t, bestDay).getDay()];
+    var bw = best.rain ? [] : big(warnings(wxAt(best, addDays(t, bestDay)), best));
+    return when + ': ' + best.t + (best.drive < 5 ? ', right here' : ', ' + hrs(best.drive) + ' away') + (bw.length ? ' (' + bw[0][1].replace(/ \(.*/, '').toLowerCase() + ' there)' : '') + '. OK > Out & About';
+  }
+
+  window.addEventListener('keydown', keyH, true);
+  pickBest();
+  setTimeout(function () { fetchRemote(false); }, 90 * 1000);
+  setInterval(function () { fetchRemote(false); }, HOUR);
+  setTimeout(function () { fetchWx(false); }, 3 * MIN);
+  setInterval(function () { var hr = new Date().getHours(); if (hr >= 6 && hr < 22) fetchWx(false); }, HOUR);
+
+  window.OUTINGS = { open: openScreen, close: close, isOpen: function () { return open; }, headline: headline, refresh: function () { fetchRemote(true); } };
+})();
