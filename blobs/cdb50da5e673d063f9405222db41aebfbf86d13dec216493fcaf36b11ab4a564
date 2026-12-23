@@ -1,0 +1,204 @@
+/*
+ * Dashboard layout v2, the home menu and the settings screen. Loaded last.
+ * Rule for this file: things that move only ever move with transform and opacity, so the TV's graphics chip does all the work.
+ */
+
+/* ---------- the dashboard: sky and skyline in the middle, glass along the bottom ---------- */
+#row-top { top: 50px; height: 460px; }
+#row-cards { bottom: 44px; height: 330px; }
+#row-cards > .card { padding: 24px 32px 20px; }
+#row-cards .label { margin-bottom: 14px; }
+#blk-days { -webkit-flex-grow: 1.3 !important; flex-grow: 1.3 !important; }
+#col-b { -webkit-flex-grow: 1.35 !important; flex-grow: 1.35 !important; }
+.no-cards #row-top { top: 260px; }
+.no-top #row-cards { top: auto; height: 330px; }
+
+/* five days side by side */
+#wx-days { display: -webkit-flex; display: flex; }
+.day { display: block; -webkit-flex: 1 1 0; flex: 1 1 0; height: auto; text-align: center; border: 0; padding: 0 6px; position: relative; }
+.day .dn { width: auto; font-size: 20px; }
+.day .di { width: auto; height: 74px; margin: 6px 0 4px; }
+.day .di svg { width: 74px; height: 74px; }
+.day .hi { width: auto; text-align: center; font-size: 36px; line-height: 1.1; padding-left: 8px; }
+.day .lo { width: auto; text-align: center; font-size: 24px; padding-left: 6px; }
+.day .rp { width: auto; padding: 0; text-align: center; font-size: 19px; height: 26px; margin-top: 2px; }
+.day .bar { height: 6px; margin: 8px 8px 6px; }
+.day .bar i { display: block; }
+.cards-4 .day .rp { display: block; }
+
+#cal { max-height: 246px; }
+.cday { margin: 8px 0 2px; }
+.ev { padding: 1px 0; }
+.game { padding: 3px 0; }
+.lg-head { margin-bottom: 2px; }
+.next { margin-top: 6px; padding: 9px 18px 10px; }
+
+/* sun and moon in the shorter card */
+#blk-sky .sunarc svg { height: 104px; }
+#blk-sky .sunrow { margin-top: 0; }
+#blk-sky .sunrow .v { font-size: 26px; line-height: 1.2; }
+#blk-sky .moon { margin-top: 8px; padding-top: 8px; }
+#blk-sky .moon svg { width: 40px; height: 40px; margin-right: 14px; }
+#blk-sky .moon > div { display: -webkit-flex; display: flex; -webkit-align-items: baseline; align-items: baseline; white-space: nowrap; }
+#blk-sky .moon .v { font-size: 22px; margin-right: 14px; }
+#blk-sky .moon .k2 { font-size: 13px; letter-spacing: 0.08em; }
+#blk-sky .iss { display: none; }
+
+/* the glass is painted by the sky itself (sky-gl.js): the cards only carry the words */
+.hq.glass .card, .hq.glass:not(.fx-low) .card, .hq.glass.tod-dusk:not(.fx-low) .card, .hq.glass.tod-night:not(.fx-low) .card {
+  background: none; border-color: transparent; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+.hq.glass .card:before, .hq.motion .card:after { display: none; }
+.hq #menu, .hq.glass:not(.fx-low) #menu { -webkit-backdrop-filter: none; backdrop-filter: none; }
+.night #sky.sky-gl { opacity: 0.5; }
+.blackout #sky.sky-gl { opacity: 0; }
+
+/* words over a living sky */
+.hq .clock, .hq .date, .hq .headline { text-shadow: 0 0 34px rgba(4,12,30,0.55), 0 2px 8px rgba(4,12,30,0.45); }
+.hq #clock-ampm { color: #d5dee8; }
+.hq .date { color: #eef3f8; }
+.hq .label { color: #b3c1cf; }
+.hq .dim, .hq .day .lo { color: #b6c3d0; }
+.hq .sec { background: rgba(220,232,245,0.22); }
+#sec-bar { width: 100%; -webkit-transform-origin: 0 50%; transform-origin: 0 50%; -webkit-transform: scaleX(0); transform: scaleX(0); box-shadow: none; -webkit-transition: -webkit-transform 1s linear; transition: transform 1s linear; }
+.tod-dusk .label > span:first-child:before { box-shadow: none; }
+#iss-tag { position: absolute; left: 0; top: 0; font-size: 20px; font-weight: 600; letter-spacing: 0.04em; color: #f4f7fb; opacity: 0; text-shadow: 0 1px 8px rgba(0,0,0,0.8); }
+
+/* Small weather symbols hold still, and the big one moves as two separate layers. Moving parts inside
+   a drawing made the TV repaint the whole weather card sixty times a second. */
+.hq.anim-icons .tc-ic *, .hq.anim-icons .day *, .hq.anim-icons .hr * { -webkit-animation: none !important; animation: none !important; }
+.tc-pulse { display: none; }
+.hq .dev-n, .hq .dev-a, .hq .dev small { color: #dbe4ec; }
+/* the everyday screens float over the softened living sky instead of sitting on plain black */
+.hq .sc-brief, .hq .sc-commute, .hq .sc-fuel, .hq .sc-family, .hq .sc-power { background: none; }
+/* the slow anti-burn-in drift must never show an edge of the sky beside a full-screen picture */
+.sc-earth, .sc-radar, .sc-wind, .sc-gallery, .sc-door, #music, #photo { outline: 30px solid #000; }
+
+/* ---------- the home menu (js/home.js) ---------- */
+#menu, .hq #menu, .hq.glass:not(.fx-low) #menu { left: 0; right: 0; width: 1920px; height: 1080px; padding: 0; background: none; border: 0; box-shadow: none; visibility: hidden; overflow: hidden;
+  -webkit-transform: none; transform: none; -webkit-transition: visibility 0s linear 0.35s; transition: visibility 0s linear 0.35s; }
+#menu.open { visibility: visible !important; -webkit-transition: none !important; transition: none !important; }
+/* the slow drift (40 s) must stay in this list: the painted glass follows it at the same pace */
+#scenes { -webkit-transition: opacity 0.3s ease-out, -webkit-transform 40s linear; transition: opacity 0.3s ease-out, transform 40s linear; }
+.menu-open #scenes, .menu-open #iss-tag { opacity: 0; }
+.hm-shade { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; opacity: 0; background: -webkit-linear-gradient(top, rgba(4,9,20,0.46), rgba(4,9,20,0.20) 45%, rgba(4,9,20,0.56)); background: linear-gradient(180deg, rgba(4,9,20,0.46), rgba(4,9,20,0.20) 45%, rgba(4,9,20,0.56));
+  -webkit-transition: opacity 0.3s ease-out; transition: opacity 0.3s ease-out; }
+body:not(.hq) .hm-shade { background: rgba(5,10,20,0.88); }
+#menu.open .hm-shade { opacity: 1; }
+.hm-page { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; opacity: 0; visibility: hidden; -webkit-transition: opacity 0.22s ease-out; transition: opacity 0.22s ease-out; }
+#menu.open .hm-page.on { opacity: 1; visibility: visible; }
+.hm-top { position: absolute; left: 80px; top: 96px; width: 1400px; }
+.hm-name { font-family: 'Bricolage Grotesque', Arial, sans-serif; font-weight: 400; font-size: 104px; line-height: 1.05; letter-spacing: -0.025em; color: #ffffff; }
+.hm-line { font-size: 34px; line-height: 1.35; color: #d3dee9; margin-top: 16px; width: 1240px; height: 92px; overflow: hidden; }
+.hm-clock { position: absolute; right: 80px; top: 116px; font-family: 'Bricolage Grotesque', Arial, sans-serif; font-weight: 300; font-size: 52px; color: #e6edf4; }
+.hm-track { position: absolute; left: 0; top: 440px; height: 420px; width: 10px; will-change: transform; }
+.hm-track.in { -webkit-transition: -webkit-transform 0.38s cubic-bezier(0.2,0.8,0.2,1); transition: transform 0.38s cubic-bezier(0.2,0.8,0.2,1); }
+.ht { position: absolute; top: 0; width: 272px; height: 354px; opacity: 0; -webkit-transform: translate3d(0,70px,0); transform: translate3d(0,70px,0); will-change: transform; cursor: pointer; }
+.in .ht { opacity: 1; -webkit-transform: none; transform: translate3d(0,0,0); -webkit-transition: -webkit-transform 0.3s cubic-bezier(0.2,0.8,0.2,1), opacity 0.3s; transition: transform 0.3s cubic-bezier(0.2,0.8,0.2,1), opacity 0.3s; }
+.in .ht.sel { -webkit-transform: translate3d(8px,-8px,0) scale(1.15); transform: translate3d(8px,-8px,0) scale(1.15); z-index: 2; }
+.in .ht.sel ~ .ht { -webkit-transform: translate3d(18px,0,0); transform: translate3d(18px,0,0); }
+.ht-in { position: absolute; left: 0; top: 0; width: 272px; height: 354px; border-radius: 22px; background-size: cover; background-color: #0d1828; overflow: hidden; }
+.ht-off { position: absolute; left: 0; top: 0; width: 272px; height: 354px; border-radius: 22px; background: rgba(5,11,22,0.42); -webkit-transition: opacity 0.2s; transition: opacity 0.2s; }
+.sel .ht-off { opacity: 0; }
+.ht:after { content: ''; position: absolute; left: -7px; top: -7px; width: 278px; height: 360px; border: 4px solid #ffffff; border-radius: 28px; opacity: 0; -webkit-transition: opacity 0.2s; transition: opacity 0.2s; }
+.ht.sel:after { opacity: 1; }
+.ht-n { position: absolute; left: 22px; right: 16px; bottom: 20px; font-family: 'Bricolage Grotesque', Arial, sans-serif; font-weight: 600; font-size: 30px; line-height: 1.1; color: #ffffff; }
+.hm-hint { position: absolute; left: 80px; bottom: 64px; font-size: 22px; color: #a9b8c7; }
+.hm-hint b { color: #ffffff; font-weight: 700; margin: 0 6px 0 26px; }
+.hm-hint b:first-child { margin-left: 0; }
+
+/* settings: groups on the left, their switches on the right */
+.hs-title { position: absolute; left: 80px; top: 84px; font-family: 'Bricolage Grotesque', Arial, sans-serif; font-weight: 400; font-size: 76px; letter-spacing: -0.02em; color: #ffffff; }
+.hs-groups { position: absolute; left: 60px; top: 216px; width: 520px; }
+.hg { height: 78px; line-height: 78px; padding: 0 24px; border-radius: 16px; font-size: 32px; font-weight: 500; color: #b4c2d0; cursor: pointer; }
+.hg.cur { color: #ffffff; background: rgba(200,220,245,0.14); }
+.hg.sel { color: #0a1422; background: #ffffff; font-weight: 700; }
+.hs-pane { position: absolute; left: 640px; top: 76px; width: 1200px; height: 916px; border-radius: 28px; background: rgba(8,16,30,0.66); }
+.hs-rows { position: absolute; left: 24px; right: 24px; top: 22px; }
+.hr-row { height: 64px; line-height: 64px; padding: 0 24px; border-radius: 14px; font-size: 30px; color: #dce5ee; cursor: pointer; position: relative; white-space: nowrap; }
+.hr-row small { font-size: 21px; color: #f0c27a; margin-left: 18px; }
+.hr-row.sel { background: #ffffff; color: #0a1422; font-weight: 600; }
+.hr-row.sel small { color: #8a5a10; }
+.hr-v { position: absolute; right: 24px; top: 0; font-size: 28px; font-weight: 600; color: #7ff0e2; }
+.sel .hr-v { color: #04756a; }
+.hsw { position: absolute; right: 24px; top: 14px; width: 66px; height: 36px; border-radius: 18px; background: #33414f; }
+.hsw i { position: absolute; left: 4px; top: 4px; width: 28px; height: 28px; border-radius: 14px; background: #a4b0bc; -webkit-transition: -webkit-transform 0.18s ease-out; transition: transform 0.18s ease-out; }
+.hsw.on { background: #0bb3a3; }
+.hsw.on i { background: #ffffff; -webkit-transform: translateX(30px); transform: translateX(30px); }
+.hs-help { position: absolute; left: 48px; right: 48px; bottom: 26px; font-size: 25px; line-height: 1.35; color: #bccad8; }
+
+/* where you are when flicking through the views with Left and Right */
+#flick { position: absolute; left: 0; width: 1920px; bottom: 26px; text-align: center; z-index: 4; opacity: 0; -webkit-transition: opacity 0.35s; transition: opacity 0.35s; pointer-events: none; }
+#flick.show { opacity: 1; }
+#flick i { display: inline-block; width: 12px; height: 12px; border-radius: 6px; margin: 0 7px; background: rgba(255,255,255,0.38); }
+#flick i.on { width: 34px; background: #ffffff; }
+
+/* the big weather symbol, one layer per moving part (see setBigIcon in app.js) */
+.wx-icon { position: relative; }
+.wl { position: absolute; left: 0; top: 0; width: 124px; height: 124px; }
+.wl svg { display: block; overflow: visible; }
+.hq.anim-icons .wl svg * { -webkit-animation: none !important; animation: none !important; }
+.wl-rays, .wl-cloud, .wl-cloud2, .wl-moon, .wl-drop, .wl-bolt, .wl-fog2 { will-change: transform, opacity; }
+.wl-rays { -webkit-animation: wlSpin 48s linear infinite; animation: wlSpin 48s linear infinite; }
+.wl-cloud, .wl-fog2 { -webkit-animation: wlDrift 7s ease-in-out infinite alternate; animation: wlDrift 7s ease-in-out infinite alternate; }
+.wl-cloud2 { -webkit-animation: wlDrift 9s ease-in-out infinite alternate-reverse; animation: wlDrift 9s ease-in-out infinite alternate-reverse; }
+.wl-drop { -webkit-animation: wlDrop 1.15s linear infinite; animation: wlDrop 1.15s linear infinite; }
+.wl-drop.d2 { -webkit-animation-delay: -0.77s; animation-delay: -0.77s; }
+.wl-drop.d3 { -webkit-animation-delay: -0.39s; animation-delay: -0.39s; }
+.wl-bolt { -webkit-animation: wlBolt 3.4s steps(1) infinite; animation: wlBolt 3.4s steps(1) infinite; }
+@-webkit-keyframes wlSpin { to { -webkit-transform: rotate(360deg); } }
+@keyframes wlSpin { to { transform: rotate(360deg); } }
+@-webkit-keyframes wlDrift { from { -webkit-transform: translate3d(-3px,0,0); } to { -webkit-transform: translate3d(4px,0,0); } }
+@keyframes wlDrift { from { transform: translate3d(-3px,0,0); } to { transform: translate3d(4px,0,0); } }
+@-webkit-keyframes wlDrop { 0% { opacity: 0; -webkit-transform: translate3d(2px,-8px,0); } 25% { opacity: 1; } 75% { opacity: 1; } 100% { opacity: 0; -webkit-transform: translate3d(-3px,12px,0); } }
+@keyframes wlDrop { 0% { opacity: 0; transform: translate3d(2px,-8px,0); } 25% { opacity: 1; } 75% { opacity: 1; } 100% { opacity: 0; transform: translate3d(-3px,12px,0); } }
+@-webkit-keyframes wlBolt { 0% { opacity: 1; } 8% { opacity: 0.25; } 12% { opacity: 1; } 60% { opacity: 0.35; } 64% { opacity: 1; } 100% { opacity: 1; } }
+@keyframes wlBolt { 0% { opacity: 1; } 8% { opacity: 0.25; } 12% { opacity: 1; } 60% { opacity: 0.35; } 64% { opacity: 1; } 100% { opacity: 1; } }
+/* glows that pulse by redrawing a big shadow every frame: a steady glow looks the same and costs nothing */
+.hq .rain-shout #rain-alert.show, .hq.rain-shout #rain-alert.show, .hq.rain-shout #rain-alert.heat.show, .hq .earth-dot, .hq.anim-icons .dev-bolt { -webkit-animation: none; animation: none; }
+.hq .earth-dot { box-shadow: 0 0 0 7px rgba(255,194,51,0.28); }
+
+/* both rows end on the same line on the right, whichever cards are showing */
+#row-cards { right: 64px; }
+#row-cards > .card:last-child { margin-right: 28px; }
+.flip #row-cards { left: 64px; right: 92px; }
+.flip #row-cards > .card:last-child { margin-left: 28px; }
+/* (outings.css has a night-sky .moon of its own) */
+#blk-sky .moon { position: static; width: auto; height: auto; border-radius: 0; background: none; box-shadow: none; -webkit-animation: none; animation: none; }
+.hq .dev-s, .hq .dev-p span { color: #dbe5ee; }
+.hq .dev-chg .dev-s { color: #7ff0b6; }
+.hq .dev-tx { text-shadow: 0 1px 10px rgba(4,12,30,0.75), 0 0 3px rgba(4,12,30,0.5); }
+.solo-hero .devs { -webkit-justify-content: center; justify-content: center; text-align: left; }
+#mu-bg { -webkit-transform: scale(1.04); transform: scale(1.04); }
+.sc-golden .sc-eyebrow { color: #fff3d6; text-shadow: 0 1px 12px rgba(40,10,30,0.6); }
+#blk-sky .moon .k2 { font-size: 18px; letter-spacing: 0; text-transform: none; font-weight: 500; color: #b6c3d0; }
+#blk-sky .moon .v { font-size: 23px; }
+.cards-4 #row-cards > .card, .cards-5 #row-cards > .card { padding-left: 24px; padding-right: 24px; }
+.cards-4 .day, .cards-5 .day { padding: 0 2px; }
+.cards-4 .day .hi { font-size: 32px; }
+#tide-list .off, #tide-list .on { display: none; }
+.hq .sc-planes { background: none; }
+.sc-outspot { outline: 30px solid #05060c; }
+#parcels .pc-i { white-space: nowrap; text-overflow: ellipsis; max-height: 34px; font-size: 25px; }
+#parcels .pc-i span { font-size: 19px; }
+#blk-sky .moon > div { display: block; line-height: 1.15; }
+.sc-outspot .sp-qr small { background: rgba(5,6,12,0.85); border-radius: 8px; padding: 2px 0; }
+
+.sc-sky .sc-cap { top: 64px; bottom: auto; }
+.arc-cap span { text-transform: none; letter-spacing: 0; font-size: 17px; margin-bottom: 0; }
+
+/* full-screen maps are drawn a little larger than the screen, so the drift never shows their edge */
+.sc-radar > canvas, .sc-wind > canvas { -webkit-transform: scale(1.04); transform: scale(1.04); }
+/* surf in the shorter card: the call, the size, the wind, then the tide */
+#surf-verdict { font-size: 28px; margin-bottom: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#blk-surf .surf-size { margin-bottom: 0; }
+#blk-surf .surf-size .big { font-size: 46px; }
+#blk-surf .surf-size .dim { font-size: 23px; }
+#surf-rows .row { display: none; border: 0; padding: 0; font-size: 21px; }
+#surf-rows .row.wind { display: block; }
+.cards-4 #surf-rows { display: block; }
+#blk-surf .tide-chart, .cards-4 #blk-surf .tide-chart { height: 62px; margin-top: 0; }
+#blk-surf .tide-chart svg { height: 62px; width: 100%; }
+#blk-surf .tide-chart text { display: none; }
+#blk-surf .tide-list { margin-top: 0; }
+#blk-surf .tide .v { font-size: 21px; line-height: 1.2; }
+#blk-surf .tide .d { display: none; }
