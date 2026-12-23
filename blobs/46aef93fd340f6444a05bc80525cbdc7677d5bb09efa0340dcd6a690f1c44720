@@ -1,0 +1,249 @@
+/*
+ * The rain radar in 3D (Fire TV Cube). Real radar pictures (RainViewer, every 10 minutes) become storm clouds standing
+ * over a real map of the south-east: Sentinel-2 satellite land, real heights, and at night the real city lights (VIIRS).
+ *
+ * What is measured and what is not:
+ *   measured   where the rain is and how heavy it is, for the last two hours (the colour on the ground and in the cloud)
+ *   estimate   the next 60 minutes: the last picture carried along at the speed and direction the rain has been moving.
+ *              Always labelled "Our estimate", drawn hatched, and in amber on the timeline
+ *   drawing    the cloud shapes (height follows how heavy the rain is) and the lightning glow (own switch: radarBolts)
+ *
+ * Data: one 80 KB picture per radar frame, 13 on the first look, then only the new ones. Nothing about home is sent:
+ * the picture is centred on a fixed point (-27.8, 153).
+ * ES5, WebGL 1. All graphics memory is handed back when the view closes. Falls back to the flat radar in scenes.js.
+ */
+(function () {
+  'use strict';
+  var D2R = Math.PI / 180, S = window.DASH_SETTINGS || {}, BASE = window.DASH_ASSET_BASE || '';
+  var HOME = S.home || { lat: (S.weather || {}).lat || -27.8167, lon: (S.weather || {}).lon || 153.2833, name: (S.weather || {}).name || 'Home' };
+  function U() { return window.DASHU; }
+  function mercX(lon) { return (lon + 180) / 360 * 256; }
+  function mercY(lat) { var s = Math.sin(lat * D2R); return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * 256; }
+  function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+
+  // ------------------------------------------------------------------ the map: kilometres east (x) and south (z) of home
+  var HX = mercX(HOME.lon), HY = mercY(HOME.lat), KM = 40075.017 / 256 * Math.cos(HOME.lat * D2R);
+  var LAND = { x: 235.5, y: 147.1, s: 2.5 }, NEAR = { x: 236.6264, y: 148.232, s: 0.75 };      // baked pictures, in map units
+  var RC = { lat: -27.8, lon: 153 }, RN = 512, RX = mercX(RC.lon) - 2, RY = mercY(RC.lat) - 2;    // the radar picture: 4 units (554 km) across
+  var RKM = 4 * KM, CELL = RKM / RN;                                                            // 1.08 km a pixel
+  function toKm(lon, lat) { return [(mercX(lon) - HX) * KM, (mercY(lat) - HY) * KM]; }
+  function kmU(x) { return (x / KM + HX - RX) / 4; }       // 0..1 across the radar picture
+  function kmV(z) { return (z / KM + HY - RY) / 4; }
+
+  // ------------------------------------------------------------------ reading the radar: colour back to rain strength (dBZ)
+  // RainViewer's own colour table ("Universal Blue"), -10 to 65 dBZ
+  var TABLE = ('63615914 66635a19 69665c1e 6c685d24 6f6b5f29 726e612e 75706234 78736439 7c75653e 7f786744 827b6949 857d6a4e 88806c54 8b826d59 8e856f5e 92887164 ' +
+    '9e93756e aa9e7978 b6a97e82 c2b4828c cec08796 d2c48ba0 d6c88faa dacc93b4 ded097be 88ddeeff 6cd1ebff 51c5e8ff 36bae5ff 1baee2ff 00a3e0ff 009ad5ff 0091caff 0088bfff ' +
+    '007fb4ff 0077aaff 0070a3ff 00699cff 006295ff 005b8eff 005588ff 005180ff 004e78ff 004a70ff 004768ff ffee00ff ffe000ff ffd200ff ffc500ff ffb700ff ffaa00ff ff9f00ff ' +
+    'ff9500ff ff8b00ff ff8100ff ff4400ff f23600ff e62800ff d91b00ff cd0d00ff c10000ff a80000ff 8f0000ff 760000ff 5d0000ff ffaaffff ff9fffff ff95ffff ff8bffff ff81ffff ' +
+    'ff77ffff ff6cffff ff62ffff ff58ffff ff4effff ffffffff').split(' ');
+  var LO = 11, SPAN = 54;                                    // below 11 dBZ is haze, dust and ground echo, not rain that lands
+  function level(dbz) { return clamp((dbz - LO) / SPAN, 0, 1); }
+  function dbzOf(v) { return v * SPAN + LO; }
+  var rgb = TABLE.map(function (h) { return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16), parseInt(h.slice(6, 8), 16)]; });
+  var memo = {};
+  function decode(r, g, b, a) {
+    if (a < 100 && a < 0x96) return 0;                       // the see-through colours are all under 10 dBZ
+    var k = (r << 16 | g << 8 | b), v = memo[k];
+    if (v !== undefined) return v;
+    var best = 1e9, at = 0;
+    for (var i = 20; i < rgb.length; i++) { var c = rgb[i], d = (c[0] - r) * (c[0] - r) + (c[1] - g) * (c[1] - g) + (c[2] - b) * (c[2] - b); if (d < best) { best = d; at = i; } }
+    return (memo[k] = best > 2500 ? 0 : Math.round(level(at - 10) * 255));
+  }
+  // picture -> { v: 512x512 strength, m: 128x128x3 (peak, soft peak, wide peak), q: 256x256 for motion }
+  function digest(px) {
+    var v = new Uint8Array(RN * RN), i, x, y, o;
+    for (i = 0, o = 0; i < v.length; i++, o += 4) if (px[o + 3] > 100) v[i] = decode(px[o], px[o + 1], px[o + 2], px[o + 3]);
+    // lone speckle (one pixel with nothing beside it) is noise
+    var w = new Uint8Array(v);
+    for (y = 1; y < RN - 1; y++) for (x = 1; x < RN - 1; x++) { i = y * RN + x; if (v[i] && !(v[i - 1] && v[i + 1]) && !(v[i - RN] && v[i + RN]) && (!!v[i - 1] + !!v[i + 1] + !!v[i - RN] + !!v[i + RN] < 2)) w[i] = 0; }
+    return finish(w);
+  }
+  function blur(a, n, r) {                                    // box blur, both ways, n x n floats
+    var t = new Float32Array(n * n), x, y, s, k = 1 / (2 * r + 1);
+    for (y = 0; y < n; y++) { s = 0; for (x = -r; x < n; x++) { if (x + r < n) s += a[y * n + x + r]; if (x - r - 1 >= 0) s -= a[y * n + x - r - 1]; if (x >= 0) t[y * n + x] = s * k; } }
+    for (x = 0; x < n; x++) { s = 0; for (y = -r; y < n; y++) { if (y + r < n) s += t[(y + r) * n + x]; if (y - r - 1 >= 0) s -= t[(y - r - 1) * n + x]; if (y >= 0) a[y * n + x] = s * k; } }
+    return a;
+  }
+  function finish(v) {
+    var n = RN / 4, h = RN / 2, pk = new Float32Array(n * n), q = new Uint8Array(h * h), m = new Uint8Array(n * n * 3), x, y, i, s;
+    for (y = 0; y < h; y++) for (x = 0; x < h; x++) { i = (y * 2) * RN + x * 2; q[y * h + x] = (v[i] + v[i + 1] + v[i + RN] + v[i + RN + 1]) >> 2; }
+    for (y = 0; y < n; y++) for (x = 0; x < n; x++) { s = 0; for (i = 0; i < 16; i++) s = Math.max(s, v[(y * 4 + (i >> 2)) * RN + x * 4 + (i & 3)]); pk[y * n + x] = s; }
+    var a = blur(new Float32Array(pk), n, 1), b = blur(blur(new Float32Array(pk), n, 1), n, 2);
+    for (i = 0; i < pk.length; i++) { m[i * 3] = pk[i]; m[i * 3 + 1] = Math.min(255, a[i]); m[i * 3 + 2] = Math.min(255, b[i] * 1.15); }
+    // what is drawn: the same rain with its square pixels softened (the sums above and the answer use the raw values)
+    var d = new Uint8Array(v), k = RN;
+    for (y = 1; y < k - 1; y++) for (x = 1; x < k - 1; x++) { i = y * k + x; if (v[i] || v[i - 1] || v[i + 1] || v[i - k] || v[i + k]) d[i] = (v[i] * 4 + (v[i - 1] + v[i + 1] + v[i - k] + v[i + k]) * 2 + v[i - k - 1] + v[i - k + 1] + v[i + k - 1] + v[i + k + 1]) >> 4; }
+    return { v: v, d: d, m: m, q: q, pk: pk };
+  }
+
+  // ------------------------------------------------------------------ which way is it moving? (block matching, 16 x 16 blocks)
+  var FN = 16;
+  function flow(A, B, prior) {                                // A, B: 256 x 256; answer in cells of that grid
+    var N = RN / 2, bs = N / FN, half = 20, R = 11, out = new Float32Array(FN * FN * 2), wt = new Float32Array(FN * FN), g = prior || [0, 0], bx, by, x, y, dx, dy;
+    function cost(cx, cy, dx, dy, st) {
+      var s = 0, w = 0;
+      for (var y = cy - half; y < cy + half; y += st) { if (y < 0 || y >= N) continue; var y2 = y + dy; for (var x = cx - half; x < cx + half; x += st) { if (x < 0 || x >= N) continue; var x2 = x + dx, p = A[y * N + x], q = x2 < 0 || y2 < 0 || x2 >= N || y2 >= N ? p : B[y2 * N + x2]; s += p > q ? p - q : q - p; w++; } }
+      return w ? s / w : 0;
+    }
+    for (by = 0; by < FN; by++) for (bx = 0; bx < FN; bx++) {
+      var cx = bx * bs + bs / 2, cy = by * bs + bs / 2, e = 0, i = by * FN + bx;
+      for (y = Math.max(0, cy - half); y < Math.min(N, cy + half); y += 2) for (x = Math.max(0, cx - half); x < Math.min(N, cx + half); x += 2) e += A[y * N + x] > 30 ? 1 : 0;
+      if (e < 12) continue;
+      var best = 1e9, u = 0, v = 0, e0 = cost(cx, cy, 0, 0, 3), C = {};
+      for (dy = -R; dy <= R; dy++) for (dx = -R; dx <= R; dx++) { if (dx * dx + dy * dy > R * R) continue; var c = cost(cx, cy, dx, dy, 4) + 0.10 * Math.sqrt((dx - g[0]) * (dx - g[0]) + (dy - g[1]) * (dy - g[1])) * (0.3 + e0 / 12); C[dx + ',' + dy] = c; if (c < best) { best = c; u = dx; v = dy; } }
+      var c0 = best, cl = C[(u - 1) + ',' + v], cr = C[(u + 1) + ',' + v], cu = C[u + ',' + (v - 1)], cd = C[u + ',' + (v + 1)];
+      if (cl != null && cr != null && cl + cr - 2 * c0 > 1e-6) u += 0.5 * (cl - cr) / (cl + cr - 2 * c0);
+      if (cu != null && cd != null && cu + cd - 2 * c0 > 1e-6) v += 0.5 * (cu - cd) / (cu + cd - 2 * c0);
+      out[i * 2] = u; out[i * 2 + 1] = v; wt[i] = Math.min(1, e / 100);
+    }
+    return { f: out, w: wt };
+  }
+  // several measurements into one calm field: weighted average, odd ones out dropped, gaps filled from the neighbours
+  function settle(list) {
+    var n = FN * FN, sx = new Float32Array(n), sy = new Float32Array(n), sw = new Float32Array(n), i, k, L, gx = 0, gy = 0, gw = 0, xs = [], ys = [];
+    for (k = 0; k < list.length; k++) for (i = 0; i < n; i++) if (list[k].w[i] > 0) { xs.push(list[k].f[i * 2]); ys.push(list[k].f[i * 2 + 1]); }
+    if (!xs.length) return { f: new Float32Array(n * 2), g: [0, 0], none: true };
+    xs.sort(function (a, b) { return a - b; }); ys.sort(function (a, b) { return a - b; });
+    gx = xs[xs.length >> 1]; gy = ys[ys.length >> 1];
+    for (k = 0; k < list.length; k++) for (L = list[k], i = 0; i < n; i++) if (L.w[i] > 0) { var d = Math.pow(L.f[i * 2] - gx, 2) + Math.pow(L.f[i * 2 + 1] - gy, 2), w = L.w[i] * (1 + k * 0.4) / (1 + d / 9); sx[i] += L.f[i * 2] * w; sy[i] += L.f[i * 2 + 1] * w; sw[i] += w; }
+    var f = new Float32Array(n * 2);
+    for (i = 0; i < n; i++) {
+      var X = 0, Y = 0, W = 0, x0 = i % FN, y0 = (i / FN) | 0;
+      for (k = 0; k < n; k++) if (sw[k] > 0) { var q = Math.exp(-(Math.pow(k % FN - x0, 2) + Math.pow(((k / FN) | 0) - y0, 2)) / 5); X += sx[k] * q; Y += sy[k] * q; W += sw[k] * q; }
+      var gw2 = 0.12; X += gx * gw2; Y += gy * gw2; W += gw2;
+      f[i * 2] = X / W; f[i * 2 + 1] = Y / W;
+    }
+    return { f: f, g: [gx, gy] };
+  }
+
+  // ------------------------------------------------------------------ the frames: fetch, read, keep
+  var frames = [], motion = null, listAt = 0, busy = false, verdict = null, cells = [];
+  function fake() {                                           // preview without data: a squall line and a few showers
+    var out = [], n = RN, now = Math.floor(Date.now() / 600000) * 600000 - 300000;
+    var B = [[-120, -40, 16, 58], [-105, -5, 13, 54], [-128, 28, 18, 60], [-95, 55, 10, 46], [-150, -80, 20, 52], [40, -110, 14, 38], [70, 60, 12, 36], [-20, -140, 9, 44], [-150, 95, 15, 50]];
+    for (var f = 0; f < 13; f++) {
+      var v = new Uint8Array(n * n);
+      for (var k = 0; k < B.length; k++) {
+        var cx = B[k][0] + f * 5.6 - 30, cy = B[k][1] - f * 1.6 + 8, r = B[k][2];
+        var px = kmU(cx) * n, py = kmV(cy) * n, rr = r / CELL * 1.5;
+        for (var y = Math.max(0, py - rr | 0); y < Math.min(n, py + rr); y++) for (var x = Math.max(0, px - rr | 0); x < Math.min(n, px + rr); x++) {
+          var a = (x - px) / rr, b = (y - py) / rr, d = Math.sqrt(a * a * 1.5 + b * b * 0.8 + a * b * 0.5) + 0.13 * Math.sin(x * 0.55 + k) * Math.cos(y * 0.47 + k * 2) + 0.09 * Math.sin(x * 1.3 + y * 0.9);
+          if (d < 1) v[y * n + x] = Math.max(v[y * n + x], level(B[k][3] * (1 - d * d * 0.75)) * 255);
+        }
+      }
+      var fr = finish(v); fr.t = now - (12 - f) * 600000; fr.key = 'fake' + fr.t; out.push(fr);
+    }
+    return out;
+  }
+  function pixels(im) { var c = document.createElement('canvas'); c.width = c.height = RN; var g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(im, 0, 0); var d = g.getImageData(0, 0, RN, RN).data; c.width = c.height = 1; return d; }
+  function load(cb) {
+    if (busy) { waiting.push(cb); return; }
+    if (frames.length && Date.now() - listAt < 5 * 60000) return cb(true);
+    busy = true; waiting = [cb];
+    var FIX = window.DASH_RADAR_FIX;                          // recorded real frames (tests and the preview film)
+    if (window.DASH_DEMO && !FIX) { frames = fake(); listAt = Date.now(); return moves(end); }
+    if (FIX) return fetchAll(FIX.map(function (f) { return { t: f.t, key: f.url, url: f.url }; }), end);
+    U().request('https://api.rainviewer.com/public/weather-maps.json', false, function (e, j) {
+      var past = !e && j && j.radar && j.radar.past, host = String((j && j.host) || '');
+      if (!past || !/^https:\/\/[a-z0-9.-]+$/i.test(host)) return end(frames.length > 0 && Date.now() - frames[frames.length - 1].t < 40 * 60000);
+      var L = [];
+      past.slice(-13).forEach(function (f) { var p = String(f.path || ''); if (/^\/[A-Za-z0-9\/_-]+$/.test(p) && +f.time) L.push({ t: f.time * 1000, key: p, url: host + p + '/512/6/' + RC.lat + '/' + RC.lon + '/2/0_0.png' }); });
+      fetchAll(L, end);
+    });
+    function end(ok) { busy = false; if (ok) listAt = Date.now(); var w = waiting; waiting = []; w.forEach(function (f) { f(ok); }); }
+  }
+  var waiting = [];
+  function fetchAll(L, done) {
+    var have = {}, got = [], left = L.length;
+    if (!left) return done(false);
+    frames.forEach(function (f) { have[f.key] = f; });
+    var fresh = 0;
+    L.forEach(function (it) {
+      if (have[it.key]) { got.push(have[it.key]); return one(); }
+      var im = new Image(); im.crossOrigin = 'anonymous'; fresh++;
+      im.onload = function () { queue.push(function () { try { var f = digest(pixels(im)); f.t = it.t; f.key = it.key; got.push(f); } catch (e) { } one(); }); pump(); };
+      im.onerror = one; im.src = it.url;
+    });
+    function one() {
+      if (--left) return;
+      got.sort(function (a, b) { return a.t - b.t; });
+      if (got.length < 2) return done(false);
+      frames = got;
+      if (fresh || !motion) moves(done); else done(true);
+    }
+  }
+  // heavy sums are done one small job at a time, so no single frame of the animation waits for them
+  var queue = [], pumping = false;
+  function pump() { if (pumping) return; pumping = true; (function next() { var j = queue.shift(); if (!j) { pumping = false; return; } j(); setTimeout(next, 8); })(); }
+  function moves(done) {
+    var P = [], n = frames.length, i, res = [];
+    for (i = n - 3; i >= 0 && P.length < 4; i -= 2) P.unshift([i, i + 2]);
+    if (!P.length) P.push([0, n - 1]);
+    P.forEach(function (p) {
+      queue.push(function () {
+        var a = frames[p[0]], b = frames[p[1]], min = (b.t - a.t) / 60000, r = flow(a.q, b.q, res.length ? res[res.length - 1].g : null), k = 10 / min * 2 * CELL;   // km per 10 minutes
+        for (var j = 0; j < r.f.length; j++) r.f[j] *= k;
+        r.g = settle([r]).g.map(function (v) { return v / k; }); res.push(r);
+      });
+    });
+    queue.push(function () { motion = settle(res); motion.key = frames[n - 1].key; look(); done(true); });
+    pump();
+  }
+  function flowAt(x, z) {                                     // km per 10 minutes, at a place
+    if (!motion) return [0, 0];
+    var u = clamp(kmU(x) * FN - 0.5, 0, FN - 1.001), v = clamp(kmV(z) * FN - 0.5, 0, FN - 1.001), ix = u | 0, iy = v | 0, fx = u - ix, fy = v - iy, f = motion.f, o = (iy * FN + ix) * 2, r = [];
+    for (var c = 0; c < 2; c++) r.push((f[o + c] * (1 - fx) + f[o + 2 + c] * fx) * (1 - fy) + (f[o + FN * 2 + c] * (1 - fx) + f[o + FN * 2 + 2 + c] * fx) * fy);
+    return r;
+  }
+  function rainAt(fr, x, z, r) {                              // the heaviest rain within r km, 0..1
+    var px = kmU(x) * RN, py = kmV(z) * RN, q = Math.max(1, Math.round(r / CELL)), best = 0;
+    for (var j = -q; j <= q; j++) for (var i = -q; i <= q; i++) { if (i * i + j * j > q * q) continue; var X = Math.floor(px + i), Y = Math.floor(py + j); if (X >= 0 && Y >= 0 && X < RN && Y < RN) best = Math.max(best, fr.v[Y * RN + X]); }
+    return best / 255;
+  }
+  var WET = level(18), HEAVY = level(40), AHEAD = 60;
+  // the rain over a place tau minutes after the last picture: follow the flow back upwind and read what is there now
+  function carried(x, z, tau, r) { for (var s = 0; s < 4; s++) { var f = flowAt(x, z); x -= f[0] * tau / 40; z -= f[1] * tau / 40; } return rainAt(frames[frames.length - 1], x, z, r); }
+
+  var DIR = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'];
+  function word(x, z) { return DIR[Math.round((Math.atan2(x, -z) / D2R + 360) % 360 / 45) % 8]; }
+  // the answer to "when will it rain at my place", and the storms worth naming
+  function look() {
+    var last = frames[frames.length - 1], i, now = Date.now(), track = [], first = null, near = null, end = null;
+    for (i = 0; i < frames.length; i++) track.push({ t: frames[i].t, v: rainAt(frames[i], 0, 0, 1.5), est: false });
+    for (i = 5; i <= AHEAD; i += 5) {
+      var v = carried(0, 0, i, 1.5 + i * 0.03), w = v ? v : carried(0, 0, i, 5 + i * 0.12);
+      track.push({ t: last.t + i * 60000, v: v, est: true });
+      if (first == null && v >= WET) first = { t: last.t + i * 60000, v: v };
+      if (first && !end && v < WET && last.t + i * 60000 > now) end = last.t + i * 60000;
+      if (near == null && w >= WET) near = last.t + i * 60000;
+    }
+    var wetNow = rainAt(last, 0, 0, 1.5) >= WET, peak = 0, miss = null;
+    // if it is not coming here: how close does it get, on which side, and when?
+    if (!wetNow && !first) for (i = 0; i <= AHEAD; i += 5) { if (last.t + i * 60000 < now - 300000) continue; for (var rr = 2; rr <= 40 && (!miss || rr < miss.km); rr += 2) for (var a = 0; a < 16; a++) { var ax = Math.sin(a * Math.PI / 8) * rr, az = -Math.cos(a * Math.PI / 8) * rr; if (carried(ax, az, i, 1.2) >= WET) { miss = { km: rr, dir: word(ax, az), t: last.t + i * 60000 }; break; } } }
+    track.forEach(function (p) { if (p.est) peak = Math.max(peak, p.v); });
+    // storms: joined-up patches of heavy rain
+    var N = RN / 4, seen = new Uint8Array(N * N), pk = last.pk, L = [], th = level(41) * 255;
+    for (i = 0; i < N * N; i++) if (!seen[i] && pk[i] >= th) {
+      var st = [i], sx = 0, sy = 0, sw = 0, mx = 0, n = 0, bx = 0; seen[i] = 1;
+      while (st.length) {
+        var c = st.pop(), x = c % N, y = (c / N) | 0, p = pk[c], ww = p * p; sx += x * ww; sy += y * ww; sw += ww; n++; if (p > mx) { mx = p; bx = c; }
+        [[1, 0], [-1, 0], [0, 1], [0, -1]].forEach(function (d) { var X = x + d[0], Y = y + d[1], k = Y * N + X; if (X >= 0 && Y >= 0 && X < N && Y < N && !seen[k] && pk[k] >= th) { seen[k] = 1; st.push(k); } });
+      }
+      if (n < 2) continue;
+      // named where its heaviest part is
+      var wx = ((bx % N + 0.5) / N * 4 + RX - HX) * KM, wz = ((((bx / N) | 0) + 0.5) / N * 4 + RY - HY) * KM, f = flowAt(wx, wz), dist = Math.sqrt(wx * wx + wz * wz), sp = Math.sqrt(f[0] * f[0] + f[1] * f[1]) * 6;
+      L.push({ x: wx, z: wz, dbz: dbzOf(mx / 255), size: n, dist: dist, speed: sp, to: word(f[0], f[1]), from: word(wx, wz), score: (mx / 255) * 60 + Math.min(20, n) - dist * 0.35, f: f });
+    }
+    L.sort(function (a, b) { return b.score - a.score; });
+    cells = [];
+    L.forEach(function (c) { if (cells.length < 4 && c.dist < 230 && !cells.some(function (o) { return Math.pow(o.x - c.x, 2) + Math.pow(o.z - c.z, 2) < 1300; })) cells.push(c); });
+    var any = 0; for (i = 0; i < N * N; i++) if (pk[i] > WET * 255) any++;
+    verdict = { wetNow: wetNow, first: first, near: near, end: end, peak: peak, track: track, at: last.t, any: any, home: rainAt(last, 0, 0, 1.5), miss: miss };
+  }
+  function strong(v) { var d = dbzOf(v); return d >= 53 ? 'Very heavy rain' : d >= 40 ? 'Heavy rain' : d >= 28 ? 'Rain' : 'Light rain'; }
+
+  window.RADAR3D = { load: load, frames: function () { return frames; }, motion: function () { return motion; }, cells: function () { return cells; }, verdict: function () { return verdict; }, look: look,
+    _: { flowAt: flowAt, carried: carried, rainAt: rainAt, toKm: toKm, kmU: kmU, kmV: kmV, KM: KM, HX: HX, HY: HY, RX: RX, RY: RY, RN: RN, FN: FN, CELL: CELL, LAND: LAND, NEAR: NEAR, HOME: HOME, clamp: clamp, esc: esc, level: level, dbzOf: dbzOf, WET: WET, HEAVY: HEAVY, AHEAD: AHEAD, strong: strong, word: word, BASE: BASE, U: U, setFrames: function (f) { frames = f; motion = null; }, moves: moves, digest: digest } };
+})();

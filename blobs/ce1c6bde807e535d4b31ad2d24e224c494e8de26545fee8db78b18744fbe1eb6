@@ -1,0 +1,55 @@
+/* The rain radar in 3D (js/radar3d-view.js) */
+.sc-radar.has3d > .full-cv, .sc-radar.has3d > .sc-cap { display: none; }
+.r3 { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; background: #04070f; color: #fff; outline: 30px solid #04070f; font-family: Manrope, Arial, sans-serif; }
+/* drawn a little larger than the screen, so the slow anti-burn-in drift never shows an edge */
+.r3-cv { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; opacity: 0; -webkit-transform: scale(1.04); transform: scale(1.04); -webkit-transition: opacity 1.4s ease-out; transition: opacity 1.4s ease-out; }
+.r3-labs { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; -webkit-transform: scale(1.04); transform: scale(1.04); opacity: 0; -webkit-transition: opacity 1s ease-out 1.6s; transition: opacity 1s ease-out 1.6s; }
+.r3-hud { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; opacity: 0; -webkit-transition: opacity 1s ease-out 0.8s; transition: opacity 1s ease-out 0.8s; }
+.r3.on .r3-cv, .r3.on .r3-labs, .r3.on .r3-hud { opacity: 1; }
+.r3-wait { position: absolute; left: 96px; top: 84px; -webkit-transition: opacity 0.6s; transition: opacity 0.6s; }
+.r3.on .r3-wait { opacity: 0; }
+.r3-wait b { display: block; font: 300 60px 'Bricolage Grotesque', Arial, sans-serif; }
+.r3-wait span { font-size: 28px; color: #b9c8d8; }
+.r3-open #corner { opacity: 0 !important; }
+.r3-shade { position: absolute; left: -40px; top: -20px; width: 2000px; height: 1120px; background: linear-gradient(180deg, rgba(3,7,16,0.72) 0, rgba(3,7,16,0.36) 210px, rgba(3,7,16,0) 380px, rgba(3,7,16,0) 760px, rgba(3,7,16,0.55) 930px, rgba(3,7,16,0.80) 1080px); }
+.r3-top { position: absolute; left: 96px; top: 66px; width: 1250px; }
+.r3-t { font: 400 78px/1.06 'Bricolage Grotesque', Arial, sans-serif; letter-spacing: -0.02em; text-shadow: 0 2px 18px rgba(0,0,0,0.55); }
+.r3-s { margin-top: 12px; font-size: 32px; font-weight: 500; color: #e3ecf6; text-shadow: 0 1px 10px rgba(0,0,0,0.7); }
+.r3-f { margin-top: 6px; font-size: 26px; color: #ffd48a; text-shadow: 0 1px 10px rgba(0,0,0,0.7); }
+.r3-key { position: absolute; right: 96px; top: 84px; font-size: 24px; font-weight: 600; color: #e3ecf6; white-space: nowrap; text-shadow: 0 1px 8px rgba(0,0,0,0.8); }
+.r3-key i { display: inline-block; width: 230px; height: 14px; border-radius: 7px; margin: 0 14px; vertical-align: 2px; }
+.r3-line { position: absolute; left: 96px; bottom: 100px; width: 1728px; height: 96px; }
+.r3-now { position: absolute; left: 0; bottom: 0; width: 440px; }
+.r3-when { display: block; font: 400 62px/1 'Bricolage Grotesque', Arial, sans-serif; white-space: nowrap; }
+.r3-kind { display: inline-block; margin-top: 10px; font-style: normal; font-size: 25px; font-weight: 700; color: #9fe0ff; }
+.r3-line.est .r3-kind { color: #1c1204; background: #ffc247; border-radius: 8px; padding: 1px 12px 3px; margin-bottom: -4px; }
+.r3-bars { position: absolute; left: 488px; bottom: 30px; width: 1240px; height: 80px; }
+.r3-bars i { position: absolute; bottom: 0; border-radius: 4px; background: rgba(255,255,255,0.30); box-sizing: border-box; }
+.r3-bars i.est { background: rgba(255,194,71,0.20); border: 2px dashed rgba(255,194,71,0.75); }
+.r3-bars u { position: absolute; left: -2px; bottom: -8px; width: 4px; height: 96px; border-radius: 2px; background: #fff; box-shadow: 0 0 10px rgba(255,255,255,0.8); will-change: transform; }
+.r3-ticks { position: absolute; left: 488px; bottom: -8px; width: 1240px; height: 28px; font-size: 23px; color: #c6d3e0; }
+.r3-ticks span { position: absolute; white-space: nowrap; }
+.r3-ticks .n { -webkit-transform: translateX(-50%); transform: translateX(-50%); color: #fff; font-weight: 700; }
+.r3-ticks .e { color: #ffc247; }
+.r3-note { position: absolute; right: 96px; bottom: 44px; font-size: 20px; color: rgba(214,226,238,0.72); }
+.r3-tag { position: absolute; left: 0; top: 0; white-space: nowrap; text-align: center; opacity: 0; -webkit-transition: opacity 0.5s; transition: opacity 0.5s; will-change: transform; text-shadow: 0 0 8px rgba(0,0,0,0.9), 0 1px 3px rgba(0,0,0,0.9); }
+.r3-tag.place b { font-size: 25px; font-weight: 600; color: #eef4fa; }
+.r3-tag.home { padding: 9px 22px 11px 16px; border-radius: 18px; background: #fff; color: #0b1526; text-shadow: none; box-shadow: 0 4px 18px rgba(0,0,0,0.45); z-index: 3; }
+.r3-tag.home svg { width: 34px; height: 34px; vertical-align: -6px; margin-right: 9px; fill: currentColor; }
+.r3-tag.home b { font-size: 31px; font-weight: 800; }
+.r3-tag.home span { display: block; font-size: 31px; font-weight: 700; margin-top: -2px; }
+.r3-tag.min.pass { background: #e8f0fa; }
+.r3-lab { position: absolute; left: 488px; bottom: 122px; font-size: 25px; font-weight: 700; color: #fff; text-shadow: 0 1px 8px rgba(0,0,0,0.9); }
+.r3-top.k-now .r3-t, .r3-top.k-come .r3-t, .r3-top.k-miss .r3-t { position: relative; padding-left: 40px; }
+.r3-top .r3-t:before { content: ''; position: absolute; left: 0; top: 14px; width: 14px; height: 62px; border-radius: 7px; background: #64d98a; }
+.r3-top.k-now .r3-t:before { background: #4aa8ff; }
+.r3-top.k-come .r3-t:before { background: #ffc247; }
+.r3-top .r3-s, .r3-top .r3-f { padding-left: 40px; }
+.r3-tag.cell { padding: 8px 18px 10px; border-radius: 14px; background: rgba(6,12,24,0.78); }
+.r3-tag.cell b { display: block; font-size: 28px; font-weight: 700; }
+.r3-tag.cell span { font-size: 23px; color: #cfdbe8; }
+.r3-view { position: absolute; left: 0; right: 0; bottom: 250px; text-align: center; opacity: 0; -webkit-transition: opacity 0.4s; transition: opacity 0.4s; }
+.r3-view.on { opacity: 1; }
+.r3-view span { display: inline-block; margin: 0 6px; padding: 10px 24px 12px; border-radius: 24px; background: rgba(6,12,24,0.80); font-size: 27px; font-weight: 600; color: #c6d3e0; }
+.r3-view span.on { background: #fff; color: #0a1424; }
+.r3-tag.min { padding: 2px 14px 4px; border-radius: 16px; background: #ffc247; color: #1c1204; font-size: 23px; font-weight: 800; text-shadow: none; }
