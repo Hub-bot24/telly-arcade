@@ -1,0 +1,476 @@
+/* The rain radar in 3D: the picture (WebGL 1), the camera and the words on screen. The sums are in radar3d.js. */
+(function () {
+  'use strict';
+  var R = window.RADAR3D, _ = R && R._; if (!R) return;
+  var KM = _.KM, EX = 2.6, TOP = 15.5, FLOWMAX = 24, D2R = Math.PI / 180, W = 1920, H = 1080;
+  var AMP = 1.4;                                              // ground heights, km at white in height.png
+  var U = _.U, HOME = _.HOME;
+  function dom(tag, cls, html) { var e = document.createElement(tag); if (cls) e.className = cls; if (html) e.innerHTML = html; return e; }
+  function kmBox(b) { return [(b.x - _.HX) * KM, (b.y - _.HY) * KM, b.s * KM]; }
+  var LB = kmBox(_.LAND), NB = kmBox(_.NEAR), RB = [(_.RX - _.HX) * KM, (_.RY - _.HY) * KM, 4 * KM];
+
+  // ------------------------------------------------------------------ colours of rain, light to extreme (the same strip is the legend)
+  var PAL = [[11, 150, 226, 255], [18, 74, 190, 255], [25, 22, 120, 255], [31, 8, 168, 196], [36, 60, 208, 104], [41, 255, 226, 40], [47, 255, 138, 16], [53, 255, 42, 24], [59, 232, 24, 150], [65, 255, 170, 255]];
+  function palette(d) { for (var i = 1; i < PAL.length; i++) if (d <= PAL[i][0] || i === PAL.length - 1) { var a = PAL[i - 1], b = PAL[i], k = _.clamp((d - a[0]) / (b[0] - a[0]), 0, 1); return [a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k, a[3] + (b[3] - a[3]) * k]; } }
+
+  // ------------------------------------------------------------------ shaders
+  var PRE = 'precision highp float;\n';
+  var QUAD = PRE + 'attribute vec2 p;varying vec2 v;void main(){v=p*.5+.5;gl_Position=vec4(p,0.,1.);}';
+  // the rain at this moment: two radar pictures, each carried along the measured motion to the same instant, then mixed
+  var FS_FIELD = PRE + 'varying vec2 v;uniform sampler2D a,b,am,bm,fl,nse;uniform float k,tau,fs;uniform vec4 box;' +
+    'void main(){vec2 f=(texture2D(fl,v).rg-.50196)*fs;f=mix(f,(texture2D(fl,v-f*.5*(k+tau)).rg-.50196)*fs,.7);vec2 pa=v-f*(k+tau),pb=v+f*(1.-k);' +
+    'float ra=texture2D(a,pa).r,rb=texture2D(b,pb).r;vec3 ma=texture2D(am,pa).rgb,mb=texture2D(bm,pb).rgb;float q=smoothstep(0.,1.,k);' +
+    'float fd=1.-smoothstep(.41,.485,length(v-.5));gl_FragColor=vec4(vec3(mix(ra,rb,q),mix(ma.g,mb.g,q),mix(ma.b,mb.b,q))*fd,smoothstep(.15,.85,texture2D(nse,(v*box.z+box.xy)*.0062).r*.62+texture2D(nse,(v*box.z+box.xy)*.0171).g*.38));}';
+  var VS_LAND = PRE + 'attribute vec3 p;uniform mat4 m;varying vec3 w;void main(){w=p;gl_Position=m*vec4(p,1.);}';
+  var COMMON = 'uniform sampler2D fld,pal,nse,ngt;uniform vec3 sun,sunC,amb,fog,eye;uniform vec4 box;uniform float day,est,T;uniform vec4 fl0,fl1;' +
+    'vec2 fuv(vec2 p){return (p-box.xy)/box.z;}vec3 rain(float v){return texture2D(pal,vec2(v*.984+.008,.5)).rgb;}';
+  var FS_LAND = PRE + COMMON + 'varying vec3 w;uniform sampler2D land,near,rel;uniform vec4 lb,nb;uniform float puls,hw,hr,eta,fs;uniform sampler2D fl;' +
+    'void main(){vec2 p=w.xz,u=(p-lb.xy)/lb.z;vec2 cu=clamp(u,.001,.999);vec3 rl=texture2D(rel,cu).rgb;' +
+    'vec2 n=(p-nb.xy)/nb.z;float e=min(min(n.x,1.-n.x),min(n.y,1.-n.y));vec3 c=e<.05?texture2D(land,cu).rgb:texture2D(near,n).rgb;if(e>0.&&e<.05)c=mix(c,texture2D(near,n).rgb,e*20.);' +
+    'float water=smoothstep(.35,.75,rl.b);' +
+    'float edge=smoothstep(0.,.10,min(min(u.x,1.-u.x),min(u.y,1.-u.y)));c=mix(mix(vec3(.17,.17,.10),vec3(.027,.118,.188),step(.5,u.x)),c,max(edge,0.));water=mix(step(.5,u.x),water,edge);' +
+    'vec3 N=normalize(vec3((rl.r-.5)*3.2*edge,1.,(rl.g-.5)*3.2*edge));vec3 V=normalize(eye-w);float D=distance(eye,w);' +
+    // waves: two sheets of noise sliding over each other
+    'if(water>.01){vec2 wv=texture2D(nse,p*.021+T*.0011).rg+texture2D(nse,p*.047-T*.0017).rg-1.;float wa=mix(.05,.16,day);vec3 Nw=normalize(vec3(wv.x*wa,1.,wv.y*wa));N=normalize(mix(N,Nw,water));}' +
+    'vec4 fp=texture2D(fld,fuv(p));vec2 su=fuv(p+sun.xz/max(sun.y,.25)*4.5);vec4 cs=texture2D(fld,su);float sh=1.-.62*smoothstep(.02,.30,cs.g)*smoothstep(-.05,.1,sun.y);' +
+    'float df=max(dot(N,sun),0.);vec3 lit=c*(amb*(.75+.25*N.y)+sunC*(df*.85+.15)*sh)*1.75;lit=1.-exp(-lit*mix(1.35,1.12,day));' +
+    'if(water>.01){vec3 hv=normalize(sun+V);float hd=max(dot(N,hv),0.);float sp=pow(hd,90.)*1.6+pow(hd,14.)*.16;float fr=pow(1.-max(dot(N,V),0.),4.);sp*=1.-.93*smoothstep(.45,.9,V.y);lit+=water*(sunC*sp*sh+fog*fr*.55);}' +
+    // the real city lights
+    'float nt=1.-smoothstep(.02,.55,day);if(nt>0.&&edge>0.){float g=texture2D(ngt,cu).r;float lm=dot(c,vec3(.33));float tw=.45+.9*smoothstep(.16,.45,lm);float s=texture2D(nse,p*.23).b;tw*=mix(1.,.25+1.9*s*s,smoothstep(190.,70.,D));' +
+    'vec3 lc=mix(vec3(1.,.55,.20),vec3(1.,.86,.62),smoothstep(.25,.9,g));lit+=nt*edge*lc*(1.15*(1.-exp(-g*g*1.7*tw))+g*.13)*(1.-.45*smoothstep(.1,.5,fp.g));}' +
+    // the rain itself on the ground: this is the measured part, so it stays crisp
+    'float r=fp.r;float ra=smoothstep(.055,.17,r);if(ra>0.){vec3 rc=rain(r);float hat=mix(1.,.80+.20*smoothstep(.36,.64,abs(fract((p.x+p.y)*.085)-.5)*2.),est);' +
+    'float a=ra*(.50+.36*r)*hat;lit=mix(lit,rc*(.30+.62*max(day,.42)),a);lit+=rc*a*.16*(1.-day);float ln=(1.-smoothstep(.006,.022,abs(r-.085)))+.8*(1.-smoothstep(.006,.02,abs(r-.52)));lit=mix(lit,mix(rc,vec3(1.),.62),clamp(ln,0.,1.)*.62*hat);vec2 fv=(texture2D(fl,fuv(p)).rg-.50196)*fs;float sv=length(fv);if(sv>1.2&&D<330.){vec2 dr=fv/sv;float ua=dot(p,dr),wa=dot(p,vec2(-dr.y,dr.x));float sc=mix(1.,.45,smoothstep(120.,300.,D));float lane=texture2D(nse,vec2(wa*.011*sc,.31)).r;float gate=smoothstep(.56,.63,texture2D(nse,vec2(wa*.135*sc,.77)).g);float ph=fract(ua*.052*sc-T*.5+lane*9.);float dash=smoothstep(0.,.55,ph)*(1.-smoothstep(.80,.98,ph));lit+=vec3(.92,.97,1.)*dash*dash*gate*ra*(.26+.16*day)*(1.-est);}}' +
+    // rings every 50 km, and a pulse from home
+    'float d=length(p);float px=D*.00065+.02;float ring=0.;ring+=1.-smoothstep(px,px*2.4,abs(d-50.));ring+=1.-smoothstep(px,px*2.4,abs(d-100.));ring+=.7*(1.-smoothstep(px,px*2.4,abs(d-150.)));lit+=vec3(.95,.82,.55)*ring*.30;' +
+    'float hq=px*2.2+.12;float hin=1.-smoothstep(hr-hq,hr,d);float hrg=1.-smoothstep(hq,hq*1.7,abs(d-hr));float hs=1.-smoothstep(hq*2.2,hq*3.,abs(d-hr));float wt=smoothstep(.02,.10,hw);vec3 hc=mix(vec3(1.),rain(max(hw,.12)),wt);' +
+    'lit=mix(lit,lit*.45,hs*.7);lit=mix(lit,hc,hin*wt*(.42+.22*sin(puls*6.283))+0.);vec3 rg=mix(vec3(1.),hc*.5+.5,wt);if(eta>=0.){float an=fract(atan(p.x,-p.y)/6.28318);rg=an<eta?vec3(1.,.76,.2):vec3(.62,.66,.72);}lit=mix(lit,rg,hrg);if(wt>.01){float pr=hr+puls*hr*1.6;lit+=hc*wt*(1.-puls)*.8*exp(-pow((d-pr)/(.4+px*3.),2.));}' +
+    'if(fl0.w+fl1.w>.004)lit+=fl0.w*exp(-dot(p-fl0.xz,p-fl0.xz)/700.)*vec3(.34,.42,.72)+fl1.w*exp(-dot(p-fl1.xz,p-fl1.xz)/700.)*vec3(.34,.42,.72);' +
+    'float fa=(1.-exp(-pow(D/360.,2.2)))*(1.-.92*smoothstep(.35,.95,V.y));lit=mix(lit,fog,clamp(fa,0.,1.));gl_FragColor=vec4(lit,1.);}';
+  var FS_SKY = PRE + 'varying vec2 v;uniform mat4 im;uniform vec3 eye,fog,zen,sun,sunC;uniform float day;' +
+    'float h1(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453);}' +
+    'void main(){vec4 q=im*vec4(v*2.-1.,1.,1.);vec3 d=normalize(q.xyz/q.w-eye);float y=max(d.y,0.);vec3 c=mix(fog,zen,1.-exp(-y*7.));float s=max(dot(d,sun),0.);c+=sunC*(pow(s,900.)*3.+pow(s,24.)*.22);' +
+    'vec2 g=vec2(atan(d.x,d.z)*150.,d.y*170.);float r=h1(floor(g));vec2 o=fract(g)-.5;c+=(1.-smoothstep(0.,.3,day))*step(.985,r)*smoothstep(.22,.0,length(o))*(.3+.7*h1(floor(g)+3.))*smoothstep(0.,.08,y);gl_FragColor=vec4(c,1.);}';
+  // The clouds: a short walk along each line of sight through the storm, drawn small. Every frame looks from a hair's breadth
+  // beside the last one, and FS_KEEP gathers those frames into one sharp picture, so a few rays do the work of many.
+  function fsCloud() {
+    return PRE + COMMON + 'varying vec2 v;uniform mat4 im;uniform float ns_,fr,rise,hy;uniform vec2 jit;uniform sampler2D bil;' +
+      // puffy cloud noise in 3D: 64 layers side by side in one picture, two neighbouring layers in one look-up
+      'float puff(vec3 x){vec3 f=fract(x);float z=f.z*64.,i=floor(z);vec2 r=texture2D(bil,(vec2(mod(i,8.),floor(i/8.))*66.+1.+f.xy*64.)/528.).rg;return mix(r.x,r.y,z-i);}' +
+      'float bay(vec2 a){a=floor(a);return fract(52.9829189*fract(dot(a,vec2(.06711056,.00583715))));}' +
+      'void main(){vec4 q=im*vec4(v*2.-1.+jit,1.,1.);vec3 d=normalize(q.xyz/q.w-eye);float top=' + (TOP * EX).toFixed(2) + ';' +
+      'float t0=eye.y>top?(eye.y-top)/max(-d.y,1e-4):0.;float t1=d.y<-1e-4?eye.y/-d.y:(d.y>1e-4?(top-eye.y)/d.y:400.);if(rise<=0.||eye.y>top&&d.y>-1e-4){gl_FragColor=vec4(0.);return;}t1=min(t1,420.);' +
+      'float t=t0+fract(bay(gl_FragCoord.xy)+fr)*2.6;vec3 col=vec3(0.);float A=1.;float nt=1.-smoothstep(.02,.55,day);vec2 sxz=normalize(sun.xz+1e-4)*4.2;float mu=max(dot(d,sun),0.);float ph=1.+2.2*pow(mu,7.);float dn=smoothstep(.75,.97,-d.y);vec3 hv=vec3(0.,hy,0.)-eye;float hd=length(hv);float win=smoothstep(.045,.125,length(cross(d,hv/hd)));' +
+      'for(int i=0;i<78;i++){if(t>t1||A<.03||float(i)>ns_)break;vec3 p=eye+d*t;vec4 f=texture2D(fld,fuv(p.xz));float far=smoothstep(0.,300.,t);' +
+      'float up1=smoothstep(0.,1.,(rise*430.-length(p.xz))/110.);f.gb*=up1;' +
+      'if(f.b<.012){t+=5.+far*3.;continue;}float ds=1.25+far*2.;float h=p.y/' + EX.toFixed(2) + ';' +
+      // the heavier the rain, the taller the tower; the top spreads into an anvil
+      'float tp=(3.6+10.8*smoothstep(.04,.80,f.b*.62+f.g*.5))*(.74+.48*f.a)*(.25+.75*up1);float hr=h/tp;float cv=mix(f.g,f.b,smoothstep(.55,.95,hr)*smoothstep(.42,.72,f.g*.6+f.b*.5));float den=0.;vec3 em=vec3(0.);float bs=2.2;' +
+      'if(hr>1.02){t+=ds*1.8;continue;}' +
+      'if(h>bs-.35){vec3 q1=p.xzy*.034+vec3(T*.0011,-T*.0016,T*.0009);float n=puff(q1);' +
+      'float C=smoothstep(.05,.28,cv)*(1.-smoothstep(.50,1.02,hr)*.86)*smoothstep(bs-.35,bs+.5,h);float b=n-1.+C;' +
+      'if(b>0.){b=b/max(C,.05);float n2=t<190.?puff(q1*3.37+.37):.5;b-=(1.-n2)*.34*(1.-b);den=smoothstep(.0,.20,b);' +
+      'if(den>.004){float cs=texture2D(fld,fuv(p.xz+sxz)).g;float ns=puff(q1+sun.xzy*.07);float up=smoothstep(.05,1.,(h-bs)/max(tp-bs,.5));' +
+      'float dif=clamp(.50+(f.g-cs)*2.2+(n-ns)*1.5,.05,1.5);float crv=smoothstep(.0,.75,b)*.45+.30+.36*n2;' +
+      'vec3 L=(amb*(.30+.95*up)*(1.+.7*nt)+sunC*(1.+2.1*nt)*dif*(.12+(1.72-.64*nt)*up)*mix(ph,1.,den*.6))*crv*1.12;' +
+      // the measured colour glows from inside, strongest low in the storm; from above it shows through the tops
+      'vec3 rc=rain(f.r*.35+f.g*.65);float core=smoothstep(.10,.5,f.g);float deep=1.-up*mix(mix(.80,.50,nt),mix(.52,.08,smoothstep(.93,.995,-d.y)),dn);' +
+      'L=mix(L,L*rc*1.7,core*deep*mix(.85,.8,nt));em=L+rc*core*deep*deep*(.16+.62*nt+.30*dn)*(.22+1.1*b*n2);em=1.-exp(-em*1.18);' +
+      'if(nt>0.){float g=texture2D(ngt,(p.xz-vec2(' + LB[0].toFixed(3) + ',' + LB[1].toFixed(3) + '))/' + LB[2].toFixed(3) + ').r;em+=nt*vec3(1.,.58,.26)*g*.5*exp(-(h-bs)*.75);}' +
+      'vec3 a=p-fl0.xyz,e=p-fl1.xyz;em+=vec3(.62,.72,1.)*(fl0.w*exp(-dot(a,a)/170.)+fl1.w*exp(-dot(e,e)/170.))*(.35+.9*n);}}}' +
+      // rain falling out of the base, leaning with the wind
+      'if(h<bs+.6){float rr=smoothstep(.07,.55,f.r)*up1;if(rr>0.){vec2 g=vec2(p.x+p.y*.55,p.z+p.y*.2);float st=texture2D(nse,g*.034+vec2(0.,T*.012)).r*.55+texture2D(nse,g*.103-vec2(T*.02,0.)).g*.45;float dr=rr*smoothstep(.36,.66,st+rr*.16)*(.17+.20*smoothstep(0.,bs,h));vec3 rc=rain(f.r);' +
+      'vec3 gr=amb*.95+sunC*.34;vec3 e2=mix(gr,rc*(gr+.10+.30*nt)*1.25,mix(.55,.85,nt));em=(em*den+e2*dr)/max(den+dr,1e-4);den+=dr;}}' +
+      // an estimate looks like one: thin, see-through, tinted with its rain colour
+      'if(est>0.&&den>0.){den*=mix(1.,.58,est);em=mix(em,em*vec3(1.10,.97,.80)+vec3(.035,.022,0.),est*.7);}' +
+      'if(t<hd+3.)den*=mix(.10,1.,win);if(den>.003){float a=1.-exp(-den*ds*.85);vec3 c=mix(em,fog,clamp(1.-exp(-pow(t/470.,2.2)),0.,1.)*(1.-.92*smoothstep(.35,.95,-d.y)));col+=A*a*c;A*=1.-a;}t+=ds*(den>.003?1.:1.3);}' +
+      'A=mix(A,1.,step(.97,A));gl_FragColor=vec4(col,1.-A);}';
+  }
+  // gather: last picture, moved to where the camera is now, plus a little of the new one where its rays fell
+  var FS_KEEP = PRE + 'varying vec2 v;uniform sampler2D c,o;uniform mat4 im,pm;uniform vec3 eye;uniform vec2 px,jit;uniform float keep,fr;' +
+    'void main(){vec4 q=im*vec4(v*2.-1.,1.,1.);vec3 d=normalize(q.xyz/q.w-eye);float yp=' + (4.6 * EX).toFixed(2) + ';float t=(yp-eye.y)/(abs(d.y)<1e-3?1e-3:d.y);if(t<0.||t>260.)t=110.;vec4 w=pm*vec4(eye+d*t,1.);vec2 u=w.xy/w.w*.5+.5;' +
+    'vec2 s=v-jit*.5;vec4 n=texture2D(c,s),a=texture2D(c,s+px),b=texture2D(c,s-px),e=texture2D(c,s+vec2(px.x,-px.y)),g=texture2D(c,s+vec2(-px.x,px.y));' +
+    'vec4 lo=min(n,min(min(a,b),min(e,g))),hi=max(n,max(max(a,b),max(e,g)));vec2 k=fract(s/px)-.5;float m=mix(.05,.20,exp(-dot(k,k)*7.));' +
+    'if(keep<.5||w.w<0.||u.x<0.||u.y<0.||u.x>1.||u.y>1.)m=1.;vec4 h=clamp(texture2D(o,u),lo-.02,hi+.02);if(m>.99)n=(n*2.+a+b+e+g)/6.;' +
+    'gl_FragColor=mix(h,n,m)+(fract(52.9829189*fract(dot(floor(gl_FragCoord.xy)+fr*61.,vec2(.06711056,.00583715))))-.5)/255.;}';
+  var FS_OVER = PRE + 'varying vec2 v;uniform sampler2D o;void main(){gl_FragColor=texture2D(o,v);}';
+  // ribbons: the way the rain is coming, and lightning. p = x, y, z, side * (1 + place along the line)
+  var VS_RIB = PRE + 'attribute vec4 p;uniform mat4 m;varying vec2 v;void main(){v=vec2(sign(p.w),abs(p.w)-1.);gl_Position=m*vec4(p.xyz,1.);}';
+  var FS_WAY = PRE + 'varying vec2 v;uniform float T,from,on;uniform vec3 tint;void main(){float x=abs(v.x),e=1.-smoothstep(.72,1.,x);float c=fract(v.y*1.1+T*.55-x*.42);float a=e*(.34+.80*smoothstep(.0,.12,c)*smoothstep(.62,.30,c))*(1.-smoothstep(from-1.,from,v.y))*on;gl_FragColor=vec4(tint*a,a*.75);}';
+  var FS_BOLT = PRE + 'varying vec2 v;uniform float on;void main(){float x=abs(v.x);float a=(exp(-x*x*130.)*1.5+exp(-x*x*9.)*.38)*on*(1.-v.y*.45)*smoothstep(0.,.20,v.y);gl_FragColor=vec4(vec3(.80,.87,1.)*a,0.);}';
+  var VS_BEAM = PRE + 'attribute vec2 p;uniform mat4 m;uniform vec3 rt;uniform float hgt,wd;varying vec2 v;void main(){v=p*.5+.5;gl_Position=m*vec4(rt*p.x*wd+vec3(0.,v.y*hgt,0.),1.);}';
+  var FS_BEAM = PRE + 'varying vec2 v;uniform float T;void main(){float x=abs(v.x-.5)*2.;float a=exp(-x*x*50.)*1.2+exp(-x*x*7.)*.18;gl_FragColor=vec4(mix(vec3(1.),vec3(1.),v.y)*a,0.);}';
+
+  // ------------------------------------------------------------------ little matrix kit
+  function persp(fy, asp, n, f) { var t = 1 / Math.tan(fy / 2), q = 1 / (n - f); return [t / asp, 0, 0, 0, 0, t, 0, 0, 0, 0, (f + n) * q, -1, 0, 0, 2 * f * n * q, 0]; }
+  function look(e, c, u) {
+    var z = [e[0] - c[0], e[1] - c[1], e[2] - c[2]], l = Math.sqrt(z[0] * z[0] + z[1] * z[1] + z[2] * z[2]); z = z.map(function (k) { return k / l; });
+    var x = [u[1] * z[2] - u[2] * z[1], u[2] * z[0] - u[0] * z[2], u[0] * z[1] - u[1] * z[0]]; l = Math.sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]); x = x.map(function (k) { return k / l; });
+    var y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
+    return { m: [x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -(x[0] * e[0] + x[1] * e[1] + x[2] * e[2]), -(y[0] * e[0] + y[1] * e[1] + y[2] * e[2]), -(z[0] * e[0] + z[1] * e[1] + z[2] * e[2]), 1], x: x };
+  }
+  function mul(a, b) { var o = []; for (var c = 0; c < 4; c++) for (var r = 0; r < 4; r++) o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3]; return o; }
+  function invert(m) {
+    var o = [], i, j, k, a = []; for (i = 0; i < 4; i++) { a[i] = []; for (j = 0; j < 4; j++) { a[i][j] = m[j * 4 + i]; a[i][j + 4] = i === j ? 1 : 0; } }
+    for (i = 0; i < 4; i++) { var p = i; for (j = i + 1; j < 4; j++) if (Math.abs(a[j][i]) > Math.abs(a[p][i])) p = j; var t = a[i]; a[i] = a[p]; a[p] = t; var d = a[i][i]; for (k = 0; k < 8; k++) a[i][k] /= d; for (j = 0; j < 4; j++) if (j !== i) { var f = a[j][i]; for (k = 0; k < 8; k++) a[j][k] -= f * a[i][k]; } }
+    for (i = 0; i < 4; i++) for (j = 0; j < 4; j++) o[j * 4 + i] = a[i][j + 4]; return o;
+  }
+
+  // ------------------------------------------------------------------ graphics set-up and clean-up
+  var X = null;                                               // everything belonging to the open view
+  var LEVELS = [[3, 78, 1], [4, 68, 1], [4.8, 58, 0.84], [5.6, 50, 0.72], [6.8, 42, 0.6]], level = 1, films = !!window.DASH_FILM;
+  function program(gl, vs, fs) {
+    var p = gl.createProgram(); [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]].forEach(function (s) { var h = gl.createShader(s[0]); gl.shaderSource(h, s[1]); gl.compileShader(h); if (!gl.getShaderParameter(h, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error(gl.getShaderInfoLog(h)); gl.attachShader(p, h); });
+    gl.bindAttribLocation(p, 0, 'p'); gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error(gl.getProgramInfoLog(p));
+    var u = {}, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS) || 0; for (var i = 0; i < n; i++) { var a = gl.getActiveUniform(p, i); u[a.name] = gl.getUniformLocation(p, a.name); }
+    return { p: p, u: u };
+  }
+  function texture(gl, w, h, fmt, data, rep, lin) {
+    var t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, fmt, w, h, 0, fmt, gl.UNSIGNED_BYTE, data);
+    var r = rep ? gl.REPEAT : gl.CLAMP_TO_EDGE; gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, r); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, r);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); return t;
+  }
+  function target(gl, w, h) { var t = texture(gl, w, h, gl.RGBA, null), f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0); return { t: t, f: f, w: w, h: h }; }
+  // pictures are read as data: some web views refuse to hand a picture opened straight from a file to the graphics chip
+  function picture(name, cb) {
+    var url = _.BASE + 'img/radar/' + name;
+    function show(src, blob) { var im = new Image(); im.onload = function () { cb(im); if (blob) URL.revokeObjectURL(src); }; im.onerror = function () { if (blob) show(url, false); else cb(null); }; im.src = src; }
+    try { var x = new XMLHttpRequest(); x.open('GET', url); x.responseType = 'arraybuffer'; x.onload = function () { var d = x.response; if (d && d.byteLength) show(URL.createObjectURL(new Blob([d], { type: /png$/.test(name) ? 'image/png' : 'image/webp' })), true); else show(url, false); }; x.onerror = function () { show(url, false); }; x.send(); } catch (e) { show(url, false); }
+  }
+  function upPicture(x, name, unit, cb) {
+    picture(name, function (im) {
+      if (x !== X) return;
+      if (!im) return cb(false);
+      x.jobs.push(function (gl) {                             // one upload per drawn frame
+        var t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t);
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, im); gl.generateMipmap(gl.TEXTURE_2D);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        var an = gl.getExtension('EXT_texture_filter_anisotropic'); if (an && unit !== UNIT.rel && unit !== UNIT.ngt) gl.texParameterf(gl.TEXTURE_2D, an.TEXTURE_MAX_ANISOTROPY_EXT, 2);
+        im = null; cb(true);
+      });
+    });
+  }
+  // texture units: 0 field, 1 palette, 2 noise, 3 night, 4 land, 5 near, 6 relief, 7 frame A, 8 frame B, 9 A soft, 10 B soft, 11 motion, 12 clouds (this frame), 13 cloud noise, 14 clouds (gathered)
+  var UNIT = { fld: 0, pal: 1, nse: 2, ngt: 3, land: 4, near: 5, rel: 6, a: 7, b: 8, am: 9, bm: 10, fl: 11, c: 12, bil: 13, o: 14 };
+  // the layers of cloud noise; each point also carries the layer above it
+  function billow(gl, im) {
+    var n = 528, c = document.createElement('canvas'); c.width = c.height = n; var q = c.getContext('2d', { willReadFrequently: true }); q.drawImage(im, 0, 0); var d = q.getImageData(0, 0, n, n).data, o = new Uint8Array(n * n * 3);
+    for (var z = 0; z < 64; z++) { var a = ((z >> 3) * n + (z & 7)) * 66, w = (z + 1) & 63, b = ((w >> 3) * n + (w & 7)) * 66; for (var y = 0; y < 66; y++) for (var x = 0; x < 66; x++) { var i = a + y * n + x; o[i * 3] = d[i * 4]; o[i * 3 + 1] = d[(b + y * n + x) * 4]; } }
+    c.width = c.height = 1; gl.activeTexture(gl.TEXTURE0 + UNIT.bil); texture(gl, n, n, gl.RGB, o);
+  }
+  function noise() {
+    var n = 256, a = new Uint8Array(n * n), s = 7, i, o = new Uint8Array(n * n * 4);
+    function rnd() { s = (s * 1103515245 + 12345) & 0x7fffffff; return (s >> 8) & 255; }
+    for (i = 0; i < a.length; i++) a[i] = rnd();
+    // r, g: smooth noise that tiles (for waves and streaks); b, a: raw values, "a" shifted so two layers come with one look-up
+    function smooth(x, y, p, sd) { var f = n / p, gx = x / f, gy = y / f, ix = gx | 0, iy = gy | 0, u = gx - ix, v = gy - iy; u = u * u * (3 - 2 * u); v = v * v * (3 - 2 * v); function q(X, Y) { return a[(((Y % p) * 91 + sd * 57) % n) * n + ((X % p) * 37 + sd * 11) % n]; } return (q(ix, iy) * (1 - u) + q(ix + 1, iy) * u) * (1 - v) + (q(ix, iy + 1) * (1 - u) + q(ix + 1, iy + 1) * u) * v; }
+    for (var y = 0; y < n; y++) for (var x = 0; x < n; x++) { i = (y * n + x) * 4; o[i] = smooth(x, y, 16, 1) * 0.5 + smooth(x, y, 32, 2) * 0.3 + smooth(x, y, 64, 3) * 0.2; o[i + 1] = smooth(x, y, 16, 4) * 0.5 + smooth(x, y, 32, 5) * 0.3 + smooth(x, y, 64, 6) * 0.2; o[i + 2] = a[y * n + x]; o[i + 3] = a[((y + 17) % n) * n + (x + 37) % n]; }
+    return o;
+  }
+  var noiseData = null;
+  function mesh(gl, x, hm) {
+    var ax = [], az = [], N = 208, i, j, far = [900, 560, 360, 250, 190];
+    function axis(o, a, s) { far.forEach(function (f) { o.push(a - f); }); for (var i = 0; i <= N; i++) o.push(a + s * i / N); for (i = far.length - 1; i >= 0; i--) o.push(a + s + far[i]); }
+    axis(ax, LB[0], LB[2]); axis(az, LB[1], LB[2]);
+    var n = ax.length, P = new Float32Array(n * n * 3), I = new Uint16Array((n - 1) * (n - 1) * 6), k = 0;
+    function ht(u, v) { if (!hm || u <= 0 || v <= 0 || u >= 1 || v >= 1) return 0; var a = u * 512 - 0.5, b = v * 512 - 0.5, ia = Math.max(0, a | 0), ib = Math.max(0, b | 0), fa = _.clamp(a - ia, 0, 1), fb = _.clamp(b - ib, 0, 1); function g(p, q) { var s = hm[Math.min(511, q) * 512 + Math.min(511, p)] / 255; return s * s * AMP; } var e = Math.min(u, v, 1 - u, 1 - v); return ((g(ia, ib) * (1 - fa) + g(ia + 1, ib) * fa) * (1 - fb) + (g(ia, ib + 1) * (1 - fa) + g(ia + 1, ib + 1) * fa) * fb) * Math.min(1, e * 18); }
+    x.height = function (X_, Z_) { return ht((X_ - LB[0]) / LB[2], (Z_ - LB[1]) / LB[2]) * EX; };
+    for (j = 0; j < n; j++) for (i = 0; i < n; i++) { P[k++] = ax[i]; P[k++] = x.height(ax[i], az[j]); P[k++] = az[j]; }
+    for (k = 0, j = 0; j < n - 1; j++) for (i = 0; i < n - 1; i++) { var o = j * n + i; I[k++] = o; I[k++] = o + n; I[k++] = o + 1; I[k++] = o + 1; I[k++] = o + n; I[k++] = o + n + 1; }
+    x.vb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, x.vb); gl.bufferData(gl.ARRAY_BUFFER, P, gl.STATIC_DRAW);
+    x.ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, x.ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, I, gl.STATIC_DRAW); x.ic = I.length;
+  }
+  function size(x) {
+    var L = LEVELS[level], gl = x.gl; x.cv.width = Math.round(W * L[2]); x.cv.height = Math.round(H * L[2]);
+    if (x.cloud) { gl.deleteFramebuffer(x.cloud.f); gl.deleteTexture(x.cloud.t); }
+    gl.activeTexture(gl.TEXTURE0 + UNIT.c); x.cloud = target(gl, Math.round(W / L[0]), Math.round(H / L[0]));
+    // two gathered pictures at twice that size: read one, write the other
+    if (x.keep) x.keep.forEach(function (k) { gl.deleteFramebuffer(k.f); gl.deleteTexture(k.t); });
+    gl.activeTexture(gl.TEXTURE0 + UNIT.o); x.keep = [0, 1].map(function () { return target(gl, x.cloud.w * 2, x.cloud.h * 2); }); x.kept = 0;
+    x.steps = L[1];
+  }
+  function units(x) { var gl = x.gl; for (var k in x.P) { gl.useProgram(x.P[k].p); for (var u in UNIT) if (x.P[k].u[u]) gl.uniform1i(x.P[k].u[u], UNIT[u]); } }
+  function setup(x) {
+    var gl = x.gl; x.P = { field: program(gl, QUAD, FS_FIELD), land: program(gl, VS_LAND, FS_LAND), sky: program(gl, QUAD.replace('0.,1.);}', '1.,1.);}'), FS_SKY), over: program(gl, QUAD, FS_OVER), keep: program(gl, QUAD, FS_KEEP), way: program(gl, VS_RIB, FS_WAY), bolt: program(gl, VS_RIB, FS_BOLT), beam: program(gl, VS_BEAM, FS_BEAM), cloud: program(gl, QUAD, fsCloud()) };
+    x.quad = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, x.quad); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW); gl.enableVertexAttribArray(0);
+    var pal = new Uint8Array(64 * 3), i; for (i = 0; i < 64; i++) { var c = palette(_.dbzOf(i / 63)); pal[i * 3] = c[0]; pal[i * 3 + 1] = c[1]; pal[i * 3 + 2] = c[2]; }
+    gl.activeTexture(gl.TEXTURE0 + UNIT.pal); texture(gl, 64, 1, gl.RGB, pal);
+    gl.activeTexture(gl.TEXTURE0 + UNIT.nse); texture(gl, 256, 256, gl.RGBA, noiseData || (noiseData = noise()), true);
+    gl.activeTexture(gl.TEXTURE0 + UNIT.fld); x.field = target(gl, 512, 512);
+    x.way = gl.createBuffer(); x.bolt = gl.createBuffer(); x.n = 0; x.wayOn = 0; x.rise = 0;
+    x.slot = { a: null, b: null }; x.steps = 0; x.cloud = null; size(x); units(x);
+  }
+  // a radar picture goes into slot a or b (0.3 MB, once per ten radar minutes)
+  function put(x, s, i) {
+    var f = R.frames()[i]; if (!f || x.slot[s] === f.key) return; var gl = x.gl, o = s === 'a' ? 'b' : 'a';
+    if (x.slot[o] === f.key && s === 'a') {                   // the next picture is already there: just swap the two over
+      x.swap = !x.swap; var k = x.slot.a; x.slot.a = x.slot.b; x.slot.b = k; return;
+    }
+    x.tex = x.tex || {}; var id = (s === 'a') !== !!x.swap ? 0 : 1;
+    [[UNIT.a + id, 'v' + id, 512, gl.LUMINANCE, f.d], [UNIT.am + id, 'm' + id, 128, gl.RGB, f.m]].forEach(function (q) {
+      gl.activeTexture(gl.TEXTURE0 + q[0]);
+      if (!x.tex[q[1]]) x.tex[q[1]] = texture(gl, q[2], q[2], q[3], q[4]); else { gl.bindTexture(gl.TEXTURE_2D, x.tex[q[1]]); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, q[2], q[2], q[3], gl.UNSIGNED_BYTE, q[4]); }
+    });
+    x.slot[s] = f.key;
+  }
+  function putMotion(x) {
+    var m = R.motion(); if (!m || x.mkey === m.key + '') return; var gl = x.gl, n = _.FN, d = new Uint8Array(n * n * 3);
+    for (var i = 0; i < n * n; i++) { d[i * 3] = Math.round(_.clamp(m.f[i * 2] / FLOWMAX * 0.5, -0.5, 0.498) * 255 + 128); d[i * 3 + 1] = Math.round(_.clamp(m.f[i * 2 + 1] / FLOWMAX * 0.5, -0.5, 0.498) * 255 + 128); }
+    gl.activeTexture(gl.TEXTURE0 + UNIT.fl); if (x.flt) gl.deleteTexture(x.flt); x.flt = texture(gl, n, n, gl.RGB, d); x.mkey = m.key + '';
+  }
+
+  // ------------------------------------------------------------------ the light: the sun where it really is right now
+  function light(now) {
+    var alt = 40, az = 60, A = window.ASTRO; try { var s = A.sun(now), q = A.altaz(s.ra, s.dec, now, HOME.lat, HOME.lon); alt = q.alt; az = q.az; } catch (e) { }
+    var day = _.clamp((alt + 5) / 17, 0, 1), low = _.clamp(1 - Math.abs(alt - 2) / 12, 0, 1), up = Math.max(alt, 9) * D2R, moon = day < 0.05;
+    if (moon) { up = 48 * D2R; az = 320; }
+    function mix(a, b, k) { return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k]; }
+    var sunC = mix([0.10, 0.14, 0.24], mix([1.02, 0.97, 0.88], [1.42, 0.74, 0.36], low), day), amb = mix([0.055, 0.075, 0.135], mix([0.42, 0.48, 0.58], [0.44, 0.40, 0.48], low), day);
+    return { dir: [Math.sin(az * D2R) * Math.cos(up), Math.sin(up), -Math.cos(az * D2R) * Math.cos(up)], sun: sunC, amb: amb, day: day, fog: mix([0.018, 0.028, 0.062], mix([0.50, 0.64, 0.78], [0.78, 0.54, 0.46], low), day), zen: mix([0.004, 0.008, 0.026], mix([0.10, 0.26, 0.52], [0.13, 0.17, 0.38], low), day) };
+  }
+
+  // ------------------------------------------------------------------ the camera
+  var VIEWS = [['auto', 'Tour'], ['storm', 'Follow the rain'], ['low', 'Look across at it'], ['home', 'Over ' + HOME.name], ['coast', 'Whole coast'], ['above', 'From above']], view = 0;
+  function chase() { var c = R.cells(); for (var i = 0; i < c.length; i++) if (c[i].dist < 170) return c[i]; return null; }
+  // where the camera wants to be: at = what it looks at (km), az = the side it stands on (compass), up = degrees above the ground, d = km away
+  function shot(name, t) {
+    var c = chase(), sway = Math.sin(t * 0.07) * 9;
+    if ((name === 'storm' || name === 'low') && !c) name = 'home';
+    if (name === 'low') { var a2 = Math.atan2(-c.x, c.z) / D2R; var e = _.clamp(96 - c.dist, 62, 74); return { x: c.x / c.dist * 4 + c.z / c.dist * e * 0.17, z: c.z / c.dist * 4 - c.x / c.dist * e * 0.17, az: a2 + 9 + sway * 0.6, up: 11, d: e * 1.12, y: 11 }; }
+    if (name === 'storm') {
+      var az = Math.atan2(-c.x, c.z) / D2R, d = Math.min(c.dist, 150);
+      return { x: c.x / c.dist * d * 0.36, z: c.z / c.dist * d * 0.36, az: az + 16 + sway, up: 37, d: _.clamp(d * 1.05 + 78, 116, 245), y: 4 };
+    }
+    if (name === 'home') return { x: 0, z: -2, az: 95 + t * 1.6, up: 38, d: 88, y: 3 };
+    if (name === 'coast') return { x: -26, z: 2, az: 112 + sway * 1.6, up: 42, d: 235, y: 0 };
+    return { x: -22, z: -4, az: 180, up: 84, d: 330, y: 0 };
+  }
+  function near(a, b) { return a + ((b - a + 540) % 360 - 180); }
+
+  // ------------------------------------------------------------------ words on screen
+  function feature(k) { return !U() || !U().feature || U().feature(k); }
+  function fmt(t) { return U() ? U().fmtTime(new Date(t), true) : new Date(t).toTimeString().slice(0, 5); }
+  function answer() {
+    var v = R.verdict(), now = Date.now(), n = _.esc(HOME.name), c = R.cells()[0], a = { t: '', s: '' }; if (!v) return a;
+    function mins(t) { var m = (t - now) / 60000; return m < 4 ? 'any minute now' : 'in about ' + Math.max(5, Math.round(m / 5) * 5) + ' minutes'; }
+    var ahead = v.track.filter(function (p) { return p.est && p.t > now - 120000; }), next = ahead.filter(function (p) { return p.v >= _.WET; })[0], pk = 0; ahead.forEach(function (p) { pk = Math.max(pk, p.v); });
+    if (v.wetNow) { a.k = 'now'; a.t = 'Rain is over you now'; a.s = _.strong(v.home) + ' at ' + n + (v.end && v.end > now ? ', easing around ' + fmt(v.end) : ', looks like staying for the next hour'); a.wet = true; }
+    else if (next) { a.k = 'come'; a.t = 'Rain reaches you ' + mins(next.t); a.s = 'At ' + n + ' around ' + fmt(next.t); var big = ahead.filter(function (p) { return p.v >= _.level(36); })[0]; if (big && next.v < _.level(30) && big.t > next.t) a.s += '. Light at first, heavier around ' + fmt(big.t); else a.s += '. ' + _.strong(pk) + ' expected'; a.wet = true; }
+    else if (v.miss) { a.k = 'miss'; a.t = v.miss.km < 6 ? 'Might just miss you' : 'It should miss you'; a.s = 'Closest rain passes about ' + v.miss.km + ' km ' + v.miss.dir + ' of ' + n + (v.miss.t > now + 240000 ? ' around ' + fmt(v.miss.t) : ' about now'); }
+    else if (v.any > 12) { a.k = 'miss'; a.t = 'No rain near you'; a.s = 'Nothing on track for ' + n + ' in the next hour' + (c ? '. Nearest storm is ' + Math.round(c.dist) + ' km ' + c.from : ''); }
+    else { a.k = 'miss'; a.t = 'All clear'; a.s = 'No rain on the radar near ' + n; }
+    if (!a.wet) { var h = U() && U().DATA && U().DATA.wx && U().DATA.wx.hourly; if (h) for (var i = 0; i < h.time.length && i < 14; i++) { var th = U().parseLocal(h.time[i]).getTime(); if (th > now + 3600000 && h.precipitation_probability[i] >= 50) { a.f = 'Forecast: ' + h.precipitation_probability[i] + '% chance of rain from ' + fmt(th); break; } } }
+    return a;
+  }
+  var PLACES = [['Brisbane', 153.03, -27.47, 1], ['Surfers Paradise', 153.43, -28.0, 1], ['Sunshine Coast', 153.09, -26.65, 1], ['Toowoomba', 151.95, -27.56, 1], ['Byron Bay', 153.61, -28.64, 1], ['Ipswich', 152.76, -27.61, 2], ['Beaudesert', 153.0, -27.99, 2], ['Lismore', 153.28, -28.81, 2], ['Gympie', 152.67, -26.19, 1], ['Warwick', 152.03, -28.21, 1], ['Moreton Island', 153.41, -27.18, 2]];
+  function hud(x) {
+    var h = x.hud = dom('div', 'r3-hud'); x.lab = dom('div', 'r3-labs');
+    h.innerHTML = '<div class="r3-shade"></div><div class="r3-top"><div class="r3-t"></div><div class="r3-s"></div><div class="r3-f"></div></div>' +
+      '<div class="r3-key"><span>Light</span><i></i><span>Heavy</span></div>' +
+      '<div class="r3-line"><div class="r3-lab">Rain at ' + _.esc(HOME.name) + '</div><div class="r3-now"><b class="r3-when"></b><em class="r3-kind"></em></div><div class="r3-bars"></div><div class="r3-ticks"></div></div><div class="r3-note"></div><div class="r3-view"></div>';
+    var st = []; for (var i = 0; i <= 12; i++) { var c = palette(11 + i / 12 * 52); st.push('rgb(' + c.map(Math.round).join(',') + ') ' + (i / 12 * 100).toFixed(0) + '%'); } h.querySelector('.r3-key i').style.background = 'linear-gradient(90deg,' + st.join(',') + ')';
+    x.el.appendChild(h); x.el.appendChild(x.lab);
+    x.q = {}; ['t', 's', 'f', 'when', 'kind', 'bars', 'ticks', 'note', 'view', 'line', 'top'].forEach(function (k) { x.q[k] = h.querySelector('.r3-' + k); });
+    x.tags = [];
+    function tag(cls, html, X_, Z_, y, pr) { var e = dom('div', 'r3-tag ' + cls, html); x.lab.appendChild(e); x.tags.push({ e: e, x: X_, z: Z_, y: y, pr: pr, on: null, w: 0 }); return x.tags[x.tags.length - 1]; }
+    x.tag = tag;
+    x.pin = tag('home', '<svg viewBox="0 0 24 24"><path d="M12 3 2.5 11.2h2.7V20h5.2v-5.4h3.2V20h5.2v-8.8h2.7z"/></svg><b>' + _.esc(HOME.name) + '</b><span>Dry</span>', 0, 0, 0, 0); x.pinT = x.pin.e.querySelector('span');
+    PLACES.forEach(function (p) { var k = _.toKm(p[1], p[2]); if (k[0] * k[0] + k[1] * k[1] < 150) return; tag('place', '<b>' + p[0] + '</b>', k[0], k[1], 0, 2 + p[3]); });
+    words(x);
+  }
+  function txt(e, s) { if (e.__t !== s) { e.__t = s; e.textContent = s; } }
+  function words(x) {                                         // after new data
+    var a = answer(), v = R.verdict(), q = x.q; if (!v) return;
+    txt(q.t, a.t); txt(q.s, a.s); q.top.className = 'r3-top k-' + a.k; txt(q.f, a.f || ''); if (x.wkey === v.at) return; x.wkey = v.at;   // same pictures: only the words can have changed
+    x.span = [v.track[0].t, v.track[v.track.length - 1].t];
+    var html = '', n = v.track.length, w = 100 / n;
+    v.track.forEach(function (p, i) { var c = palette(_.dbzOf(p.v)).map(Math.round), wet = p.v >= _.WET; html += '<i class="' + (p.est ? 'est' : '') + '" style="left:' + (i * w).toFixed(2) + '%;width:' + (w * 0.72).toFixed(2) + '%;height:' + (wet ? 14 + p.v * 62 : 5).toFixed(0) + 'px;' + (wet ? (p.est ? 'border-color:rgb(' + c + ');background:rgba(' + c + ',.28)' : 'background:rgb(' + c + ')') : '') + '"></i>'; });
+    q.bars.innerHTML = html + '<u></u>'; x.head = q.bars.querySelector('u'); if (x.headAt) x.head.style.transform = x.head.style.webkitTransform = x.headAt; x.nPast = R.frames().length; x.nAll = n;
+    // the timeline is one slot per picture, then one per five minutes of estimate
+    var nowAt = (x.nPast - 0.64) * w; q.ticks.innerHTML = '<span style="left:0">' + fmt(v.track[0].t) + '</span><span class="n" style="left:' + nowAt.toFixed(1) + '%">Latest ' + fmt(v.at) + '</span><span class="e" style="right:0">' + fmt(x.span[1]) + '</span>';
+    x.tags = x.tags.filter(function (g) { if (g.cell || g.min) { x.lab.removeChild(g.e); return false; } return true; });
+    R.cells().slice(0, 3).forEach(function (c) { var g = x.tag('cell', '<b>' + _.strong(_.level(c.dbz)) + '</b><span>' + Math.round(c.dist) + ' km ' + c.from + (c.speed >= 8 ? ' · moving ' + c.to + ' at ' + Math.round(c.speed / 5) * 5 + ' km/h' : ' · barely moving') + '</span>', c.x, c.z, (4.5 + 8 * _.level(c.dbz)) * EX, 1); g.cell = c; g.f = c.f; });
+    wayIn(x);
+  }
+  // Which rain will reach home, and when: walk upwind from home, five minutes at a time. (The same sum as the estimate.)
+  function wayIn(x) {
+    var v = R.verdict(), P = [[0, 0]], X_ = 0, Z_ = 0, len = 0; x.path = null; x.miss = false; if (!v || v.wetNow) return; if (!v.first) return passing(x);
+    for (var i = 1; i <= 12; i++) { var f = _.flowAt(X_, Z_), a = X_ - f[0] / 2, b = Z_ - f[1] / 2; len += Math.sqrt((a - X_) * (a - X_) + (b - Z_) * (b - Z_)); X_ = a; Z_ = b; P.push([a, b]); }
+    if (len < 8) return; x.path = P;
+    // the countdown itself is on the pin
+  }
+  function passing(x) {
+    var c = chase(), P, len = 0, X_, Z_; x.miss = false; if (!c || !R.verdict().miss || c.dist > 130) return; X_ = c.x; Z_ = c.z; P = [[X_, Z_]];
+    for (var i = 1; i <= 12; i++) { var f = _.flowAt(X_, Z_); X_ += f[0] / 2; Z_ += f[1] / 2; len += Math.sqrt(f[0] * f[0] + f[1] * f[1]) / 2; P.unshift([X_, Z_]); }
+    if (len < 8) return; x.path = P; x.miss = true; var g = x.tag('min pass', 'Storm is here in 60 min', X_, Z_, 0, 1.5); g.min = 60; g.pass = true;
+  }
+  function ribbon(x, eye) {
+    var P = x.path, o = [], n = P.length, i, k; function at(s) { var i = Math.min(n - 2, s | 0), f = s - i; return [P[i][0] + (P[i + 1][0] - P[i][0]) * f, P[i][1] + (P[i + 1][1] - P[i][1]) * f]; }
+    for (i = 0; i <= 48; i++) { var s = i / 48 * (n - 1), a = at(s), b = at(Math.min(n - 1, s + 0.2)), c = at(Math.max(0, s - 0.2)), dx = b[0] - c[0], dz = b[1] - c[1], l = Math.sqrt(dx * dx + dz * dz) || 1, w = Math.min(5, 0.7 + 0.0135 * Math.sqrt(Math.pow(eye[0] - a[0], 2) + eye[1] * eye[1] + Math.pow(eye[2] - a[1], 2))); for (k = -1; k < 2; k += 2) o.push(a[0] - dz / l * w * k, x.height(a[0], a[1]) + 0.5, a[1] + dx / l * w * k, k * (1 + s)); }
+    return new Float32Array(o);
+  }
+  function strike(x, b, rt, wd) {                             // one jagged line from the cloud to the ground, with a few side branches
+    var o = [];
+    function line(X_, Y, Z_, to, n, sp, w, s0) {
+      var px = X_, py = Y, pz = Z_; for (var i = 1; i <= n; i++) {
+        var nx = px + (Math.random() - 0.5) * sp, nz = pz + (Math.random() - 0.5) * sp, ny = Y + (to - Y) * i / n, a = s0 + (1 - s0) * (i - 1) / n * (s0 ? 1 : 0.5), e = 1 + a, r = [rt[0] * w, rt[1] * w, rt[2] * w];
+        var A = [px - r[0], py, pz - r[2], -e], B = [px + r[0], py, pz + r[2], e], C = [nx - r[0], ny, nz - r[2], -e], D = [nx + r[0], ny, nz + r[2], e]; o = o.concat(A, B, C, C, B, D);
+        if (!s0 && i > 2 && i < n - 2 && Math.random() < 0.28) line(nx, ny, nz, ny - (ny - to) * (0.3 + Math.random() * 0.4), 5, sp * 1.5, w * 0.6, 0.45); px = nx; py = ny; pz = nz;
+      }
+    }
+    line(b[0], 4.6 * EX, b[2], x.height(b[0], b[2]), 13, 1.5, wd, 0); var gl = x.gl; gl.bindBuffer(gl.ARRAY_BUFFER, x.bolt); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(o), gl.DYNAMIC_DRAW); x.boltN = o.length / 4; x.boltB = b;
+  }
+  // place the words over the picture; two that would touch: the less important one waits
+  function labels(x, m, tau, name) {
+    var top1 = name === "low" ? chase() : null;
+    var boxes = [], T = x.tags.slice().sort(function (a, b) { return a.pr - b.pr; });
+    T.forEach(function (g) {
+      if (g.min) { var left = 60 - Math.max(0, tau); txt(g.e, 'Storm is here in ' + Math.max(5, Math.round(left / 5) * 5) + ' min'); }
+      var X_ = g.x, Z_ = g.z; if (g.f) { X_ += g.f[0] * tau / 10; Z_ += g.f[1] * tau / 10; }
+      var y = g === x.pin ? x.height(0, 0) + x.pinY : g.y || x.height(X_, Z_) + 0.3, w = m[3] * X_ + m[7] * y + m[11] * Z_ + m[15], sx = (m[0] * X_ + m[4] * y + m[8] * Z_ + m[12]) / w, sy = (m[1] * X_ + m[5] * y + m[9] * Z_ + m[13]) / w, px = (sx * 0.5 + 0.5) * W, py = (0.5 - sy * 0.5) * H;
+      if (g === x.pin && g.st !== g.sw) { g.sw = g.st; g.w = 0; } if (!g.w) { g.w = g.e.offsetWidth + 14; g.h = g.e.offsetHeight + 8; }
+      var on = !(top1 && g.cell && g.cell !== top1) && !(g.cell && (tau < -16 || tau > 16)) && !(g.min && (tau < -1 || tau > g.min - 3 || x.camD > 210)) && w > 0 && w < (g.pr > 2 ? 190 : 420) && px - g.w / 2 > 50 && px + g.w / 2 < W - 50 && py > 60 && py < H - (g.pr > 1.9 ? 265 : 215) && !((g.cell ? px - g.w / 2 < 1180 : px < 1130 || px - g.w / 2 < 1390 && py < 215) && py < 285 + (g.cell ? 60 : 0)) && !(px > 1330 && py < 150), b = [px - g.w / 2, py - g.h, px + g.w / 2, py + 6];
+      if (on) for (var i = 0; i < boxes.length; i++) { var o = boxes[i]; if (b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1]) { on = false; break; } }
+      if (on) boxes.push(b);
+      if (on !== g.on) { g.on = on; g.e.style.opacity = on ? 1 : 0; }
+      if (on || g.e.style.opacity !== '0') g.e.style.transform = g.e.style.webkitTransform = 'translate(-50%,-100%) translate3d(' + px.toFixed(1) + 'px,' + py.toFixed(1) + 'px,0)';
+    });
+  }
+
+  // ------------------------------------------------------------------ playing: two hours measured, a pause on the latest, an hour of estimate
+  var STEP = 1.0, HOLD = 4.5, ESTT = 9, HOLD2 = 2.5;
+  function play(x, dt) {
+    var n = R.frames().length, past = (n - 1) * STEP, all = past + HOLD + ESTT + HOLD2; x.clock += dt; if (x.clock > all) { x.clock -= all; x.loops++; }
+    var c = x.clock, p = { i: n - 1, k: 0, tau: 0 };
+    if (c < past) { p.i = Math.min(n - 2, Math.floor(c / STEP)); p.k = c / STEP - p.i; } else if (c > past + HOLD) p.tau = Math.min(1, (c - past - HOLD) / ESTT) * _.AHEAD;
+    return p;
+  }
+
+  // ------------------------------------------------------------------ one frame
+  var bolts = [[0, 0, 0, 0], [0, 0, 0, 0]], boltAt = 0;
+  function lightning(x, t, dt, tau) {
+    bolts.forEach(function (b) { b[3] *= Math.exp(-dt * 9); if (b[4] > 0 && (b[4] -= dt) <= 0) b[3] = 0.9; });
+    if (!feature('radarBolts')) { bolts[0][3] = bolts[1][3] = 0; return; }
+    var c = R.cells().filter(function (c) { return c.dbz >= 47 && c.dist < 200; }); x.bolting = c.length > 0;
+    if (c.length && t > boltAt) { boltAt = t + 1.4 + Math.random() * 4.6; var k = c[Math.floor(Math.pow(Math.random(), 1.8) * c.length)], b = bolts[Math.random() < 0.5 ? 0 : 1]; b[0] = k.x + k.f[0] * tau / 10 + (Math.random() - 0.5) * 9; b[2] = k.z + k.f[1] * tau / 10 + (Math.random() - 0.5) * 9; b[1] = (3 + Math.random() * 5) * EX; b[3] = 1; b[5] = 1; b[4] = Math.random() < 0.6 ? 0.13 : 0; }
+  }
+  function draw(x, dt) {
+    var gl = x.gl, n = R.frames().length, t = (x.t += dt), p = play(x, dt), P;
+    // the tour changes its angle each time the rain has played through
+    var name = VIEWS[view][0]; if (name === 'auto') name = ['storm', 'low', 'coast', 'home'][x.loops % 4];
+    var s = shot(name, t), c = x.cam, k = 1 - Math.exp(-dt * (t < 6 ? 0.75 : 0.55));
+    if (!c) c = x.cam = { x: -10, z: 0, az: 180 + (near(180, s.az) - 180) * 0.15, up: 83, d: 430, y: 0 };
+    if (t < 1.8) k = 0;                                      // first the flat radar from above, then down as the storms stand up
+    x.rise = _.clamp((t - 1.5) / 4.5, 0, 1); x.rise = x.rise * (2 - x.rise);
+    c.az += (near(c.az, s.az) - c.az) * k; ['x', 'z', 'up', 'd', 'y'].forEach(function (q) { c[q] += (s[q] - c[q]) * k; });
+    var up = c.up * D2R, az = c.az * D2R, tg = [c.x, c.y, c.z], eye = [c.x + Math.sin(az) * Math.cos(up) * c.d, Math.sin(up) * c.d + c.y, c.z - Math.cos(az) * Math.cos(up) * c.d];
+    var V = look(eye, tg, c.up > 88 ? [-Math.sin(az), 0, Math.cos(az)] : [0, 1, 0]), M = mul(persp(38 * D2R, W / H, 2, 1800), V.m), IM = invert(M);
+    if (!x.li || t - x.liAt > 30) { x.li = light(new Date()); x.liAt = t; }
+    var li = x.li, est = _.clamp(p.tau / 4, 0, 1);
+    x.pinY = c.up > 70 ? c.d * 0.02 : c.d * 0.085; lightning(x, t, dt, p.tau);
+    var tr = R.verdict().track, hv = p.tau ? tr[Math.min(tr.length - 1, n - 1 + Math.round(p.tau / 5))].v : tr[p.k > 0.5 ? Math.min(n - 1, p.i + 1) : p.i].v; if (hv < _.WET) hv = 0; x.hv = hv; x.hw = (x.hw || 0) + (hv - (x.hw || 0)) * Math.min(1, dt * 7);
+    // which two radar pictures?
+    var i0 = p.i, i1 = Math.min(n - 1, p.i + 1); if (p.tau > 0 || p.i === n - 1) i0 = i1 = n - 1;
+    put(x, 'a', i0); if (i1 !== i0) put(x, 'b', i1); putMotion(x);
+    function use(q) { gl.useProgram(q.p); return q.u; }
+    function quad() { gl.bindBuffer(gl.ARRAY_BUFFER, x.quad); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
+    function shared(u) { gl.uniform3fv(u.sun, li.dir); gl.uniform3fv(u.sunC, li.sun); gl.uniform3fv(u.amb, li.amb); gl.uniform3fv(u.fog, li.fog); gl.uniform3fv(u.eye, eye); gl.uniform4f(u.box, RB[0], RB[1], RB[2], 0); gl.uniform1f(u.day, li.day); gl.uniform1f(u.est, est); gl.uniform1f(u.T, t % 600); gl.uniform4fv(u.fl0, bolts[0].slice(0, 4)); gl.uniform4fv(u.fl1, bolts[1].slice(0, 4)); }
+    gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST);
+    // 1. the rain field at this instant
+    gl.bindFramebuffer(gl.FRAMEBUFFER, x.field.f); gl.viewport(0, 0, 512, 512); P = use(x.P.field); var sw = !!x.swap;
+    gl.uniform1i(P.a, UNIT.a + (sw ? 1 : 0)); gl.uniform1i(P.am, UNIT.am + (sw ? 1 : 0)); var bs = i1 === i0 ? sw : !sw; gl.uniform1i(P.b, UNIT.a + (bs ? 1 : 0)); gl.uniform1i(P.bm, UNIT.am + (bs ? 1 : 0));
+    gl.uniform1f(P.k, i1 === i0 ? 0 : p.k); gl.uniform1f(P.tau, p.tau / 10); gl.uniform1f(P.fs, 2 * FLOWMAX / RB[2]); gl.uniform4f(P.box, RB[0], RB[1], RB[2], 0); quad();
+    // 2. clouds, small
+    gl.bindFramebuffer(gl.FRAMEBUFFER, x.cloud.f); gl.viewport(0, 0, x.cloud.w, x.cloud.h); P = use(x.P.cloud); shared(P); gl.uniformMatrix4fv(P.im, false, IM); gl.uniform1f(P.ns_, x.steps); gl.uniform1f(P.rise, x.rise); gl.uniform1f(P.hy, x.height(0, 0));
+    var fn = x.n++, hx = 0, hy = 0, q1 = fn % 8 + 1, q2 = q1, f1 = 0.5, f2 = 1 / 3; for (; q1; q1 >>= 1, f1 /= 2) hx += (q1 & 1) * f1; for (; q2; q2 = Math.floor(q2 / 3), f2 /= 3) hy += (q2 % 3) * f2;
+    var jx = (hx - 0.5) * 2 / x.cloud.w, jy = (hy - 0.5) * 2 / x.cloud.h, fr = (fn % 32) * 0.61803 % 1; gl.uniform2f(P.jit, jx, jy); gl.uniform1f(P.fr, fr); quad();
+    var ko = x.keep[fn & 1], kn = x.keep[1 - (fn & 1)]; gl.bindFramebuffer(gl.FRAMEBUFFER, kn.f); gl.viewport(0, 0, kn.w, kn.h); P = use(x.P.keep); gl.activeTexture(gl.TEXTURE0 + UNIT.o); gl.bindTexture(gl.TEXTURE_2D, ko.t);
+    gl.uniformMatrix4fv(P.im, false, IM); gl.uniformMatrix4fv(P.pm, false, x.pm || M); gl.uniform3fv(P.eye, eye); gl.uniform2f(P.px, 1 / x.cloud.w, 1 / x.cloud.h); gl.uniform2f(P.jit, jx, jy); gl.uniform1f(P.keep, x.kept); gl.uniform1f(P.fr, fr); quad(); x.pm = M; x.kept = 1;
+    gl.bindTexture(gl.TEXTURE_2D, kn.t);
+    // 3. sky, land and sea, then the clouds over the top
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, x.cv.width, x.cv.height); gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST); P = use(x.P.land); shared(P); gl.uniformMatrix4fv(P.m, false, M); gl.uniform4f(P.lb, LB[0], LB[1], LB[2], 0); gl.uniform4f(P.nb, NB[0], NB[1], NB[2], 0); gl.uniform1f(P.puls, (t * 0.45) % 1); x.hr = Math.max(5, c.d * 0.036); gl.uniform1f(P.hr, x.hr); gl.uniform1f(P.hw, x.hw); gl.uniform1f(P.eta, x.eta == null ? -1 : x.eta); gl.uniform1f(P.fs, 2 * FLOWMAX);
+    gl.bindBuffer(gl.ARRAY_BUFFER, x.vb); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, x.ib); gl.drawElements(gl.TRIANGLES, x.ic, gl.UNSIGNED_SHORT, 0);
+    gl.depthFunc(gl.LEQUAL); gl.depthMask(false);
+    if (c.up < 45) { P = use(x.P.sky); gl.uniformMatrix4fv(P.im, false, IM); gl.uniform3fv(P.eye, eye); gl.uniform3fv(P.fog, li.fog); gl.uniform3fv(P.zen, li.zen); gl.uniform3fv(P.sun, li.dir); gl.uniform3fv(P.sunC, li.day > 0.05 ? li.sun : [0, 0, 0]); gl.uniform1f(P.day, li.day); quad(); }
+    gl.depthMask(true); gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    function strip(b, data, n, mode) { gl.bindBuffer(gl.ARRAY_BUFFER, b); if (data) gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0); gl.drawArrays(mode, 0, n); }
+    P = use(x.P.over); quad();
+    x.camD = c.d; x.wayOn += ((x.path && (p.tau > 0 || p.i === n - 1) && p.tau < 57 ? 1 : 0) - x.wayOn) * Math.min(1, dt * 3);
+    if (x.path && x.wayOn > 0.02) { P = use(x.P.way); gl.uniformMatrix4fv(P.m, false, M); gl.uniform1f(P.T, t % 600); gl.uniform1f(P.from, 12 - p.tau / 5); gl.uniform3fv(P.tint, x.miss ? [0.92, 0.96, 1] : [1, 0.74, 0.22]); gl.uniform1f(P.on, x.wayOn); var wr = ribbon(x, eye); strip(x.way, wr, wr.length / 4, gl.TRIANGLE_STRIP); }
+    if (c.up < 60) { var hit = bolts[0][5] ? bolts[0] : bolts[1][5] ? bolts[1] : null; if (hit) { hit[5] = 0; if (Math.pow(hit[0] - eye[0], 2) + Math.pow(hit[2] - eye[2], 2) < 26000) strike(x, hit, V.x, c.d * 0.0065); else x.boltB = null; } if (x.boltB && x.boltB[3] > 0.03) { P = use(x.P.bolt); gl.uniformMatrix4fv(P.m, false, M); gl.uniform1f(P.on, Math.min(1, x.boltB[3] * 1.6) * (1 - est * 0.7)); strip(x.bolt, null, x.boltN, gl.TRIANGLES); } }
+    P = use(x.P.beam); gl.uniformMatrix4fv(P.m, false, M); gl.uniform3fv(P.rt, V.x); gl.uniform1f(P.hgt, x.pinY); gl.uniform1f(P.wd, c.d * 0.007); quad();
+    // 4. words
+    var at = p.tau ? R.frames()[n - 1].t + p.tau * 60000 : R.frames()[p.i].t + (p.i < n - 1 ? p.k * (R.frames()[p.i + 1].t - R.frames()[p.i].t) : 0), rel = p.tau ? p.tau : (at - R.frames()[n - 1].t) / 60000;
+    // the pin says what the sky is doing at your place at the time on screen
+    x.eta = null; var v1 = R.verdict(), soon = !x.hv && v1.first && !v1.wetNow && p.i === n - 1 ? (v1.first.t - Math.max(Date.now(), v1.at + p.tau * 60000)) / 60000 : null, st = x.hv ? _.strong(x.hv) + ' here' : soon === null ? 'Dry here' : soon >= 4 ? 'Dry, rain in ' + Math.max(5, Math.round(soon / 5) * 5) + ' min' : 'Rain any minute', cl = 'r3-tag home' + (x.hv ? ' wet' : ''); if (soon !== null) x.eta = _.clamp(soon / 60, 0.02, 1); if (x.pin.st !== st) { x.pin.st = st; txt(x.pinT, st); x.pin.e.className = cl; var pc = x.hv ? palette(_.dbzOf(Math.max(x.hv, 0.16))).map(Math.round) : null; x.pin.e.style.background = pc ? 'rgb(' + pc + ')' : ''; x.pin.e.style.color = pc && pc[0] * 0.3 + pc[1] * 0.59 + pc[2] * 0.11 < 120 ? '#fff' : ''; }
+    labels(x, M, rel, name);
+    txt(x.q.when, fmt(Math.round(at / 60000) * 60000)); txt(x.q.kind, p.tau ? 'Our estimate' : p.i === n - 1 ? 'Latest radar' : 'Measured by radar');
+    if (est > 0.5 !== x.estOn) { x.estOn = est > 0.5; x.q.line.className = 'r3-line' + (x.estOn ? ' est' : ''); }
+    var pos = (p.tau ? x.nPast - 1 + p.tau / 5 : p.i + p.k) / x.nAll * 100; x.head.style.transform = x.head.style.webkitTransform = x.headAt = 'translate3d(' + ((pos + 36 / x.nAll) / 100 * 1240).toFixed(1) + 'px,0,0)';
+    txt(x.q.note, 'Rain: RainViewer radar' + (x.bolting && feature('radarBolts') ? ' · Cloud shapes and lightning are drawn for effect' : ' · Cloud shapes are drawn for effect'));
+  }
+
+  // ------------------------------------------------------------------ the frame loop and its speed governor (steps down only, so it never pumps)
+  function loop(ts) {
+    var x = X; if (!x) return; x.raf = requestAnimationFrame(loop);
+    if (x.lost || ts - x.last < 28) return; var real = x.last ? ts - x.last : 33; x.last = ts;
+    try {
+      if (x.jobs.length) { x.jobs.shift()(x.gl); x.warm = 20; return; }
+      if (!x.ready) return;
+      draw(x, films ? 1 / 30 : Math.min(0.1, real / 1000));
+    } catch (e) { if (window.console) console.log('[radar3d] ' + e.message); fail(x); return; }
+    if (!x.shown) { x.shown = true; x.el.className = 'r3 on'; }
+    if (x.warm > 0) { x.warm--; return; }
+    if (real < 300 && !films) { x.sum += real; if (++x.cnt >= 45) { var avg = x.sum / x.cnt; x.avg = avg; x.sum = x.cnt = 0; if (avg > 37 && level < LEVELS.length - 1) { level++; size(x); x.warm = 20; if (window.console) console.log('[radar3d] ' + avg.toFixed(0) + ' ms, detail ' + level); } } }
+  }
+  var fails = 0;
+  function fail(x) { if (x !== X) return; broken = ++fails > 2; var f = x.onFail; close(); if (f) f(); }
+  var broken = false;
+  function open(host, onFail) {
+    close(); var el = dom('div', 'r3'), cv = dom('canvas', 'r3-cv'), gl = null; cv.width = W; cv.height = H;
+    try { gl = cv.getContext('webgl', { antialias: false, alpha: false, depth: true, stencil: false, preserveDrawingBuffer: films, powerPreference: 'high-performance' }); } catch (e) { }
+    if (!gl || gl.getParameter(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS) < 15) { broken = true; return false; }
+    gl.__made = []; ['Texture', 'Framebuffer', 'Buffer', 'Program', 'Shader'].forEach(function (k) { var f = gl['create' + k]; gl['create' + k] = function (a1) { var o = f.call(gl, a1); if (o) gl.__made.push([k, o]); return o; }; });   // so close() can hand each one back by name
+    var x = X = { el: el, cv: cv, gl: gl, jobs: [], t: 0, clock: 0, loops: 0, last: 0, sum: 0, cnt: 0, warm: 30, onFail: onFail, cam: null };
+    el.appendChild(cv); el.appendChild(dom('div', 'r3-wait', '<b>Rain radar</b><span>Fetching the latest radar…</span>')); host.appendChild(el);
+    cv.addEventListener('webglcontextlost', function (e) { e.preventDefault(); x.lost = true; setTimeout(function () { fail(x); }, 0); }, false);
+    try { setup(x); } catch (e) { if (window.console) console.log('[radar3d] ' + e.message); broken = true; close(); return false; }
+    var need = 7; function got(ok) { if (x !== X) return; if (!ok) { fail(x); return; } if (--need) return; x.clock = Math.max(0, R.frames().length - 5) * STEP; hud(x); x.ready = true; }
+    R.load(function (ok) { if (x !== X) return; if (!ok) { x.onFail && fail2(x); return; } got(true); });
+    upPicture(x, 'land.webp', UNIT.land, got); upPicture(x, 'near.webp', UNIT.near, got); upPicture(x, 'relief.webp', UNIT.rel, got); upPicture(x, 'night.webp', UNIT.ngt, got);
+    picture('billow.webp', function (im) { if (x !== X) return; if (!im) return got(false); x.jobs.push(function (g) { billow(g, im); got(true); }); });
+    picture('height.png', function (im) { if (x !== X) return; if (!im) return got(false); x.jobs.push(function (g) { var c = document.createElement('canvas'); c.width = c.height = 512; var q = c.getContext('2d', { willReadFrequently: true }); q.drawImage(im, 0, 0, 512, 512); var d = q.getImageData(0, 0, 512, 512).data, h = new Uint8Array(512 * 512); for (var i = 0; i < h.length; i++) h[i] = d[i * 4]; c.width = c.height = 1; mesh(g, x, h); got(true); }); });
+    x.poll = setInterval(function () { if (x.ready) R.load(function (ok) { if (ok && x === X) words(x); }); }, 60000);   // asks the server at most every five minutes
+    x.raf = requestAnimationFrame(loop); return true;
+  }
+  function fail2(x) { var w = x.el.querySelector('.r3-wait span'); if (w) w.textContent = 'The radar service isn’t answering. Trying again soon.'; x.retry = setTimeout(function () { if (x === X) R.load(function (ok) { if (x !== X) return; if (ok) { close(); open(x.el.__host, x.onFail); } else fail2(x); }); }, 30000); }
+  function close() {
+    var x = X; if (!x) return; X = null; cancelAnimationFrame(x.raf); clearInterval(x.poll); clearTimeout(x.retry);
+    // hand every byte of graphics memory back
+    try { var g = x.gl, i; for (i = 0; i < 16; i++) { g.activeTexture(g.TEXTURE0 + i); g.bindTexture(g.TEXTURE_2D, null); } g.bindFramebuffer(g.FRAMEBUFFER, null); g.bindBuffer(g.ARRAY_BUFFER, null); g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, null); g.useProgram(null);
+      (g.__made || []).forEach(function (m) { try { g['delete' + m[0]](m[1]); } catch (e2) { } }); g.__made = []; g.flush(); } catch (e1) { }
+    try { var e = x.gl.getExtension('WEBGL_lose_context'); if (e) e.loseContext(); } catch (er) { } x.cv.width = x.cv.height = 1; if (x.el.parentNode) x.el.parentNode.removeChild(x.el); x.jobs = [];
+  }
+  function key(k) {
+    if (!X || !X.ready || (k !== 38 && k !== 40)) return false;
+    view = (view + (k === 40 ? 1 : VIEWS.length - 1)) % VIEWS.length; X.t = Math.max(X.t, 6);
+    var v = X.q.view; v.innerHTML = VIEWS.map(function (a, i) { return '<span class="' + (i === view ? 'on' : '') + '">' + a[1] + '</span>'; }).join(''); v.className = 'r3-view on'; clearTimeout(X.vt); var x = X; X.vt = setTimeout(function () { x.q.view.className = 'r3-view'; }, 3500); return true;
+  }
+
+  // ------------------------------------------------------------------ takes over the rain radar scene; the flat radar stays as the fallback
+  function able() { return !broken && window.SKY && SKY.hq && SKY.hq() && feature('radar3d'); }
+  var SC = window.SCENES && window.SCENES.radar, flat = SC && { enter: SC.enter, exit: SC.exit }, mine = false;
+  function mark(on) { var b = document.body; b.className = b.className.replace(' r3-open', '') + (on ? ' r3-open' : ''); }   // the corner clock makes room
+  if (SC) {
+    SC.enter = function () {
+      mine = able() && open(SC.el, function () { mine = false; mark(false); SC.el.className = SC.el.className.replace(' has3d', ''); flat.enter(); });
+      SC.el.className = SC.el.className.replace(' has3d', '') + (mine ? ' has3d' : ''); mark(mine); if (mine) X.el.__host = SC.el; else flat.enter();
+    };
+    SC.exit = function () { mark(false); if (mine) { var x = X; setTimeout(function () { if (X === x) close(); }, 1300); mine = false; } else flat.exit(); };   // after the fade-out
+    SC.key = function (k) { return mine && key(k); };
+  }
+  R.view = { open: open, close: close, key: key, state: function () { return X; }, setLevel: function (l) { level = l; if (X) size(X); }, level: function () { return level; }, answer: answer, setView: function (n) { for (var i = 0; i < VIEWS.length; i++) if (VIEWS[i][0] === n) view = i; }, draw: function (dt) { draw(X, dt); }, light: light, boltNow: function (x, z) { var b = bolts[0]; b[0] = x; b[1] = 5 * EX; b[2] = z; b[3] = b[5] = 1; b[4] = 0; }, stop: function () { cancelAnimationFrame(X.raf); } };
+})();
