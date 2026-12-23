@@ -1,0 +1,216 @@
+/*
+ * The home menu and the settings screen (OK on the remote).
+ *
+ * Home: a row of big picture tiles. Left/Right to choose, OK to open, Back to close.
+ * Settings: eight plain groups on the left, their switches on the right.
+ * Only transforms and opacity move here, so it stays smooth on any TV.
+ */
+(function () {
+  'use strict';
+  var X = null, root = null, el = {};
+  var page = '', tiles = [], idx = 0, homeIdx = 0, viewIdx = 0, gi = 0, ri = 0, inPane = false, idle = null;
+  var IMG = (window.DASH_ASSET_BASE || '') + 'img/home/';
+
+  function has(c, n) { return (' ' + c + ' ').indexOf(' ' + n + ' ') >= 0; }
+  function cls(e, n, on) {
+    if (!e) return;
+    var c = e.className;
+    if (on && !has(c, n)) e.className = (c + ' ' + n).replace(/^\s+/, '');
+    if (!on && has(c, n)) e.className = (' ' + c + ' ').replace(' ' + n + ' ', ' ').replace(/^\s+|\s+$/g, '');
+  }
+  function safe(f) { try { return f() || ''; } catch (e) { return ''; } }
+  // the dashboard's own headlines end with "OK > Somewhere": no need for that in here
+  function trim(s) { return String(s || '').replace(/\.?\s*OK > .*$/, '').replace(/<[^>]*>/g, ''); }
+
+  // ------------------------------------------------------------------ what's on offer
+  function homeTiles() {
+    var F = X.F, t = [], m = X.track();
+    if (F.games && window.ARCADE) t.push({ id: 'games', img: 'games', name: 'Games', line: 'Shardfall, Gridstorm, Trivia and more. Phones work as controllers.', go: function () { X.close(); ARCADE.open(); } });
+    if (F.outings && window.OUTINGS) t.push({ id: 'out', img: 'out', name: 'Out & About', line: trim(safe(OUTINGS.headline)) || 'Things to do near home over the next 30 days.', go: function () { X.close(); OUTINGS.open(); } });
+    if (F.stays !== false && window.STAYS) t.push({ id: 'stays', img: 'stays', name: 'Stays & camping', line: trim(safe(STAYS.headline)) || 'Places to stay and camp, with real ratings.', go: function () { X.close(); STAYS.open(); } });
+    if (F.music && m) t.push({ id: 'music', img: 'music', name: 'Now playing', line: m.title + ' by ' + m.artist, go: function () { X.close(); X.music(); } });
+    t.push({ id: 'views', img: 'views', name: 'Views', line: 'Live Earth, the wind, rain radar, tonight\u2019s sky and more.', go: function () { showRail('views'); } });
+    if (window.NETCHECK) t.push({ id: 'net', img: 'net', name: 'Internet check', line: trim(safe(NETCHECK.headline)) || lastSpeed() || 'A quick speed test, with fixes if something is wrong.', go: function () { X.close(); NETCHECK.open(); } });
+    t.push({ id: 'settings', img: 'settings', name: 'Settings', line: 'Your suburb, your team, and what shows on screen.', go: function () { showSettings(); } });
+    return t;
+  }
+  function lastSpeed() {
+    var c = document.getElementById('net-chip');
+    return c && c.style.display !== 'none' && c.querySelector('b') ? c.textContent.replace(/Mbps.*/, 'Mbps').replace(/\s*\u00b7\s*/, ', ') + ' last time it was checked.' : '';
+  }
+  function viewTiles() {
+    var F = X.F, L = X.views(), T = {
+      view: ['Just the view', 'The living sky over the Gold Coast, with nothing in the way.', 'v-view'],
+      earth: ['Live Earth', 'The real planet from space, with today\u2019s clouds.', 'v-earth'],
+      wind: ['The wind', 'The real wind over Queensland and the Coral Sea.', 'v-wind'],
+      radar: ['Rain radar', 'Where the rain is, and where it\u2019s heading.', 'v-radar'],
+      sky: ['Tonight\u2019s sky', 'The stars above your place tonight, with their names.', 'v-sky'],
+      gallery: ['Gallery', 'Famous paintings, full screen.', 'v-gallery'],
+      outspot: ['This week\u2019s pick', 'Something worth leaving the house for.', 'out'],
+      photo: ['Your photos', 'The family photo wall.', 'v-view'],
+      fuel: ['Cheapest fuel', 'The best prices near home right now.', 'stays'],
+      family: ['Family board', 'The shopping list and notes from your phones.', 'settings']
+    }, out = [];
+    for (var i = 0; i < L.length; i++) if (T[L[i]]) (function (id, d) {
+      out.push({ id: id, img: d[2], name: d[0], line: d[1], go: function () { X.close(); X.show(id); } });
+    })(L[i], T[L[i]]);
+    return out;
+  }
+
+  // ------------------------------------------------------------------ settings, in plain words
+  var GROUPS = [
+    ['Your place', [
+      ['_place', 'Home suburb', 'Used for the weather, the stars, planes overhead and things to do. Left or Right to change.'],
+      ['_team', 'NRL team', 'Their games come first, in gold. Left or Right to change.'],
+      ['_bright', 'Brightness', 'Left or Right to change. On the dashboard, Up and Down do the same.'],
+      ['nightMode', 'Night mode', 'A dim clock overnight instead of the full screen.'],
+      ['swapSides', 'Swap sides every hour', 'Moves things around so nothing sits in one spot for too long.'],
+      ['_swap', 'Swap sides now', 'Puts the clock on the other side.']]],
+    ['On the dashboard', [
+      ['clock', 'Clock', 'The big clock and the date.'], ['headlines', 'Headlines', 'One useful line under the clock.'],
+      ['weather', 'Weather', 'Now, the next hours and the next five days.'], ['tempCurve', 'Hourly temperature line', 'Off shows six simple columns instead.'],
+      ['footy', 'Footy', 'NRL and international rugby scores and fixtures.'], ['calendar', 'Calendar', 'What\u2019s coming up this week.'],
+      ['almanac', 'Sun and moon', 'Sunrise, sunset and the moon.'], ['parcels', 'Deliveries', 'Amazon parcels on their way.'],
+      ['surf', 'Surf and tide', 'Swell and tides for your beach.'], ['music', 'Now playing', 'The song, the cover and the words when Spotify is playing.'],
+      ['batteryTile', 'Phone and iPad batteries', 'A ring for each one under the headline.'], ['netTile', 'Internet speed', 'Your latest speed under the date.']]],
+    ['Background', [
+      ['livingSky', 'Living sky', 'The sky behind everything matches the real weather and time.'], ['skyline', 'Gold Coast skyline', 'The towers across the water.'],
+      ['sea', 'Sea', 'The water along the bottom.'], ['nightSky', 'Real stars and space station', 'The true stars for tonight, and the ISS when it passes.'],
+      ['sunbeams', 'Sunbeams', 'Beams through the clouds when the sun is low.'], ['shootingStars', 'Shooting stars', 'The odd one on a clear night.'],
+      ['skyMoments', 'Sunset and sunrise moments', 'The dashboard steps aside for two minutes.'], ['glass', 'Glass cards', 'Off removes the frosted glass behind the words.']]],
+    ['Full-screen views', [
+      ['rotation', 'Show a view now and then', 'A full-screen view for a minute, every few minutes.'], ['earth', 'Live Earth', 'The real planet from space.'],
+      ['wind', 'The wind', 'The real wind over Queensland.'], ['radar', 'Rain radar', 'Comes up by itself when rain is close.'],
+      ['skyScene', 'Tonight\u2019s sky', 'The stars with their names.'], ['gallery', 'Gallery', 'Famous paintings.'],
+      ['outSpot', 'This week\u2019s pick', 'One thing to do, full screen.'], ['photos', 'Photo wall', 'Your own photos.'],
+      ['planes', 'Planes over the house', 'What it is and where it\u2019s going.']]],
+    ['Alerts', [
+      ['rainAlert', 'Rain on the way', 'About 15 minutes before it starts.'], ['heatAlert', 'Very hot day', 'A pop-up when it gets too hot outside.'],
+      ['battery', 'Low battery', 'When a phone or iPad needs charging.'], ['commute', 'Time to leave', 'With live traffic.'],
+      ['netWatch', 'Internet dropouts', 'Notices when the internet goes down. Uses very little data.'], ['staysDeals', 'Holiday deals', 'Real deals from the stays map, in the headlines.'],
+      ['door', 'Front door camera', 'Pops up when someone is there.'], ['chimes', 'Alert sounds', 'Always silent from 10pm to 6am.']]],
+    ['Extras', [
+      ['outings', 'Out & About', 'The 30 day calendar of things to do.'], ['stays', 'Stays & camping', 'The map of places to stay.'],
+      ['brief', 'Morning brief', 'A 45 second start to the day.'], ['family', 'Family board', 'Shopping list and notes from your phones.'],
+      ['fuel', 'Cheapest fuel', 'The best prices near home.'], ['power', 'Power use', 'From smart plugs.']]],
+    ['Games', [
+      ['games', 'Games', 'Everything in the games arcade.'], ['worldquiz', 'Passport Quest', 'The world map game.'], ['mathquest', 'Hatchling Heroes', 'The maths and spelling game.']]],
+    ['Smoothness and data', [
+      ['hqVisuals', 'Best picture quality', 'For the Fire TV Cube. Off uses the lighter look.'], ['motion', 'Smooth movement', 'Cards glide and the clock rolls over.'],
+      ['animIcons', 'Moving weather symbols', 'Off keeps them still.'], ['netAuto', 'Speed check twice a day', 'Uses about 10 MB a day.']]]
+  ];
+
+  // ------------------------------------------------------------------ drawing
+  function build() {
+    root = document.getElementById('menu');
+    root.innerHTML = '<div class="hm-shade"></div>' +
+      '<div class="hm-page hm-rail"><div class="hm-top"><div class="hm-name"></div><div class="hm-line"></div></div><div class="hm-clock"></div>' +
+      '<div class="hm-track"></div><div class="hm-hint"></div></div>' +
+      '<div class="hm-page hm-set"><div class="hs-title">Settings</div><div class="hs-groups"></div><div class="hs-pane"><div class="hs-rows"></div><div class="hs-help"></div></div><div class="hm-hint"></div></div>';
+    var q = function (s) { return root.querySelector(s); };
+    el = { rail: q('.hm-rail'), set: q('.hm-set'), name: q('.hm-name'), line: q('.hm-line'), clock: q('.hm-clock'), track: q('.hm-track'), hint: q('.hm-rail .hm-hint'),
+      groups: q('.hs-groups'), rows: q('.hs-rows'), help: q('.hs-help'), pane: q('.hs-pane'), hint2: q('.hm-set .hm-hint') };
+    // fetch the pictures now, so the first press of OK shows them at once
+    var P = ['games', 'out', 'stays', 'views', 'net', 'settings'];
+    setTimeout(function () { for (var i = 0; i < P.length; i++) { var im = new Image(); im.src = IMG + P[i] + '.webp'; } }, 6000);
+    root.addEventListener('click', function (e) {
+      var t = e.target;
+      while (t && t !== root && !(t.getAttribute && t.getAttribute('data-i'))) t = t.parentNode;
+      if (!t || t === root) return;
+      var i = +t.getAttribute('data-i'), k = t.getAttribute('data-k');
+      if (k === 't') { idx = i; mark(); tiles[i].go(); }
+      else if (k === 'g') { gi = i; ri = 0; inPane = false; drawRows(); }
+      else { ri = i; inPane = true; change(null); }
+    });
+  }
+  function setPage(p) { page = p; cls(el.rail, 'on', p === 'home' || p === 'views'); cls(el.set, 'on', p === 'settings'); }
+
+  function showRail(p) {
+    tiles = p === 'views' ? viewTiles() : homeTiles();
+    idx = Math.min(p === 'views' ? viewIdx : homeIdx, tiles.length - 1);
+    var h = '';
+    for (var i = 0; i < tiles.length; i++) h += '<div class="ht" data-k="t" data-i="' + i + '" style="left:' + i * 296 + 'px"><div class="ht-in" style="background-image:url(' + IMG + tiles[i].img + '.webp)"><div class="ht-n">' + X.esc(tiles[i].name) + '</div></div><div class="ht-off"></div></div>';
+    el.track.innerHTML = h;
+    el.track.className = 'hm-track';
+    el.hint.innerHTML = '<b>\u2039 \u203a</b> choose <b>OK</b> open <b>Back</b> ' + (p === 'views' ? 'home' : 'close');
+    setPage(p); mark();
+    void el.track.offsetWidth;          // start the tiles low, then let them rise into place
+    cls(el.track, 'in', true);
+  }
+  function mark() {
+    var L = el.track.children, n = L.length, w = n * 296 - 24, x = (1920 - w) / 2 - 8;
+    if (w > 1760) x = Math.max(1920 - 80 - w, Math.min(80, 960 - idx * 296 - 136));   // more than fit: the row follows
+    el.track.style.webkitTransform = el.track.style.transform = 'translate3d(' + Math.round(x) + 'px,0,0)';
+    for (var i = 0; i < n; i++) cls(L[i], 'sel', i === idx);
+    var t = tiles[idx];
+    el.name.textContent = t.name; el.line.textContent = t.line;
+    if (page === 'views') viewIdx = idx; else homeIdx = idx;
+  }
+  function showSettings() { gi = 0; ri = 0; inPane = false; setPage('settings'); drawGroups(); drawRows(); }
+  function drawGroups() {
+    var h = '';
+    for (var i = 0; i < GROUPS.length; i++) h += '<div class="hg" data-k="g" data-i="' + i + '">' + X.esc(GROUPS[i][0]) + '</div>';
+    el.groups.innerHTML = h;
+  }
+  function drawRows() {
+    var R = GROUPS[gi][1], h = '';
+    for (var i = 0; i < R.length; i++) {
+      var k = R[i][0], v = X.value(k), note = X.note(k);
+      h += '<div class="hr-row" data-k="r" data-i="' + i + '"><span class="hr-l">' + X.esc(R[i][1]) + (note ? '<small>' + X.esc(note) + '</small>' : '') + '</span>' +
+        (v === true || v === false ? '<span class="hsw' + (v ? ' on' : '') + '"><i></i></span>' : '<span class="hr-v">' + X.esc(v) + '</span>') + '</div>';
+    }
+    el.rows.innerHTML = h;
+    markSet();
+  }
+  function markSet() {
+    var i, G = el.groups.children, R = el.rows.children;
+    for (i = 0; i < G.length; i++) { cls(G[i], 'sel', i === gi && !inPane); cls(G[i], 'cur', i === gi); }
+    for (i = 0; i < R.length; i++) cls(R[i], 'sel', inPane && i === ri);
+    el.help.textContent = inPane ? GROUPS[gi][1][ri][2] : '';
+    el.hint2.innerHTML = inPane ? '<b>OK</b> change <b>Back</b> to the groups' : '<b>\u203a</b> open <b>Back</b> home';
+  }
+  function change(dir) {
+    var k = GROUPS[gi][1][ri][0], v;
+    X.set(k, dir);
+    if (!X.isOpen()) return;
+    v = X.value(k);
+    var row = el.rows.children[ri], sw = row && row.querySelector('.hsw');
+    if (sw && (v === true || v === false)) { cls(sw, 'on', v); markSet(); }    // the switch slides; nothing else is redrawn
+    else drawRows();
+  }
+
+  // ------------------------------------------------------------------ remote
+  function key(k) {
+    poke();
+    var back = k === 10009 || k === 27;
+    if (page === 'settings') {
+      var R = GROUPS[gi][1], val = inPane ? X.value(R[ri][0]) : null;
+      if (!inPane) {
+        if (k === 38 || k === 40) { gi = (gi + (k === 40 ? 1 : GROUPS.length - 1)) % GROUPS.length; ri = 0; drawRows(); }
+        else if (k === 39 || k === 13) { inPane = true; markSet(); }
+        else if (back) showRail('home');
+      } else {
+        if (k === 38 || k === 40) { ri = (ri + (k === 40 ? 1 : R.length - 1)) % R.length; markSet(); }
+        else if (k === 13) change(null);
+        else if (k === 39) { if (typeof val === 'string') change(1); }
+        else if (k === 37) { if (typeof val === 'string' && R[ri][0] !== '_swap') change(-1); else { inPane = false; markSet(); } }
+        else if (back) { inPane = false; markSet(); }
+      }
+      return;
+    }
+    if (k === 37 && idx > 0) { idx--; mark(); }
+    else if (k === 39 && idx < tiles.length - 1) { idx++; mark(); }
+    else if (k === 13) tiles[idx].go();
+    else if (back) { if (page === 'views') showRail('home'); else X.close(); }
+  }
+  // left alone for two minutes, it steps back to the dashboard by itself
+  function poke() { clearTimeout(idle); idle = setTimeout(function () { if (X.isOpen()) X.close(); }, 120000); }
+
+  window.HOME = {
+    init: function (ctx) { X = ctx; build(); },
+    open: function (p) { homeIdx = 0; viewIdx = 0; el.clock.textContent = X.time(); if (p === 'settings') showSettings(); else showRail(p || 'home'); poke(); },
+    closed: function () { clearTimeout(idle); },
+    tick: function () { var t = X.time(); if (el.clock.textContent !== t) el.clock.textContent = t; },
+    key: key, groups: GROUPS, page: function () { return page; }
+  };
+})();
