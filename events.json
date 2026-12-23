@@ -1,7 +1,7 @@
 {
  "v": 1,
  "researched": "2026-12-24",
- "rev": "2026-12-24T0615",
+ "rev": "2026-12-24T0915x",
  "nextResearch": "2026-12-31",
  "note": "Drive times are typical, without holiday traffic. Check the source before you go: dates and prices can change.",
  "events": [
@@ -271,7 +271,8 @@
    "src": "https://brisbanekids.com.au/event/redlands-coast-christmas-trail/",
    "img": "https://brisbanekids.com.au/wp-content/uploads/2025/10/christmas-on-Redlands-Coast-trail.jpg",
    "rt": "r}whD_eqf\\iKx`@io@ha@uQjg@oQ`RagAlXiS~JrEjHcl@lQav@tGoh@bQ_aAhaAw|Ajl@wfAls@}y@nbAqfAvl@qi@vk@yrCtnAq]uRuFuwAvc@oeDabB}b@ku@s[mfAmLkWjHqSpYaf@yNua@~L}j@aFyl@c_A{VuaAsUaT{XckAs]ka@oXgIsFmKk}@bSknArz@s}@`VkgCuGcBbNa`@CRq^kIrE",
-   "drive": 45
+   "drive": 45,
+   "open25": true
   },
   {
    "id": "miami-nye",
@@ -834,7 +835,8 @@
    "why": "A waterfall pouring through a cave roof, lit by thousands of glow worms. December to March is the best season.",
    "src": "https://www.brisbanekids.com.au/gold-coast-glow-worms-natural-bridge/",
    "rt": "r}whD_eqf\\kCeg@|TnA`l@gw@f`@mRf`FwfAnxAmNt}AhDtxAgYfl@cWbyAcjAndCqy@`eBgQps@|Y`ReLlQfd@rg@p[zG`z@sK`u@|BbUp{@xtArKpe@vgAdxAzp@{FfSwMfc@bNfc@ft@~d@vP\\|Xt^kQ`Pt@zNtUnCj`@~h@uDzHzUnQkAdC|Ul]uYvYre@lU}QrZo@|TdBg@zUha@nHlu@sJpf@x`@hJ`W~d@~CzNlQ`q@pPbDb\\`fAf_@du@eVdaB`z@nwAyp@ls@zA~bAe_@tm@pE~e@{YtNlKzQgB~M_P~]cAjk@uVeH_C`EgK",
-   "img": "https://brisbanekids.com.au/wp-content/uploads/2012/03/glow-worms-gold-coast.jpg"
+   "img": "https://brisbanekids.com.au/wp-content/uploads/2012/03/glow-worms-gold-coast.jpg",
+   "open25": true
   },
   {
    "id": "oceanxperience",
