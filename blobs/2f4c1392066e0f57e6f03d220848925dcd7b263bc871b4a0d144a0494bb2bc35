@@ -1,0 +1,170 @@
+{
+ "mu_sf_a": {
+  "len": 32.0,
+  "bpm": 120
+ },
+ "mu_sf_b": {
+  "len": 32.0,
+  "bpm": 120
+ },
+ "mu_tw": {
+  "len": 21.333333,
+  "bpm": 90
+ },
+ "mu_sh": {
+  "len": 15.483878,
+  "bpm": 124
+ },
+ "mu_home": {
+  "len": 20.0,
+  "bpm": 96
+ },
+ "mu_sf_chill": {
+  "len": 23.414626,
+  "bpm": 82
+ },
+ "mu_sf_synth": {
+  "len": 19.2,
+  "bpm": 100
+ },
+ "mu_sf_rock": {
+  "len": 13.714286,
+  "bpm": 140
+ },
+ "mu_sf_dnb": {
+  "len": 22.068957,
+  "bpm": 174
+ },
+ "mu_wq": {
+  "len": 18.461542,
+  "bpm": 104
+ },
+ "mu_hh_home": {
+  "len": 36.923084,
+  "bpm": 104
+ },
+ "mu_hh_run": {
+  "len": 16.551723,
+  "bpm": 116
+ },
+ "mu_hh_boss": {
+  "len": 14.545465,
+  "bpm": 132
+ },
+ "mu_qz_theme": {
+  "len": 15.483878,
+  "bpm": 124
+ },
+ "mu_qz_think": {
+  "len": 19.2,
+  "bpm": 100
+ },
+ "mu_qz_final": {
+  "len": 15.0,
+  "bpm": 128
+ },
+ "mu_gs": {
+  "len": 30.0,
+  "bpm": 128
+ },
+ "mu_gs_hi": {
+  "len": 30.0,
+  "bpm": 128
+ },
+ "mu_gs_boss": {
+  "len": 30.0,
+  "bpm": 128
+ },
+ "mu_gs_boss_hi": {
+  "len": 30.0,
+  "bpm": 128
+ },
+ "mu_bp": {
+  "len": 38.4,
+  "bpm": 100
+ },
+ "mu_bp_hi": {
+  "len": 38.4,
+  "bpm": 100
+ },
+ "mu_tw3": {
+  "len": 43.636372,
+  "bpm": 88
+ },
+ "mu_ir": {
+  "len": 68.571429,
+  "bpm": 84
+ },
+ "mu_ir_hi": {
+  "len": 68.571429,
+  "bpm": 84
+ },
+ "mu_lr_outback": {
+  "len": 50.526316,
+  "bpm": 152
+ },
+ "mu_lr_falls": {
+  "len": 52.60274,
+  "bpm": 146
+ },
+ "mu_lr_beach": {
+  "len": 46.829268,
+  "bpm": 164
+ },
+ "mu_lr_menu": {
+  "len": 33.103448,
+  "bpm": 116
+ },
+ "mu_lr_park": {
+  "len": 49.230769,
+  "bpm": 156
+ },
+ "mu_gl_jungle": {
+  "len": 68.571429,
+  "bpm": 112
+ },
+ "mu_gl_snow": {
+  "len": 73.846154,
+  "bpm": 104
+ },
+ "mu_gl_boss": {
+  "len": 58.181818,
+  "bpm": 132
+ },
+ "mu_gl_sea": {
+  "len": 87.272727,
+  "bpm": 88
+ },
+ "mu_gl_crystal": {
+  "len": 83.478261,
+  "bpm": 92
+ },
+ "mu_gl_home": {
+  "len": 76.8,
+  "bpm": 100
+ },
+ "mu_gl_volcano": {
+  "len": 68.571429,
+  "bpm": 112
+ },
+ "mu_gl_candy": {
+  "len": 60.952381,
+  "bpm": 126
+ },
+ "mu_gl_fly": {
+  "len": 64.0,
+  "bpm": 120
+ },
+ "mu_lr_robo": {
+  "len": 54.857143,
+  "bpm": 140
+ },
+ "mu_lr_dino": {
+  "len": 49.87013,
+  "bpm": 154
+ },
+ "mu_lr_drag": {
+  "len": 44.651163,
+  "bpm": 172
+ }
+}
