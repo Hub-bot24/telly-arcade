@@ -1,0 +1,151 @@
+/*
+ * The words on the main page when the clock stands in the surf (js/coast.js draws the picture).
+ * Date, weather and headline at the top left; the next five days and up to three more things along the bottom.
+ * Everything here is read from what the page already knows. It fetches nothing. Every switch in Settings still counts.
+ * Today's full cards are one press to the Right.
+ */
+(function () {
+  'use strict';
+  var D, C = window.COAST, el = {}, on = false, hideT = null, sleepT = null, paused = false, page = 0, pageAt = 0, sig = '', topSig = '', cards = false, HOUR = 3600000, DAY = 86400000;
+  var DN = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  function $(i) { return document.getElementById(i); }
+  function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+  function cls(e, c, v) { if (v) e.classList.add(c); else e.classList.remove(c); }
+  function F(k) { return D.feature(k); }
+  function txt(e) { return e ? e.textContent.replace(/\s+/g, ' ').replace(/^ | $/g, '') : ''; }
+  function shown(e) { return e && e.style.display !== 'none' && e.innerHTML !== ''; }
+  function day0(d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); }
+  function dayWord(d, now) { var n = Math.round((day0(d) - day0(now)) / DAY); return n === 0 ? 'today' : n === 1 ? 'tomorrow' : n < 7 ? DN[d.getDay()] : d.getDate() + '/' + (d.getMonth() + 1); }
+  function up(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
+
+  // ---- the cells along the bottom: [heading, line under it]
+  function rainCell(now) {
+    var r = D.DATA.rainSeen, w = D.DATA.wx; if (F('rainAlert') && r && r.title) return [r.title, r.sub || ''];
+    if (!w) return null; var h = w.hourly, i, d = w.daily, cc = +w.current.weather_code;
+    if ((cc >= 51 && cc <= 67) || (cc >= 80 && cc <= 82) || cc >= 95) {      // it's on now: when does it ease?
+      for (i = 0; h && i < h.time.length; i++) { var e = D.parseLocal(h.time[i]); if (e > now && (+h.precipitation_probability[i] || 0) < 35) break; }
+      return [cc >= 95 ? 'Storm right now' : 'Raining now', h && i < h.time.length && e - now < 12 * HOUR ? 'easing about ' + D.fmtTime(e, true).replace(':00', '') : 'and more to come'];
+    }
+    if (h) for (i = 0; i < h.time.length; i++) { var t = D.parseLocal(h.time[i]), p = +h.precipitation_probability[i] || 0, st = +h.weather_code[i] >= 95; if (t < now || t - now > 16 * HOUR) continue; if (p >= 40 || st) return [(st ? 'Storm ' : 'Rain ') + (day0(t) > day0(now) ? 'tomorrow' : t.getHours() >= 17 ? 'tonight' : 'today'), 'about ' + D.fmtTime(t, true).replace(':00', '') + ', ' + p + '% chance']; }
+    for (i = 1; i < 3 && i < d.time.length; i++) { var q = +d.precipitation_probability_max[i] || 0, s2 = +d.weather_code[i] >= 95; if (q >= 50) return [(s2 ? 'Storm ' : 'Rain ') + dayWord(D.parseLocal(d.time[i]), now), q + '% chance']; }
+    return ['No rain in sight', 'dry for the next two days'];
+  }
+  function todayCell(now) {
+    var w = D.DATA.wx; if (!w) return null; var d = w.daily, late = d.sunset && now > D.parseLocal(d.sunset[0]) && d.time.length > 1, k = late ? 1 : 0, uv = Math.round(d.uv_index_max[k]) || 0;
+    return [Math.round(d.temperature_2m_max[k]) + '\u00b0 ' + (late ? 'tomorrow' : 'top today'), 'UV ' + uv + (uv >= 11 ? ', extreme' : uv >= 8 ? ', very high' : uv >= 6 ? ', high' : '') + ', wind ' + Math.round(w.current.wind_speed_10m) + ' km/h'];
+  }
+  function surfCell(now) {
+    var s = D.DATA.surf, t = D.DATA.tide, m; if (!s || s.wave == null) return null; m = /and (.*)$/.exec(s.verdict || '');
+    return ['Surf ' + s.wave.toFixed(1) + ' m', (m ? m[1] + ', ' : '') + (t && t.t > now ? (t.high ? 'high' : 'low') + ' tide ' + D.fmtTime(t.t) : txt($('surf-ft')))];
+  }
+  function footyCells(now) {
+    var out = [], A = D.DATA.footy || {}, L = document.querySelectorAll('#footy .league'), n = 0;
+    for (var k in A) if (A.hasOwnProperty(k)) {
+      var a = A[k] || {}, g = a.live, x = a.next, l = L[n++], tm = function (q) { return String(q).replace(/^New Zealand/, 'NZ'); };
+      if (g) out.push([esc(tm(g.home)) + ' ' + g.hs + '\u2013' + g.as + ' ' + esc(tm(g.away)), '<u>Live now</u>, ' + esc(k)]);
+      else if (x && x.date - now < 21 * DAY) { var nm = l && l.querySelector('.next .nm'); out.push([nm ? esc(txt(nm)) : esc(tm(x.home) + ' v ' + tm(x.away)), up(dayWord(x.date, now)) + ' ' + D.fmtTime(x.date, true)]); }
+      else { var r = l && l.querySelector('.game'); if (r) { var T = r.querySelectorAll('.tm'), S = r.querySelectorAll('.sc'); if (T.length > 1 && S.length > 1 && txt(S[0])) out.push([esc(txt(T[0]) + ' ' + txt(S[0]) + '\u2013' + txt(S[1]) + ' ' + txt(T[1])), esc(k) + ' result']); } }
+    }
+    return out;
+  }
+  function parcelCells() {
+    var P = document.querySelectorAll('#parcels .pc'), out = [], i; for (i = 0; i < P.length && i < 2; i++) out.push([esc(txt(P[i].querySelector('.pc-w'))), esc(txt(P[i].querySelector('.pc-i')))]);
+    if (P.length > 2 && out[1]) out[1][1] = 'and ' + (P.length - 2) + ' more on the way'; return out;
+  }
+  function calCells(now) {
+    var L = D.DATA.cal || [], out = []; for (var i = 0; i < L.length && out.length < 2; i++) if (!L[i].past) out.push([esc(L[i].title), up(dayWord(L[i].start, now)) + (L[i].allDay ? '' : ' ' + D.fmtTime(L[i].start, true))]); return out;
+  }
+  function sunCells(now) {
+    var w = D.DATA.wx, out = [], A = window.ASTRO, iss = document.querySelector('#almanac .iss');
+    if (w) { var r = D.parseLocal(w.daily.sunrise[0]), s = D.parseLocal(w.daily.sunset[0]), m = A ? A.moonPhase(now) : null, ml = m ? up(m.name.replace(/ moon$/i, '').toLowerCase()) + ' moon tonight' : '';
+      if (now < r) out.push(['Sunrise ' + D.fmtTime(r), 'this morning']); else if (now < s) out.push(['Sunset ' + D.fmtTime(s), ml]); else out.push(['Sunrise ' + D.fmtTime(w.daily.sunrise[1] ? D.parseLocal(w.daily.sunrise[1]) : new Date(+r + DAY)), ml]); }
+    if (iss) out.push(['Space station', esc(txt(iss.querySelector('b')))]); return out;
+  }
+  // each day is a little glass ball with that day's weather in it, like the big numbers
+  function kind(c) { c = +c; return c >= 95 ? 'storm' : c >= 51 ? (c <= 57 ? 'shower' : 'rain') : c >= 45 ? 'fog' : c === 3 ? 'cloud' : c === 0 ? 'sun' : 'part'; }
+  function ball(code, i) {
+    var k = kind(code), Y = { sun: ['#0a6fd6', '#8fd8ff'], part: ['#1a6fc4', '#a9dcf6'], cloud: ['#4b6b8c', '#b9cbd9'], fog: ['#6d8296', '#d3dde4'], shower: ['#3a6a9c', '#a4c4dc'], rain: ['#27415f', '#7894ad'], storm: ['#17123f', '#5b4bb8'] }[k], b = '';
+    function cl(x, y, z, c, o) { return '<g transform="translate(' + x + ' ' + y + ') scale(' + z + ')" opacity="' + (o || 1) + '" fill="' + c + '"><circle cx="-13" cy="2" r="10"/><circle cy="-5" r="14"/><circle cx="14" cy="1" r="11"/><rect x="-23" width="48" height="12" rx="6"/></g>'; }
+    function sun(x, y, r) { return '<circle cx="' + x + '" cy="' + y + '" r="30" fill="url(#cb-g' + i + ')"/><circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="#ffd95a"/>'; }
+    function wet(a, c) { return a.map(function (q) { return '<path d="M' + q[0] + ' ' + q[1] + 'l-3 11" stroke="' + c + '" stroke-width="2.6" stroke-linecap="round"/>'; }).join(''); }
+    if (k === 'sun') b = sun(50, 40, 14); else if (k === 'part') b = sun(63, 33, 12) + cl(42, 46, .86, '#fff'); else if (k === 'cloud') b = cl(62, 34, .7, '#dfe8ef', .8) + cl(44, 46, .95, '#fff');
+    else if (k === 'fog') b = cl(50, 38, .9, '#fff', .75) + '<path d="M22 56h56M30 64h48" stroke="#fff" stroke-width="4" stroke-linecap="round" opacity=".8"/>';
+    else if (k === 'shower') b = sun(66, 29, 11) + cl(45, 40, .92, '#f3f7fb') + wet([[36, 54], [50, 56]], '#d8f0ff'); else if (k === 'rain') b = cl(50, 36, 1.05, '#e4ebf2') + wet([[34, 52], [46, 55], [58, 52], [69, 55]], '#bfe6ff');
+    else b = cl(50, 33, 1.1, '#8d8bb0') + '<path d="M53 42l-11 17h9l-5 14 16-20h-9l6-11z" fill="#fff3a6"/>' + wet([[32, 50], [70, 50]], '#bcd0ff');
+    return '<svg class="cb" viewBox="0 0 100 100"><defs><linearGradient id="cb-s' + i + '" x2="0" y2="1"><stop stop-color="' + Y[0] + '"/><stop offset=".8" stop-color="' + Y[1] + '"/></linearGradient><radialGradient id="cb-g' + i + '"><stop stop-color="#fff2b0" stop-opacity=".95"/><stop offset="1" stop-color="#ffe48a" stop-opacity="0"/></radialGradient><linearGradient id="cb-w' + i + '" x2="0" y2="1"><stop stop-color="#38d0cf"/><stop offset="1" stop-color="#04537d"/></linearGradient><clipPath id="cb-c' + i + '"><circle cx="50" cy="50" r="45"/></clipPath></defs>' +
+      '<g clip-path="url(#cb-c' + i + ')"><path d="M0 0h100v100H0z" fill="url(#cb-s' + i + ')"/>' + b + '<path d="M0 74q12-6 25 0t25 0t25 0t25 0V100H0z" fill="url(#cb-w' + i + ')"/><path d="M0 74q12-6 25 0t25 0t25 0t25 0" fill="none" stroke="#e8ffff" stroke-width="2" opacity=".85"/></g>' +
+      '<circle cx="50" cy="50" r="46" fill="none" stroke="#fff" stroke-opacity=".85" stroke-width="2.4"/><path d="M17 35a37 37 0 0 1 24-21" stroke="#fff" stroke-width="4.5" stroke-linecap="round" fill="none" opacity=".8"/></svg>';
+  }
+  function days() {
+    var w = D.DATA.wx, d = w && w.daily, h = '', i; if (!d) return '';
+    for (i = 1; i < d.time.length && i < 6; i++) h += '<div class="cd">' + ball(d.weather_code[i], i) + '<p><span>' + DN[D.parseLocal(d.time[i]).getDay()].slice(0, 3) + '</span><b>' + Math.round(d.temperature_2m_max[i]) + '\u00b0</b></p></div>';
+    return h;
+  }
+  // how high the sea stands inside the numbers: 0 at low tide, 1 at high tide
+  function tideNow(now) { var t = F('surf') && D.DATA.tide; if (!t || !t.t || Math.abs(t.t - now) > 13 * HOUR) return .5; var c = Math.cos((t.t - now) / (6.21 * HOUR) * Math.PI) * .5; return t.high ? .5 + c : .5 - c; }
+  function cells(now) {
+    var L = [], add = function (c) { if (c && c[0]) L.push(c); }, all = function (a) { a.forEach(add); }, P = F('parcels') ? parcelCells() : [], wet;
+    if (F('weather')) { wet = rainCell(now); add(wet); }
+    var rest = [F('surf') ? [surfCell(now)] : [], F('footy') ? footyCells(now) : [], P, F('calendar') ? calCells(now) : [], F('weather') ? [todayCell(now)] : [], F('almanac') ? sunCells(now) : []];
+    for (var k = 0; k < 2; k++) rest.forEach(function (r) { add(r[k]); });      // one of each first, then the seconds
+    return L;
+  }
+  function row(list) { return list.map(function (c) { return '<div class="cc"><b>' + c[0] + '</b><i>' + (c[1] || '') + '</i></div>'; }).join(''); }
+  function fit(box) { var B = box.querySelectorAll('.cc b,.cc i'); for (var i = 0; i < B.length; i++) { var e = B[i], base = e.nodeName === 'B' ? 34 : 24, w = e.scrollWidth, m = e.clientWidth; if (w > m + 1) e.style.fontSize = Math.max(base * .68, Math.floor(base * m / w)) + 'px'; } }
+
+  function strip(force) {
+    var now = new Date(), t = Date.now(), dh = F('weather') ? days() : '', L = cells(now), per = dh ? 3 : 4, pages = Math.max(1, Math.ceil(L.length / per));
+    if (t - pageAt > 13000 && pages > 1) { page++; pageAt = t; } page %= pages;
+    var from = Math.min(page * per, Math.max(0, L.length - per)), now3 = L.slice(from, from + per), h = row(now3), any = !!(dh || h);
+    el.strip.style.display = any ? '' : 'none'; C.strip = any && F('glass'); cls(el.strip, 'bare', !F('glass'));
+    if (el.dh !== dh) { el.dh = dh; el.days.innerHTML = dh; el.days.style.display = dh ? '' : 'none'; }
+    var dots = ''; if (pages > 1) for (var i = 0; i < pages; i++) dots += '<i' + (i === page ? ' class="on"' : '') + '></i>'; if (el.dots.innerHTML !== dots) el.dots.innerHTML = dots;
+    if (h === sig) return; sig = h;
+    if (force || !F('motion')) { el.cells.innerHTML = h; fit(el.cells); return; }
+    cls(el.cells, 'swap', true); setTimeout(function () { el.cells.innerHTML = h; fit(el.cells); cls(el.cells, 'swap', false); }, 420);
+  }
+  function top() {
+    var w = D.DATA.wx, now = new Date(), line = '', c = w && w.current, h = '';
+    if (F('weather') && c) { var late = now > D.parseLocal(w.daily.sunset[0]); line = txt($('wx-desc')) + ', feels like ' + Math.round(c.apparent_temperature) + '\u00b0'; if (late) line += ', ' + Math.round(w.daily.temperature_2m_min[Math.min(1, w.daily.time.length - 1)]) + '\u00b0 overnight'; }
+    if (F('clock')) h += '<div class="cu-d">' + esc(txt($('clock-date'))) + '</div>';
+    if (line) h += '<div class="cu-w">' + esc(line) + '</div>';
+    if (F('headlines') && $('headline').innerHTML) h += '<div class="cu-h">' + $('headline').innerHTML + '</div>';
+    if (h !== topSig) { topSig = h; el.top.innerHTML = h; }
+    var b = $('hero-devs'), n = $('net-chip'), x = (F('batteryTile') && shown(b) ? '<div class="devs">' + b.innerHTML + '</div>' : '') + (shown(n) ? '<div class="netchip">' + n.innerHTML + '</div>' : '');
+    if (x !== el.dv) { el.dv = x; el.dev.innerHTML = x; }
+  }
+  function tick(force) {
+    decide(); if (!on && !force) return;
+    var s = txt($('clock-time')), now = new Date(), w = D.DATA.wx;
+    C.clock = F('clock'); C.still = !F('motion') && !window.DASH_FILM; if (/\d:\d\d/.test(s)) C.time(s);
+    if (now.getSeconds() >= 40) { var q = new Date(+now + 60000), hh = q.getHours(), m = q.getMinutes(), h24 = s.length === 5 && s.charAt(0) === '0' || !txt($('clock-ampm')); C.warm((h24 ? (hh < 10 ? '0' : '') + hh : hh % 12 || 12) + ':' + (m < 10 ? '0' : '') + m); }
+    C.tide(tideNow(now)); C.temp(F('weather') && w && w.current ? Math.round(w.current.temperature_2m) + '\u00b0' : null);
+    top(); if (force || now.getSeconds() % 3 === 0) strip(force);
+  }
+  // ---- when it's on screen
+  function decide() {
+    var b = document.body.classList, y = F('coast') && F('livingSky') && !cards && !paused && !b.contains('not-dash') && !b.contains('night') && window.SKY && SKY.hq();
+    if (y && !C.ok) { if (el.bad || !C.init($('sky'))) { el.bad = true; y = false; } else { C.setStrip({ x: 68, y: 862, w: 1784, h: 172 }); } }
+    if (y && !el.up) { el.up = true; clearTimeout(hideT); C.show(true); tick(true); }
+    else if (!y && el.up) {                                     // the usual sky wakes up first, then this fades off it
+      el.up = false; clearTimeout(sleepT); if (window.SKYGL && !paused) SKYGL.rouse(); cls(document.body, 'coast', on = false);
+      hideT = setTimeout(function () { C.show(false); }, paused ? 0 : 1100);
+    }
+    if (y && C.ready() && !on) { cls(document.body, 'coast', on = true); clearTimeout(sleepT); sleepT = setTimeout(function () { if (C.covering() && window.SKYGL) SKYGL.sleep(); }, 9000); }
+  }
+  window.COASTPAGE = {
+    start: function () {
+      D = window.DASHU; if (!C || !D || !window.SKY || !SKY.hq()) return;
+      var u = document.createElement('div'); u.id = 'coast-ui'; u.innerHTML = '<div class="cu-top"></div><div class="cu-dev"></div><div class="cu-strip"><div class="cu-days"></div><div class="cu-cells"></div><div class="cu-dots"></div></div>';
+      $('layout').appendChild(u); el.top = u.children[0]; el.dev = u.children[1]; el.strip = u.children[2]; el.days = el.strip.children[0]; el.cells = el.strip.children[1]; el.dots = el.strip.children[2];
+      // whatever the sky is told, this is told too
+      var dr = SKY.drift, cm = SKY.calm, ps = SKY.pause;
+      SKY.drift = function (x, y, s) { dr(x, y, s); C.drift(x, y, s); }; SKY.calm = function (c) { cm(c); C.calm = !!c; };
+      SKY.pause = function (p) { ps(p); paused = !!p; decide(); if (p) setTimeout(function () { if (paused) C.sleep(); }, 3000); };
+      pageAt = Date.now(); setInterval(tick, 1000); tick();
+    },
+    apply: function () { if (el.top) { sig = topSig = ''; tick(true); } },
+    cards: function (v) { if (v === undefined) return cards; if (cards !== !!v) { cards = !!v; if (el.top) decide(); } },
+    usable: function () { return !!el.top && F('coast') && F('livingSky') && !el.bad; }
+  };
+})();

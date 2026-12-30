@@ -1,0 +1,48 @@
+/* Queensland time, whatever the box is set to.
+ * The Cube came set to Sydney time, so in summer every clock on the page ran an hour fast.
+ * Queensland is always UTC+10 (no daylight saving). The forecasts, tides and event times all arrive as
+ * Queensland times already, so the only thing to fix is what the page thinks "local" is. This makes every
+ * local Date call mean Queensland, always, so it is the same on a box set to Sydney, Brisbane or anywhere.
+ * Real moments (Date.now, getTime, UTC calls) are untouched. Load this before anything that uses a Date. */
+(function () {
+  var N = Date, P = N.prototype, OFF = 10 * 3600000, TZ = 'Australia/Brisbane', i;
+  if (N.qld) return;
+  var FIELDS = ['FullYear', 'Month', 'Date', 'Day', 'Hours', 'Minutes', 'Seconds', 'Milliseconds'], own = {};
+  FIELDS.forEach(function (f) { own[f] = P['get' + f]; });
+  var DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  function p2(n) { return (n < 10 ? '0' : '') + n; }
+  function put(name, fn) { Object.defineProperty(P, name, { value: fn, writable: true, configurable: true, enumerable: false }); }
+  // text with no zone in it means Queensland time (a bare 2026-12-30 stays UTC, as the standard says)
+  function parse(s) {
+    var t = N.parse(s);
+    if (typeof s !== 'string' || isNaN(t) || /^\s*\d{4}(-\d{2}){0,2}\s*$/.test(s) || /(Z|GMT|UTC?|[+-]\d{2}:?\d{2})(\s*\([^)]*\))?\s*$/i.test(s)) return t;
+    return N.parse(s + (/^\s*\d{4}-\d{2}-\d{2}T/.test(s) ? '+10:00' : ' GMT+1000'));
+  }
+  function Q(a, b, c, d, e, f, g) {
+    if (!(this instanceof Q)) return new N().toString();
+    var n = arguments.length;
+    if (n === 0) return new N();
+    if (n === 1) { if (a instanceof N) return new N(a.getTime()); return typeof a === 'string' ? new N(parse(a)) : new N(a); }
+    return new N(N.UTC(a, b, n > 2 ? c : 1, n > 3 ? d : 0, n > 4 ? e : 0, n > 5 ? f : 0, n > 6 ? g : 0) - OFF);
+  }
+  Q.prototype = P; Q.UTC = N.UTC; Q.parse = parse; Q.now = function () { return N.now(); }; Q.qld = true;
+  FIELDS.forEach(function (f) {
+    var g = P['getUTC' + f], s = P['setUTC' + f];
+    put('get' + f, function () { return g.call(new N(this.getTime() + OFF)); });
+    if (s) put('set' + f, function () { var t = new N((isNaN(this.getTime()) && f === 'FullYear' ? 0 : this.getTime() + OFF)); s.apply(t, arguments); return this.setTime(t.getTime() - OFF); });
+  });
+  put('getTimezoneOffset', function () { return isNaN(this.getTime()) ? NaN : -600; });
+  put('toDateString', function () { return isNaN(this.getTime()) ? 'Invalid Date' : DAYS[this.getDay()] + ' ' + MON[this.getMonth()] + ' ' + p2(this.getDate()) + ' ' + this.getFullYear(); });
+  put('toTimeString', function () { return isNaN(this.getTime()) ? 'Invalid Date' : p2(this.getHours()) + ':' + p2(this.getMinutes()) + ':' + p2(this.getSeconds()) + ' GMT+1000 (Australian Eastern Standard Time)'; });
+  put('toString', function () { return isNaN(this.getTime()) ? 'Invalid Date' : this.toDateString() + ' ' + this.toTimeString(); });
+  ['toLocaleString', 'toLocaleDateString', 'toLocaleTimeString'].forEach(function (k) {
+    var was = P[k];
+    put(k, function (loc, o) {
+      var q = {}, x; for (x in o || {}) q[x] = o[x];
+      if (!q.timeZone) q.timeZone = TZ;
+      try { return was.call(this, loc, q); } catch (e) { return was.call(this, loc, o); }
+    });
+  });
+  put('constructor', Q);
+  window.Date = Q;
+})();
