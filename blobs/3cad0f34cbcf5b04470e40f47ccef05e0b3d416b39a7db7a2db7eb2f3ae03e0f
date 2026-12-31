@@ -1,0 +1,180 @@
+/*
+ * The rain map as the main page: the map is the page, and the time, the day's answer, the days ahead,
+ * bin night and the rest sit on it. js/rainmap.js draws the map; this writes the words. It fetches nothing itself.
+ */
+(function () {
+  'use strict';
+  var el = null, sig = {};
+  function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+  function put(q, h) { var e = el.querySelector(q); if (e && sig[q] !== h) { sig[q] = h; e.innerHTML = h; } }
+  var DN = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'], MN = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  function binSvg(cols) { return '<svg viewBox="0 0 ' + (cols.length * 34 + 4) + ' 46">' + cols.map(function (c, i) { var x = i * 34 + 4; return '<g transform="translate(' + x + ' 0)"><rect x="3" y="12" width="22" height="28" rx="3" fill="#2f3a48"/><rect x="0" y="6" width="28" height="8" rx="3" fill="' + c + '"/><circle cx="7" cy="42" r="3.4" fill="#141a22"/><circle cx="21" cy="42" r="3.4" fill="#141a22"/></g>'; }).join('') + '</svg>'; }
+  // bins: {day: 0-6 (the truck's weekday), recycle: 'YYYY-MM-DD' (any pick-up day that was a yellow-lid week)}
+  function bins(B, now) {
+    var dw = !B || B.day == null || B.day === '' ? -1 : typeof B.day === 'number' ? B.day : ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'].indexOf(String(B.day).toLowerCase());
+    if (!(dw >= 0 && dw <= 6)) return null; B = { day: dw, recycle: B.recycle || B.recyclingWeekOf || '' };     // settings.js writes it as { day: 'thursday', recyclingWeekOf: 'YYYY-MM-DD' }
+    var d = new Date(now.getFullYear(), now.getMonth(), now.getDate()), add = (B.day - d.getDay() + 7) % 7;
+    if (add === 0 && now.getHours() >= 9) add = 7;                       // the truck has been
+    var pick = new Date(d.getFullYear(), d.getMonth(), d.getDate() + add), r = /^\d{4}-\d\d-\d\d$/.test(B.recycle) ? new Date(B.recycle + 'T00:00:00') : null;
+    var yel = r ? ((Math.round((pick - r) / 6048e5) % 2) + 2) % 2 === 0 : null, cols = ['#d8343a'].concat(yel === null ? [] : [yel ? '#f2c200' : '#3aa655']);
+    var when = add === 0 ? 'this morning' : add === 1 ? 'tonight' : DN[(pick.getDay() + 6) % 7].slice(0, 3) + ' night';
+    return { t: add <= 1 ? 'Bins out ' + when : 'Bins out ' + when, s: 'Red' + (yel === null ? '' : yel ? ' and yellow' : ' and green'), svg: binSvg(cols), hot: add <= 1 };
+  }
+  function sunset(lat, lon, now) {                                       // good to a couple of minutes; used when the weather feed has none
+    var n = Math.floor((Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) - Date.UTC(now.getFullYear(), 0, 0)) / 864e5), R = Math.PI / 180;
+    var g = 2 * Math.PI / 365 * (n - 1), dec = 0.006918 - 0.399912 * Math.cos(g) + 0.070257 * Math.sin(g) - 0.006758 * Math.cos(2 * g) + 0.000907 * Math.sin(2 * g);
+    var eq = 229.18 * (0.000075 + 0.001868 * Math.cos(g) - 0.032077 * Math.sin(g) - 0.014615 * Math.cos(2 * g) - 0.040849 * Math.sin(2 * g));
+    var ha = Math.acos(Math.cos(90.833 * R) / (Math.cos(lat * R) * Math.cos(dec)) - Math.tan(lat * R) * Math.tan(dec)) / R, m = 720 - 4 * (lon - ha) - eq + 600;   // minutes after midnight, Queensland time
+    m = Math.round(m); var h = Math.floor(m / 60); return (h % 12 || 12) + ':' + ('0' + (m % 60)).slice(-2) + (h < 12 ? 'am' : 'pm');
+  }
+  // a glass ball with that weather in it (the look of the day strip liked before): k = clear|cloud|shower|rain|storm, night = after dark
+  var BN = 0;
+  function ball(k, night) {
+    var i = ++BN, Y = night ? { clear: ['#0b1440', '#2b3f8f'], cloud: ['#141a3a', '#3a4a78'], shower: ['#121a40', '#34508c'], rain: ['#0e1632', '#2c4270'], storm: ['#120c34', '#4a3aa6'] }[k] : { clear: ['#0a6fd6', '#8fd8ff'], cloud: ['#4b6b8c', '#b9cbd9'], shower: ['#3a6a9c', '#a4c4dc'], rain: ['#27415f', '#7894ad'], storm: ['#17123f', '#5b4bb8'] }[k], b = '';
+    function cl(x, y, z, c, o) { return '<g class="mb-cl"><g transform="translate(' + x + ' ' + y + ') scale(' + z + ')" opacity="' + (o || 1) + '" fill="' + c + '"><circle cx="-13" cy="2" r="10"/><circle cy="-5" r="14"/><circle cx="14" cy="1" r="11"/><rect x="-23" width="48" height="12" rx="6"/></g></g>'; }
+    function sun(x, y, r) { return night ? '<circle cx="' + x + '" cy="' + y + '" r="' + (r + 12) + '" fill="url(#mb-g' + i + ')"/><circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="#f4f1dc"/><circle cx="' + (x + r * 0.45) + '" cy="' + (y - r * 0.3) + '" r="' + (r * 0.86) + '" fill="' + Y[0] + '"/>' : '<circle cx="' + x + '" cy="' + y + '" r="' + (r + 16) + '" fill="url(#mb-g' + i + ')"/><circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="#ffd95a"/>'; }
+    function wet(a, c) { return a.map(function (q, n) { return '<path class="mb-wet" style="-webkit-animation-delay:-' + (n * 0.23).toFixed(2) + 's;animation-delay:-' + (n * 0.23).toFixed(2) + 's" d="M' + q[0] + ' ' + q[1] + 'l-4 13" stroke="' + c + '" stroke-width="3.4" stroke-linecap="round"/>'; }).join(''); }
+    var star = night ? '<g class="mb-star" fill="#fff" opacity=".8"><circle cx="24" cy="30" r="1.3"/><circle cx="76" cy="22" r="1.1"/><circle cx="34" cy="16" r="1"/><circle cx="82" cy="44" r="1.2"/></g>' : '', cw = night ? '#aeb8d6' : '#fff';
+    if (k === 'clear') b = star + sun(50, 44, night ? 17 : 19); else if (k === 'cloud') b = sun(66, 32, 12) + cl(46, 50, 1.15, cw);
+    else if (k === 'shower') b = sun(68, 28, 12) + cl(46, 42, 1.1, night ? '#a6b2d2' : '#f3f7fb') + wet([[34, 60], [48, 63], [62, 60]], '#cfeaff');
+    else if (k === 'rain') b = cl(50, 38, 1.3, night ? '#8f9cc0' : '#e4ebf2') + wet([[30, 58], [43, 62], [56, 58], [69, 62]], '#bfe6ff');
+    else b = cl(50, 34, 1.3, '#8d8bb0') + '<path class="mb-bolt" d="M55 46l-13 20h10l-6 17 19-24h-10l7-13z" fill="#fff3a6"/>' + wet([[28, 56], [74, 56]], '#bcd0ff');
+    return '<svg class="mp-ball" viewBox="0 0 100 100"><defs><linearGradient id="mb-s' + i + '" x2="0" y2="1"><stop stop-color="' + Y[0] + '"/><stop offset=".9" stop-color="' + Y[1] + '"/></linearGradient><radialGradient id="mb-g' + i + '"><stop stop-color="' + (night ? '#dfe6ff' : '#fff2b0') + '" stop-opacity=".9"/><stop offset="1" stop-color="' + (night ? '#dfe6ff' : '#ffe48a') + '" stop-opacity="0"/></radialGradient><radialGradient id="mb-h' + i + '" cx=".35" cy=".25" r=".9"><stop stop-color="#fff" stop-opacity=".0"/><stop offset=".75" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#001" stop-opacity=".28"/></radialGradient><clipPath id="mb-c' + i + '"><circle cx="50" cy="50" r="46"/></clipPath></defs>' +
+      '<g clip-path="url(#mb-c' + i + ')"><path d="M0 0h100v100H0z" fill="url(#mb-s' + i + ')"/>' + b + '<path d="M0 0h100v100H0z" fill="url(#mb-h' + i + ')"/></g>' +
+      '<circle cx="50" cy="50" r="46.5" fill="none" stroke="#fff" stroke-opacity=".9" stroke-width="2.6"/><path d="M16 36a37 37 0 0 1 25-22" stroke="#fff" stroke-width="5" stroke-linecap="round" fill="none" opacity=".75"/></svg>';
+  }
+  function isDark(t) { var d = new Date(t), h = d.getHours() + d.getMinutes() / 60; return h < 5.5 || h >= 18.75; }
+  function kindOf(h) { return h.p >= 0.5 ? (h.mm >= 6 ? 'storm' : h.mm >= 1.5 ? 'rain' : 'shower') : h.p >= 0.3 ? 'cloud' : 'clear'; }
+  var WORD = { clear: 'Dry', cloud: 'Cloudy', shower: 'Showers', rain: 'Rain', storm: 'Storm' };
+  function lab(t, now) { var d = new Date(t), h = d.getHours(), n = new Date(now); return (d.getDate() !== n.getDate() && h >= 6 ? DN[d.getDay()].slice(0, 3) + ' ' : '') + (h % 12 || 12) + (h < 12 ? 'am' : 'pm'); }
+  // three pictures: now, the next change, and later.  hs = the plan's hours [{t, p, mm}]
+  function story(hs, now, temp) {
+    if (!hs || !hs.length) return []; var wet = function (h) { return h.p >= 0.5; }, a = hs[0], i, bi = -1, ci = -1;
+    for (i = 1; i < hs.length; i++) if (wet(hs[i]) !== wet(a)) { bi = i; break; }
+    if (bi < 0) bi = Math.min(hs.length - 1, 4);
+    for (i = bi + 3; i < hs.length; i++) if (wet(hs[i]) !== wet(hs[bi])) { ci = i; break; }
+    if (ci < 0) ci = Math.min(hs.length - 1, Math.max(bi + 4, 8));
+    var T = [{ l: 'Now', h: a, w: temp != null && !wet(a) ? temp + '°' : WORD[kindOf(a)] }, { l: (wet(hs[bi]) === wet(a) ? '' : 'From ') + lab(hs[bi].t, now), h: hs[bi] }], last = hs[ci]; if (ci > bi) T.push({ l: (wet(last) === wet(hs[bi]) ? '' : 'From ') + lab(last.t, now), h: last });
+    return T.map(function (x) { var k = kindOf(x.h); return { l: x.l, w: x.w || WORD[k], svg: ball(k, isDark(x.h.t)), wet: wet(x.h) }; });
+  }
+  function dayPic(d) { var k = !d.wet && !d.agree ? 'clear' : d.agree * 2 > d.tot ? (d.mm >= 15 ? 'rain' : 'shower') : 'cloud'; return { far: !!d.far, name: d.name.slice(0, 3), w: k === 'clear' ? 'Dry' : k === 'cloud' ? 'Maybe rain' : k === 'rain' ? 'Rain' : 'Showers', svg: ball(k, false), wet: k !== 'clear' && k !== 'cloud' }; }
+  function dur(min) { var h = Math.floor(min / 60), m = Math.round(min % 60); return (h ? h + ' h ' : '') + m + ' min'; }
+  // ---- live on the main page
+  var D, on = false, paused = false, bad = false, host = null, page = 0, pageAt = 0, tiltNow = null;
+  function $(i) { return document.getElementById(i); }
+  function F(k) { return D.feature(k); }
+  function tx(e) { return e ? e.textContent.replace(/\s+/g, ' ').replace(/^ | $/g, '') : ''; }
+  function want() { return !!D && !bad && F('mapHome') && window.SKY && SKY.hq() && window.RAINMAP; }
+  // how long this screen has been on today (counted here, while the page is showing)
+  function screenTime(add) {
+    var now = new Date(), k = now.getFullYear() + '-' + (now.getMonth() + 1) + '-' + now.getDate(), o;
+    try { o = JSON.parse(localStorage.getItem('dash.screen') || 'null'); } catch (e) { }
+    if (!o || o.d !== k) o = { d: k, s: 0 }; if (add && !document.hidden) { o.s += add; try { localStorage.setItem('dash.screen', JSON.stringify(o)); } catch (e) { } } return o.s;
+  }
+  function cellsNow(now) {
+    var L = [], b = F('bins') ? bins((window.DASH_SETTINGS || {}).bins, now) : null, st = screenTime(0);
+    if (b && b.hot) L.push(b);
+    if (window.COASTPAGE && COASTPAGE.list) COASTPAGE.list().slice(1).forEach(function (c) { L.push({ t: c[0], s: c[1], raw: true }); });
+    else if (now.getHours() < 18) L.push({ t: 'Sunset ' + sunset(((window.DASH_SETTINGS || {}).weather || {}).lat || -27.8167, ((window.DASH_SETTINGS || {}).weather || {}).lon || 153.2833, now), s: '' });
+    if (b && !b.hot) L.splice(Math.min(1, L.length), 0, b);
+    return L;
+  }
+  // ---- the house strip: everything else the house needs to know, as small pictures with short words. Only things with something to say.
+  function ic(d, f) { return '<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">' + d + '</svg>'; }
+  var IC = { screen: ic('<rect x="3" y="5" width="26" height="17" rx="3"/><path d="M11 27h10"/>'), net: ic('<path d="M4 13a17 17 0 0 1 24 0M8.500 18a11 11 0 0 1 15 0M13 23a4.500 4.500 0 0 1 6 0"/><circle cx="16" cy="26.500" r="1" fill="currentColor"/>'),
+    batt: ic('<rect x="3" y="9" width="23" height="14" rx="3"/><path d="M29 14v4"/><path d="M7 13v6M11 13v6" stroke-width="3"/>'), box: ic('<path d="M4 10l12-6 12 6v12l-12 6-12-6zM4 10l12 6 12-6M16 16v12"/>'),
+    cal: ic('<rect x="4" y="6" width="24" height="22" rx="3"/><path d="M4 13h24M10 3v6M22 3v6"/>'), footy: ic('<ellipse cx="16" cy="16" rx="13" ry="8" transform="rotate(-35 16 16)"/><path d="M12 20l8-8M13.500 15.500l3 3M16 13l3 3"/>'),
+    wave: ic('<path d="M2 20c4 0 4-4 8-4s4 4 8 4 4-4 8-4 3 2 4 3M2 27c4 0 4-4 8-4s4 4 8 4 4-4 8-4 3 2 4 3M6 12c2-6 9-8 14-5-4 0-6 2-6 5"/>'),
+    sun: ic('<circle cx="16" cy="19" r="6"/><path d="M2 27h28M16 6v4M5 12l3 3M27 12l-3 3"/>') };
+  function raw(c, k) { return c && c[0] ? { t: c[0], s: c[1] || '', raw: true, svg: IC[k] } : null; }
+  function tilesNow(now) {
+    var L = [], hot = [], put = function (t) { if (t && t.t) (t.hot ? hot : L).push(t); }, st = screenTime(0), P = window.COASTPAGE && COASTPAGE.parts ? COASTPAGE.parts() : {}, i;
+    if (F('bins')) put(bins((window.DASH_SETTINGS || {}).bins, now));
+    if (F('screenTime')) put({ t: dur(Math.max(1, st / 60)), s: 'TV on today', svg: IC.screen });
+    // internet at the TV (the Cube is on a cable, so this is the line into the house, not the Wi-Fi in a room): the last Internet check
+    var net = { t: 'Internet', s: 'not tested yet', svg: IC.net };
+    try { var nh = window.NETCHECK && NETCHECK.headline && NETCHECK.headline(), nr = null, nhist = JSON.parse(localStorage.getItem('net.hist') || '[]'); for (var ni = nhist.length - 1; ni >= 0 && !nr; ni--) if (nhist[ni].d && nhist[ni].v === 2) nr = { down: nhist[ni].d, t: nhist[ni].t };   // the Internet check's own list: it already runs one quick test a day while this screen is showing
+      if (nh) net = { t: /^No internet/.test(nh) ? 'No internet' : 'Internet dropping out', s: 'OK, then Internet check', svg: IC.net, hot: true };
+      else if (nr && nr.down && nr.t) { var ago = Math.floor((Date.now() - nr.t) / 864e5); net = { t: Math.round(nr.down) + ' Mbps', s: 'internet, ' + (ago < 1 ? 'tested today' : ago < 2 ? 'tested yesterday' : 'tested ' + ago + ' days ago'), svg: IC.net }; } } catch (e) { }
+    if (F('netTile')) put(net);
+    // the iPad's battery, as it last told the TV (nothing is made up: until it is set up, the place says so)
+    if (F('battery') || F('batteryTile')) { var BT = window.DASH_BATT || {}, lim = ((window.DASH_SETTINGS || {}).battery || {}).plugInBelow || 20, pick = function (re) { var o = null; for (var bk in BT) if (BT.hasOwnProperty(bk) && re.test(BT[bk].name || bk) && Date.now() - BT[bk].at < 864e5 && (!o || BT[bk].at > o.at)) o = BT[bk]; return o; },
+        tile = function (d, nm) { var low = d.lvl != null && d.lvl <= lim && !d.charging; return { t: nm + ' ' + (d.lvl == null ? '' : d.lvl + '%'), s: d.charging ? 'charging' : low ? 'plug it in' : 'battery', svg: IC.batt, hot: low }; }, pad = pick(/ipad/i), ph = pick(/phone/i);
+      L.push(pad ? tile(pad, 'iPad') : { t: 'iPad', s: 'battery not set up yet', svg: IC.batt }); if (ph) L.push(tile(ph, 'iPhone')); }
+    put(raw(P.parcel, 'box')); put(raw(P.cal, 'cal')); put(raw(P.footy, 'footy')); put(raw(P.surf, 'wave')); if (P.sun) P.sun = [P.sun[0], String(P.sun[1] || '').replace(/ tonight$/, '')]; put(raw(P.sun, 'sun'));
+    if (!P.sun && now.getHours() < 18) put({ t: 'Sunset ' + sunset(((window.DASH_SETTINGS || {}).weather || {}).lat || -27.8167, ((window.DASH_SETTINGS || {}).weather || {}).lon || 153.2833, now), s: '', svg: IC.sun });
+    L = hot.concat(L); L.sort(function (a, b) { return (b.hot ? 1 : 0) - (a.hot ? 1 : 0); }); if (L.length > 6) { var rest = L.slice(5), k = Math.floor(Date.now() / 12000) % rest.length; L = L.slice(0, 5).concat([rest[k]]); }   // six places; the sixth takes turns
+    return L;
+  }
+  var stK = '', stV = [], dyK = '', dyV = [];                 // the pictures are only rebuilt when what they say changes
+  function stSig(pl, now, temp) { var k = JSON.stringify([(pl.hs || []).map(function (h) { return [h.t, kindOf(h)]; }), temp, isDark(+now)]); if (k !== stK) { stK = k; stV = story(pl.hsx || pl.hs, +now, temp); } return stV; }
+  function dySig(pl) { var k = JSON.stringify(pl.days || []); if (k !== dyK) { dyK = k; dyV = (pl.days || []).map(dayPic); } return dyV; }
+  function tick() {
+    if (D) screenTime(1); decide(); if (!on) return;
+    var now = new Date(), x = RAINMAP.state(), w = D.DATA.wx, c = w && w.current, pl = RAINMAP.plan() || {}, L = cellsNow(now), per = 2, pages = Math.max(1, Math.ceil(L.length / per));
+    if (Date.now() - pageAt > 13000) { page++; pageAt = Date.now(); } page %= pages;
+    var night = !!(x && /\bnight\b/.test(x.el.className)), cn = 'mp mp-' + (tiltNow ? 'tilt' : night ? 'night' : 'day') + (night ? ' dark' : '') + (F('mapOne') ? ' mp-one' : ''); if (el.className !== cn) el.className = cn;
+    MAPPAGE.set({ time: tx($('clock-time')), ap: tx($('clock-ampm')), date: tx($('clock-date')),
+      temp: F('weather') && c ? Math.round(c.temperature_2m) : null, line: F('weather') && c ? tx($('wx-desc')) + ', feels like ' + Math.round(c.apparent_temperature) + '°' : '',
+      screen: !F('mapOne') && F('screenTime') && screenTime(0) >= 60 ? dur(screenTime(0) / 60) : '', radarAge: x && x.st ? (Date.now() - x.st.now) / 60000 : null, ans: pl.t || '', sub: pl.s || '', story: stSig(pl, now, (function () { var u = x && x.labs && x.labs.querySelector('.rm-home u'), v = u ? parseInt(u.textContent, 10) : NaN; return !isNaN(v) ? v : F('weather') && c ? Math.round(c.temperature_2m) : null; })())   /* the same number as in the home circle on the map */, days: (function (A) { var n = Math.ceil(A.length / 3) || 1, k = Math.floor(Date.now() / 12000) % n; return A.slice(k * 3, k * 3 + 3); })(dySig(pl)), daysNote: '', cells: F('mapOne') ? [] : L.slice(page * per, page * per + per), tiles: F('mapOne') ? tilesNow(now) : null });
+  }
+  function decide() {
+    var b = document.body.classList, cards = window.COASTPAGE && COASTPAGE.cards(), y = want() && !cards && !paused && !b.contains('not-dash'), tilt = false;   // the tilted view is parked: the flat map was chosen (Dec 31)
+    var cur = RAINMAP.state(); if (on && !(cur && cur.opt && cur.opt.home)) shut();      // another view took the map over while we weren't looking
+    if (y && on && tilt !== tiltNow) shut();
+    if (on && cur && cur.opt) { cur.opt.loop = F('mapOne') && F('mapLoop'); var hc = 'rm-hud' + (F('mapOne') ? ' one' : ''); if (cur.hud.className !== hc) cur.hud.className = hc; }
+    if (y && !on) {
+      if (!host) { host = document.createElement('div'); host.id = 'map-home'; $('layout').appendChild(host); }
+      tiltNow = tilt; if (!RAINMAP.open(host, function () { bad = true; shut(); }, { home: true, tilt: tilt, loop: F('mapOne') && F('mapLoop') })) { bad = true; return; }
+      MAPPAGE.mount(host, tilt ? 'tilt' : 'day'); on = true; b.add('maphome'); pageAt = Date.now(); setTimeout(function () { if (on && window.SKYGL && SKYGL.sleep) SKYGL.sleep(); }, 4000);
+    } else if (!y && on) shut();
+  }
+  function shut() {
+    on = false; document.body.classList.remove('maphome'); var x = RAINMAP.state(); if (x && x.opt && x.opt.home) RAINMAP.close();
+    if (el && el.parentNode) el.parentNode.removeChild(el); el = null; if (window.SKYGL && SKYGL.rouse && !paused) SKYGL.rouse();
+  }
+  // Up on the remote: how far ahead the map plays (12 hours, 1 day, 2 days; back to 12 hours by itself after three minutes). Down: the 3D weather.
+  var backT = null;
+  function key(k) {
+    if (!on || (k !== 38 && k !== 40) || !RAINMAP.range) return false; var x = RAINMAP.state(); if (!x || !x.ready) return false;
+    if (!F('mapOne')) { var R0 = [12, 24, 48], i0 = R0.indexOf(x.range) + (k === 40 ? 1 : -1); if (i0 >= 0 && i0 <= 2) { RAINMAP.range(R0[i0]); clearTimeout(backT); if (R0[i0] > 12) backT = setTimeout(function () { if (on) RAINMAP.range(12); }, 180000); } return true; }
+    if (k === 40) {      // Down: the 3D weather. It comes back here by itself after a minute, or with Back.
+      if (!(F('radar') && F('radar3d') && window.DASH && DASH.scene && window.RADAR3D)) return false;
+      try { localStorage.setItem('radar.view', '3d'); } catch (e) { } DASH.scene('radar'); return true;
+    }
+    var R = [12, 24, 48], n = R[(R.indexOf(x.range) + 1) % 3];      // Up: how far ahead, round and round
+    RAINMAP.range(n); clearTimeout(backT); if (n > 12) backT = setTimeout(function () { if (on) RAINMAP.range(12); }, 180000);
+    return true;
+  }
+  window.MAPPAGE = { key: key, IC: IC,
+    bins: bins, sunset: sunset, dur: dur, DN: DN, MN: MN, story: story, dayPic: dayPic, ball: ball, want: want, on: function () { return on; }, usable: function () { return want(); },
+    start: function () {
+      D = window.DASHU; if (!D || !window.SKY || !SKY.hq() || !window.RAINMAP) return;
+      var ps = SKY.pause; SKY.pause = function (p) { ps(p); paused = !!p; decide(); };
+      setInterval(tick, 1000); tick();
+    },
+    apply: function () { if (D) { sig = {}; tick(); } },
+    mount: function (host, style) {
+      el = document.createElement('div'); el.className = 'mp mp-' + style; sig = {};
+      el.innerHTML = '<div class="mp-scrim"></div><div class="mp-head"><div class="mp-clock"></div><div class="mp-date"></div><div class="mp-wx"></div></div>' +
+        '<div class="mp-key"><i></i><div>' + [['Light', 1], ['Medium', 2], ['Heavy', 3], ['Wild', 0]].map(function (k) { var d = ''; for (var n = 0; n < k[1]; n++) d += '<path transform="translate(' + (n * 13) + ' 0)" d="M6 1c3 5 5 7.5 5 10a5 5 0 0 1-10 0c0-2.500 2-5 5-10z"/>'; if (!k[1]) d = '<path d="M11 0L2 12h7l-3 9 12-13h-8l4-8z"/>'; return '<span><svg viewBox="0 0 ' + (k[1] ? k[1] * 13 : 20) + ' 21">' + d + '</svg>' + k[0] + '</span>'; }).join('') + '</div></div>' +
+        '<div class="mp-story"></div><div class="mp-ans"></div><div class="mp-days"></div><div class="mp-cells"></div><div class="mp-tiles"></div>';
+      host.appendChild(el); return el;
+    },
+    set: function (o) {
+      if (!el) return;
+      put('.mp-clock', '<b>' + esc(o.time) + '</b><i>' + esc(o.ap || '') + '</i>');
+      put('.mp-date', esc(o.date));
+      put('.mp-wx', o.screen ? '<svg viewBox="0 0 30 24"><rect x="1.5" y="1.5" width="27" height="17" rx="3" fill="none" stroke="currentColor" stroke-width="3"/><path d="M9 22.500h12" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg><span>TV on today</span><b>' + esc(o.screen) + '</b>' : '');
+      var so = window.RAINMAP && RAINMAP.soon && RAINMAP.soon(), stale = o.radarAge != null && o.radarAge > 25;
+      if (so && !stale && so.now) put('.mp-ans', '<h1 class="mp-hot">Raining at home now</h1><p>Measured by radar</p>');
+      else if (so && !stale && so.min) put('.mp-ans', '<h1 class="mp-hot">Rain in about ' + so.min + ' minutes</h1><p>Our estimate from the radar, it can miss</p>');
+      else put('.mp-ans', '<h1>' + esc(o.ans || '') + '</h1><p>' + esc(o.sub || '') + '</p>');
+      put('.mp-story', (o.story || []).map(function (t) { return '<div class="mp-st' + (t.wet ? ' wet' : '') + '"><em>' + esc(t.l) + '</em>' + t.svg + '<b>' + esc(t.w) + '</b></div>'; }).join('<i class="mp-arrow"></i>') || '<div class="mp-wait">The forecast is on its way</div>');
+      put('.mp-days', (o.days || []).map(function (d) { return '<div class="mp-dy' + (d.wet ? ' wet' : '') + (d.far ? ' far' : '') + '">' + d.svg + '<b>' + esc(d.name) + '</b><span>' + esc(d.w) + '</span></div>'; }).join(''));
+      if (o.tiles && el.className.indexOf(' mp-one') < 0) el.className += ' mp-one';
+      put('.mp-tiles', (o.tiles || []).map(function (c) { return '<div class="mp-tile' + (c.hot ? ' hot' : '') + '"><span>' + (c.svg || '') + '</span><p><b>' + (c.raw ? c.t : esc(c.t)) + '</b><i>' + (c.raw ? c.s || '' : esc(c.s || '')) + '</i></p></div>'; }).join(''));
+      put('.mp-cells', (o.cells || []).map(function (c) { return '<div class="mp-cell' + (c.hot ? ' hot' : '') + '">' + (c.svg ? '<span class="mp-ic">' + c.svg + '</span>' : '') + '<b>' + (c.raw ? c.t : esc(c.t)) + '</b><i>' + (c.raw ? c.s || '' : esc(c.s || '')) + '</i></div>'; }).join(''));
+    }
+  };
+})();
