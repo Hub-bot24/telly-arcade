@@ -1,0 +1,441 @@
+/*
+ * The main page: the real Gold Coast, with the time standing in the surf as clear glass numbers, and today's weather living inside them.
+ *
+ * The city, the numbers and the clouds were drawn ahead of time in Blender from the real map (img/coast/).
+ * This file puts the right light on them for the time of day and the weather, and makes it all move:
+ * sea, surf, clouds, rain, lightning, and numbers that sink into the sea and rise again when the minute turns.
+ * Inside the glass: the water stands at the real tide, the sun crosses from the left number to the right one as the day goes, and it
+ * rains, storms or fills with stars when it does outside.
+ *
+ * How it stays light: the pictures for "now" are mixed once into two flat pictures (one sky, one city), and only again when the
+ * light changes. Each frame just moves those. Strong boxes only (Fire TV Cube, PC); switch "Tower clock and cloud temperature".
+ * Map: (c) OpenStreetMap contributors, Overture Maps Foundation. Sky photographs: Poly Haven (CC0).
+ */
+(function () {
+  'use strict';
+  var W = 1920, H = 1080, D2R = Math.PI / 180, Y0 = 360, CH = 720, SX = -64, SY = -20, SW = 2048, SH = 776;
+  var POS = {"a-h-1":[235,343,247,446],"a-h-2":[156,319,393,473],"a-h-3":[142,325,418,477],"a-h-4":[135,323,430,469],"a-h-5":[152,327,399,475],"a-h-6":[145,317,412,485],"a-h-7":[166,329,374,462],"a-h-8":[137,315,427,487],"a-h-9":[141,316,419,486],"a-c-x":[484,436,210,359],"a-m-0":[637,276,407,533],"a-m-1":[727,307,226,488],"a-m-2":[647,278,387,520],"a-m-3":[634,285,413,524],"a-m-4":[628,283,426,516],"a-m-5":[644,287,393,522],"a-n-0":[1028,241,431,575],"a-n-1":[1127,276,227,524],"a-n-2":[1039,244,407,560],"a-n-3":[1025,251,437,565],"a-n-4":[1018,249,451,556],"a-n-5":[1036,253,414,562],"a-n-6":[1028,241,430,575],"a-n-7":[1050,257,385,546],"a-n-8":[1020,239,447,577],"a-n-9":[1025,240,437,576],"b-l-1":[159,426,210,360],"b-l-2":[93,410,330,378],"b-h-0":[349,392,333,408],"b-h-1":[416,412,200,377],"b-h-2":[357,393,317,398],"b-h-3":[348,399,336,401],"b-h-4":[343,398,345,394],"b-h-5":[355,400,321,399],"b-h-6":[350,392,332,408],"b-h-7":[364,402,303,389],"b-h-8":[344,391,343,409],"b-h-9":[347,391,337,409],"b-c-x":[631,492,170,302],"b-m-0":[761,364,342,442],"b-m-1":[838,387,188,407],"b-m-2":[770,366,324,431],"b-m-3":[759,372,347,434],"b-m-4":[754,371,357,426],"b-m-5":[768,373,329,432],"b-n-0":[1091,342,360,469],"b-n-1":[1175,367,189,431],"b-n-2":[1100,344,341,457],"b-n-3":[1089,350,364,461],"b-n-4":[1083,348,376,454],"b-n-5":[1098,351,346,459],"b-n-6":[1091,342,360,469],"b-n-7":[1110,354,321,446],"b-n-8":[1084,340,374,471],"b-n-9":[1088,341,366,470],"t-0":[1568,181,180,232,56.16],"t-1":[1607,194,99,210,26.0],"t-2":[1573,182,170,227,52.75],"t-3":[1567,184,182,229,57.01],"t-4":[1565,183,187,227,59.18],"t-5":[1572,185,172,228,53.68],"t-6":[1568,181,180,232,56.06],"t-7":[1577,186,161,223,49.4],"t-8":[1565,180,186,234,58.66],"t-9":[1567,180,182,233,57.2],"t-deg":[1598,189,112,126,32.66],"t-neg":[1606,277,102,80,29.43],"axis":[2.652597185247267,-0.17308075445159452],"loc":[435.02818981503214,579.2488202960058,166.05444059298108],"heli":[1440,30,440,200],"ski":[1480,740,440,120],"yacht":[1440,650,120,140]};
+  var BASE = (window.DASH_ASSET_BASE || '') + 'img/coast/';
+  var cv = null, gl = null, P = {}, buf, dyn, lost = false, C = { ok: false }, scale = 1, want = false, alpha = 0, ready = false;
+  function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+  function ss(a, b, x) { x = clamp((x - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); }
+  function lerp(a, b, t) { return a + (b - a) * t; }
+  function mix3(a, b, t) { return [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)]; }
+  function mul(a, k) { return [a[0] * k, a[1] * k, a[2] * k]; }
+  function rnd(a, b) { return a + Math.random() * (b - a); }
+
+  // ------------------------------------------------------------------ shaders
+  var VS = 'attribute vec2 a;uniform vec4 r;uniform vec2 dr;varying vec2 v;varying vec2 px;void main(){v=a;px=r.xy+a*r.zw;vec2 q=(px-960.*vec2(1.,.5625))*1.024+vec2(960.,540.)+dr;gl_Position=vec4(q.x/960.-1.,1.-q.y/540.,0.,1.);}';
+  var VF = 'attribute vec2 a;varying vec2 v;void main(){v=a;gl_Position=vec4(a*2.-1.,0.,1.);}';
+  var HD = 'precision highp float;varying vec2 v;varying vec2 px;';
+  // mixes up to three lights (say day, sunset and cloudy) into one flat picture
+  var FS_BSKY = 'precision highp float;varying vec2 v;uniform sampler2D t0,t1,t2;uniform vec3 g0,g1,g2,hz;uniform float uh;void main(){vec3 c=texture2D(t0,v).rgb*g0+texture2D(t1,v).rgb*g1+texture2D(t2,v).rgb*g2;' +
+    'float low=smoothstep(.25,.93,v.y);c=mix(c,hz,clamp(uh*(.25+.75*low),0.,1.));gl_FragColor=vec4(c,1.);}';
+  var FS_BCITY = 'precision highp float;varying vec2 v;uniform sampler2D t0,t1,t2,tl,td;uniform vec3 g0,g1,g2,hz,lc;uniform float uh;void main(){vec4 a=texture2D(t0,v);vec3 c=a.rgb*g0+texture2D(t1,v).rgb*g1+texture2D(t2,v).rgb*g2;' +
+    'vec3 d=texture2D(td,v).rgb;float dist=120./max(d.g*d.g,.004);vec3 l=texture2D(tl,v).rgb;c+=l*l*(.4+.6*l)*1.25*lc*(d.b>.5?1.6:1.);' +
+    'float f=1.-exp(-dist*uh);c=mix(c,hz,f);gl_FragColor=vec4(c*a.a,a.a);}';
+  var FS_COPY = 'precision mediump float;varying vec2 v;uniform sampler2D t0;uniform vec2 st;void main(){vec4 c=vec4(0.);for(int i=0;i<4;i++)for(int j=0;j<4;j++)c+=texture2D(t0,v+(vec2(float(i),float(j))-1.5)*st);gl_FragColor=c/16.;}';
+  var FS_SKY = HD + 'uniform sampler2D t0;uniform vec2 wind;uniform float T,fl,fx;void main(){float a=fract(T),b=fract(T+.5);vec2 f=vec2(1.,.12+.5*(1.-v.y));vec3 c=mix(texture2D(t0,v+wind*f*(a-.5)).rgb,texture2D(t0,v+wind*f*(b-.5)).rgb,abs(1.-2.*a));' +
+    'float d=distance(px,vec2(fx,300.))/900.;c+=c*fl*vec3(1.7,1.6,2.2)*exp(-d*d*2.)+fl*vec3(.05,.05,.09);gl_FragColor=vec4(c,1.);}';
+  var FS_CITY = HD + 'uniform sampler2D t0,td,tn;uniform float t,sea,fl,sh,day,fx;uniform vec3 foam,glint;uniform vec2 wv;void main(){vec3 d=texture2D(td,v).rgb;vec4 c;' +
+    'float near=max(d.g*d.g,.004);float D=120./near;vec2 w=vec2((px.x-960.)*.000577*D,D);' +
+    'if(d.b>.5&&sea>0.){float m=d.r*d.r*400.;' +
+    'vec3 n=texture2D(tn,w*vec2(.0090,.0060)+wv*t*.014).rgb+texture2D(tn,w*vec2(.0230,.0150)+vec2(-.017,.021)*t).rgb-1.;' +
+    'float am=min(1.,m*.02)*near;vec2 q=v+n.xy*vec2(.010,.021)*am*(1.+.5*near);q.y=max(q.y,v.y-m*near*.0006);c=texture2D(t0,q);' +
+    'float g=max(0.,n.x+n.z*.6);c.rgb*=1.+(n.y*.55)*min(1.,near*5.);c.rgb+=glint*pow(g,5.)*(.25+3.*near);' +
+    // the surf: lines of white water that roll in and die on the sand
+    'float wob=texture2D(tn,w*.0016).r,fine=texture2D(tn,w*vec2(.0042,.0075)+wv*t*.008).g*.65+texture2D(tn,w*vec2(.013,.017)+wv*t*.01).b*.35;float ph=(m+wob*95.+t*2.6)/52.;float ln=fract(ph);' +
+    'float cr=smoothstep(0.,.75,1.05-ln*2.-fine*.9)*smoothstep(0.,.06,ln)*smoothstep(.40,.50,texture2D(tn,vec2(floor(ph)*.37+w.y*.0011,floor(ph)*.21)).b);float env=clamp(1.-m/215.,0.,1.);' +
+    'float ed=smoothstep(17.,5.,m+fine*15.+sin(t*.35+w.y*.006)*5.);float fo=clamp(cr*env*2.6+ed*.75,0.,1.);c.rgb=mix(c.rgb,foam,fo*.8);' +
+    '}else{c=texture2D(t0,v);float s=texture2D(tn,w*vec2(.00022,.00013)+wv*t*.0016).r;c.rgb*=1.-sh*smoothstep(.47,.62,s)*smoothstep(.02,.06,near);}' +
+    'float q2=distance(px,vec2(fx,560.))/760.;c.rgb+=c.rgb*fl*vec3(1.4,1.25,2.)*exp(-q2*q2*1.6);gl_FragColor=c;}';
+  // the little world inside the glass. Two sheets, the front pane and the back wall, so things in it have depth
+  var IN = 'uniform sampler2D t0,tn;uniform mat3 hf,hb;uniform vec3 s1,s2,s3,w1,w2,cc,suc,su,bo,rc,env;uniform vec4 pr;uniform float t,lev,wh,star,fl,HH;' +   // pr: cloud cover, rain, plankton, detail
+    'float ha(vec2 i){return fract(sin(dot(i,vec2(269.5,183.3)))*1375.85);}' +
+    // round, flat-bottomed clouds, lit from above: x how much cloud is here, y how bright
+    'vec2 puff(vec2 m,float z){vec2 g=vec2(m.x/112.+t*.0085*z,(m.y-lev-20.)/50.);float w=floor(g.y);if(w<0.)return vec2(0.);g.x+=ha(vec2(w,3.))*7.;vec2 i=vec2(floor(g.x),w);float r=ha(i);if(r>pr.x)return vec2(0.);' +
+    'float s=.78+.42*ha(i+9.);vec2 f=(fract(g)-.5)*vec2(112.,50.)-vec2((ha(i+4.)-.5)*22.,(ha(i+6.)-.5)*9.);f/=s;f.y+=5.;f+=(texture2D(tn,m*.016).rg-.5)*5.;' +
+    'vec3 k[5];k[0]=vec3(-25.,-1.,8.);k[1]=vec3(-12.,4.,12.);k[2]=vec3(5.,8.,16.);k[3]=vec3(21.,2.,11.);k[4]=vec3(33.,-2.,7.);float d=99.,l=0.;for(int q=0;q<5;q++){vec2 e=f-k[q].xy;float x=length(e)-k[q].z;if(x<d){d=x;l=dot(e,vec2(-.38,.92))/k[q].z;}}' +
+    'd=max(d,-f.y-8.);return vec2(smoothstep(.9,-.9,d),clamp(.62+.30*l+f.y*.011,0.,1.));}' +
+    'float dots(vec2 g,float th){vec2 i=floor(g);float r=fract(sin(dot(i,vec2(127.1,311.7)))*4375.85);vec2 o=fract(vec2(r*17.31,r*57.17))*.5+.25;return step(th,r)*smoothstep(.05+.22*fract(r*91.7),0.,length(fract(g)-o));}' +
+    'vec3 inside(vec2 p,float side){vec3 q=hf*vec3(p,1.);vec2 a=q.xy/q.z;q=hb*vec3(p,1.);vec2 b=q.xy/q.z,m=mix(a,b,.5);float h=clamp(b.y/HH,0.,1.);' +
+    'vec3 c=h<.5?mix(s1,s2,h*2.):mix(s2,s3,h*2.-1.);if(star>.01&&pr.w>0.)c+=star*(dots(b*.085,.45)*vec3(.75,.88,1.)*(.7+.3*sin(t*1.7+b.x))+dots(b*.19+7.,.6)*.45);' +
+    'float sd=length(b-su.xy);c=mix(c,suc,smoothstep(su.z,su.z-1.6,sd)*step(1.,su.z));c+=suc*.42*exp(-sd/(su.z*1.7+.01))*step(1.,su.z);' +
+    'vec2 k;if(pr.w>0.){k=puff(b*1.25+vec2(60.,-9.),.6);c=mix(c,mix(cc*(.55+.5*k.y),s2,.38),k.x*.8);}k=puff(m,1.);c=mix(c,cc*(.52+.56*k.y),k.x*.96);' +
+    'if(pr.y>0.){float x=a.x+a.y*.17;float d=texture2D(tn,vec2(x*.034,a.y*.0021+t*1.15)).r*texture2D(tn,vec2(x*.0088+.4,a.y*.0043+t*1.15)).g;c+=vec3(.62,.74,1.)*smoothstep(.36,.50,d)*pr.y;}' +
+    'if(bo.y>.01){float z=a.y,w=(texture2D(tn,vec2(.31+bo.z,z*.0024)).r-.5)*95.+(texture2D(tn,vec2(bo.z,z*.017)).g-.5)*24.;float e=min(abs(m.x-bo.x-w),abs(m.x-bo.x-330.+w*.8));c+=bo.y*(vec3(.92,.90,1.)*smoothstep(2.7,.5,e)*2.6+vec3(.50,.42,1.)*exp(-e*.055)*.75);}' +
+    'c*=1.+fl*.9;float f=texture2D(tn,vec2(a.x*.012+t*.03,t*.02)).b,wa=sin(a.x*.052+t*1.25)*wh+sin(a.x*.123-t*1.8)*wh*.4,wb=sin(b.x*.047-t*.95+2.)*wh+sin(b.x*.10+t*1.4)*wh*.35;' +
+    'float ub=lev+wh*.9+wb-b.y;if(ub>0.){c=mix(w2*.80,w1,clamp(ub/(lev*1.6),0.,1.))*(1.+fl*.5);c=mix(c,vec3(.80,.94,.97)*max(w2.g,.45)*1.15,smoothstep(3.6+f*3.,1.6,ub)*.75);}' +
+    'float u=lev+wa-a.y;if(u>-.8){float dp=clamp(u/lev,0.,1.);vec3 wc=mix(w2,w1,pow(dp,.72));wc*=1.+(texture2D(tn,a*vec2(.0070,.0125)+vec2(t*.016,-t*.011)).g-.5)*.75*(1.-dp*.5);' +
+    'if(pr.w>0.){float d=dots(vec2(a.x+sin(t*.7+a.y*.09)*2.,a.y-t*7.)*.075,.62)+dots(vec2(m.x,m.y-t*4.)*.13+3.,.70)*.6;wc+=d*(vec3(.40,.62,.62)+pr.z*vec3(.1,.35,.6));}' +
+    'float fo=smoothstep(4.5+f*8.,1.2,u);wc=mix(wc,vec3(.90,.98,1.)*max(w2.g*1.12,.5),fo*.90);c=mix(c,wc*(1.+fl*.45),smoothstep(-.8,.6,u));}' +
+    'return c*(1.-.20*side);}';
+  var FS_DIG = HD + IN + 'uniform vec2 wl;uniform float oy,fd,rk;void main(){vec2 k=vec2(clamp(v.x,.003,.997)*.5,v.y);vec3 m=texture2D(t0,k).rgb;vec2 g=texture2D(t0,k+vec2(.5,0.)).rg;float y=wl.x+wl.y*px.x,cut=clamp((y-px.y)*1.2,0.,1.);' +
+    'float cov=max(m.r,m.g),a=max(cov,g.g);if(a*cut<.004)discard;vec3 c=cov>.004?inside(px-vec2(0.,oy),1.-m.r)*cov:vec3(0.);' +
+    'c+=env*max(g.r,.34*g.g)*mix(1.,.24,cov)*(1.+fl*1.5);c=mix(c,rc,m.b*rk);c+=rc*m.b*.35*rk;a*=fd*cut;gl_FragColor=vec4(c*fd*cut,a);}';
+  // the numbers in the water: upside down, broken up by the waves, with white water where they stand
+  var FS_REF = HD + IN + 'uniform vec3 foam;uniform vec4 ir;uniform vec2 wl;uniform float oy,str,wash,fd;float mk(vec2 a){if(a.x<.004||a.x>.996||a.y<0.||a.y>1.)return 0.;vec3 m=texture2D(t0,vec2(a.x*.5,a.y)).rgb;return max(max(m.r,m.g),m.b);}' +
+    'void main(){float y=wl.x+wl.y*px.x,q=px.y-y;if(q<-6.)discard;' +
+    'vec3 n=texture2D(tn,vec2(px.x*.0016,q*.010)+vec2(.011,-.023)*t).rgb+texture2D(tn,vec2(px.x*.0041,q*.021)+vec2(-.017,-.031)*t).rgb-1.;float am=2.+q*.085;' +
+    'vec2 s=vec2(px.x+n.x*am*2.6,y-q*1.10-n.y*am*4.5);vec2 a=(s-ir.xy)/ir.zw,b=a-vec2(0.,(4.+q*.12)/ir.w);float e=(mk(a)+mk(b))*.5;' +
+    'float al=e*str*exp(-q/330.)*step(0.,q);vec3 c=al>.004?inside(s-vec2(0.,oy),0.)*.92:vec3(0.);' +
+    'vec2 k=(vec2(px.x,y-9.)-ir.xy)/ir.zw;float in1=mk(k),in2=mk(k+vec2(n.x*.12,0.));' +
+    'float r=11.+wash*34.;float w=max(in1,in2*.8)*smoothstep(r,0.,abs(q-r*.25)+n.z*r*1.5+n.x*r)*(.42+wash*.58);float br=smoothstep(-.35,.45,n.x+n.y+.25*n.z+.12);w=clamp(w*1.15,0.,1.)*(.30+.62*br);' +
+    'gl_FragColor=vec4(mix(c*al,foam,w),max(al,w))*fd;}';
+  var FS_SPR = HD + 'uniform sampler2D t0;uniform vec3 col;uniform float fd;void main(){vec4 c=texture2D(t0,v);gl_FragColor=vec4(min(c.rgb*col,c.a),c.a)*fd;}';
+  // rain: a curtain hanging under the cloud, and drops close to the lens
+  var FS_CUR = HD + 'uniform sampler2D tn;uniform float t,k,fl,sl;uniform vec3 col;uniform float fx;void main(){float x=px.x+v.y*sl*420.;float a=texture2D(tn,vec2(x*.0011,.3+t*.004)).r*.6+texture2D(tn,vec2(x*.0052,.7)).g*.4;' +
+    'float s=texture2D(tn,vec2(x*.021,v.y*.55-t*.85)).b*.55+texture2D(tn,vec2(x*.047,v.y*.9-t*1.35)).r*.45;float e=smoothstep(0.,.12,v.x)*smoothstep(1.,.88,v.x)*smoothstep(0.,.10,v.y)*smoothstep(1.,.55,v.y);' +
+    'float d=k*e*(smoothstep(.30,.70,a)*.55+smoothstep(.50,.80,s)*.40);vec3 c=col*(1.+fl*2.4*exp(-abs(px.x-fx)/260.));gl_FragColor=vec4(c*d,d*.85);}';
+  var FS_RAIN = HD + 'uniform sampler2D tn;uniform float t,k,sl;uniform vec3 col;void main(){vec2 p=px;p.x+=p.y*sl;float a=texture2D(tn,vec2(p.x*.0410,p.y*.00080-t*1.30)).r*texture2D(tn,vec2(p.x*.0090+.4,p.y*.0017-t*1.30)).g;' +
+    'float b=texture2D(tn,vec2(p.x*.0230+.31,p.y*.00045-t*1.05)).b*texture2D(tn,vec2(p.x*.0034,p.y*.0011-t*1.05)).r;float d=(smoothstep(.36,.60,a)*.26+smoothstep(.40,.64,b)*.24)*k;gl_FragColor=vec4(col*d,d);}';
+  // the strip along the bottom: clear glass with the blurred sea behind it
+  var FS_GLS = HD + 'uniform sampler2D t0;uniform vec2 sz;uniform vec3 tint;uniform float al,ta;void main(){vec2 p=v*sz-sz*.5,q=abs(p)-sz*.5+34.;float d=length(max(q,0.))+min(max(q.x,q.y),0.)-34.;float a=clamp(.5-d,0.,1.)*al;if(a<.003)discard;' +
+    'vec2 b=vec2(px.x/1920.,(px.y-360.)/720.);vec3 c=texture2D(t0,b).rgb;c=mix(c,tint,ta+.10*v.y);float r=smoothstep(-2.6,-.8,d);c+=r*(.10+.34*smoothstep(.65,0.,v.y));c+=.05*smoothstep(-26.,0.,d)*smoothstep(.5,0.,v.y);gl_FragColor=vec4(c*a,a);}';
+  var VP = 'attribute vec4 a;uniform vec2 dr;uniform float sz;varying float b;void main(){vec2 q=(a.xy-vec2(960.,540.))*1.024+vec2(960.,540.)+dr;b=a.w;gl_Position=vec4(q.x/960.-1.,1.-q.y/540.,0.,1.);gl_PointSize=max(1.,a.z*sz);}';
+  var FP = 'precision mediump float;varying float b;uniform vec3 col;void main(){vec2 p=gl_PointCoord*2.-1.;float d=dot(p,p);float k=max(0.,1.-d);k*=k;gl_FragColor=vec4(col*k*b,0.);}';
+  var VL = 'attribute vec4 a;uniform vec2 dr;varying float e;varying float b;void main(){vec2 q=(a.xy-vec2(960.,540.))*1.024+vec2(960.,540.)+dr;e=a.z;b=a.w;gl_Position=vec4(q.x/960.-1.,1.-q.y/540.,0.,1.);}';
+  var FL = 'precision mediump float;varying float e;varying float b;uniform float k;uniform vec3 col;void main(){float c=1.-abs(e);gl_FragColor=vec4(col*k*b*c*c,0.);}';
+
+  var FF = 'precision mediump float;varying float e;varying float b;uniform vec3 col;void main(){gl_FragColor=vec4(col*e,1.);}';
+
+  function prog(vs, fs) {
+    function sh(ty, s) { var o = gl.createShader(ty); gl.shaderSource(o, s); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error(gl.getShaderInfoLog(o) + s.slice(0, 200)); return o; }
+    var p = gl.createProgram(); gl.attachShader(p, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fs)); gl.bindAttribLocation(p, 0, 'a'); gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error(gl.getProgramInfoLog(p));
+    var u = {}, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS) || 0;
+    for (var i = 0; i < n; i++) { var a = gl.getActiveUniform(p, i); u[a.name] = [gl.getUniformLocation(p, a.name), a.type]; }
+    return { p: p, u: u };
+  }
+  // a value the GPU already has is not sent again: that is most of them, and on the Cube every call counts
+  function same(u, x) {
+    var y = u[2], n = x.length, i; if (n === undefined || n === 9) { if (y === x) return true; u[2] = x; return false; }
+    if (!y) { u[2] = Array.prototype.slice.call(x); return false; } var eq = true; for (i = 0; i < n; i++) if (y[i] !== x[i]) { y[i] = x[i]; eq = false; } return eq;
+  }
+  function use(p, o) {
+    gl.useProgram(p.p); var n = 0;
+    for (var k in p.u) {
+      var u = p.u[k], x = o[k]; if (x === undefined) continue;
+      if (u[1] === gl.SAMPLER_2D) { gl.activeTexture(gl.TEXTURE0 + n); gl.bindTexture(gl.TEXTURE_2D, x); gl.uniform1i(u[0], n++); }
+      else if (same(u, x)) continue;
+      else if (typeof x === 'number') gl.uniform1f(u[0], x);
+      else if (x.length === 2) gl.uniform2f(u[0], x[0], x[1]); else if (x.length === 3) gl.uniform3f(u[0], x[0], x[1], x[2]); else if (x.length === 9) gl.uniformMatrix3fv(u[0], false, x); else gl.uniform4f(u[0], x[0], x[1], x[2], x[3]);
+    }
+  }
+  function quad() { gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
+  function tex(src, o) {
+    var t = gl.createTexture(); o = o || {}; gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, t); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, !!o.pre);
+    if (src.length) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, src[0], src[1], 0, gl.RGBA, gl.UNSIGNED_BYTE, src[2] || null); else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
+    var w = o.rep ? gl.REPEAT : gl.CLAMP_TO_EDGE; gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, w); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, w);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, o.mip ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR); if (o.mip) gl.generateMipmap(gl.TEXTURE_2D);
+    return t;
+  }
+  function target(w, h) { var t = tex([w, h]), f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0); gl.bindFramebuffer(gl.FRAMEBUFFER, null); return { t: t, f: f, w: w, h: h }; }
+
+  // Pictures are read as data first: some web views won't give the GPU a picture opened straight from a local file.
+  // Unpacked away from the main thread where the box can do that, so nothing hitches.
+  function pic(name, cb, pre) {
+    var url = BASE + name;
+    function bmp(blob) {
+      if (!window.createImageBitmap) return show(URL.createObjectURL(blob), false);
+      var p; try { p = createImageBitmap(blob, { premultiplyAlpha: pre ? 'premultiply' : 'none', colorSpaceConversion: 'none' }); } catch (e) { return show(URL.createObjectURL(blob), false); }
+      p.then(cb, function () { show(URL.createObjectURL(blob), false); });
+    }
+    function show(src, plain) { var im = new Image(); im.onload = function () { cb(im); if (!plain) URL.revokeObjectURL(src); }; im.onerror = function () { if (!plain) show(url, true); else cb(null); }; im.src = src; }
+    try { var x = new XMLHttpRequest(); x.open('GET', url); x.responseType = 'arraybuffer'; x.onload = function () { var d = x.response; if (d && d.byteLength) bmp(new Blob([d], { type: /png$/.test(name) ? 'image/png' : 'image/webp' })); else show(url, true); }; x.onerror = function () { show(url, true); }; x.send(); } catch (e) { show(url, true); }
+  }
+  var bank = {}, frame = 0;                         // small pictures on the GPU: numbers, clouds, lights
+  function get(name, o) {
+    var b = bank[name]; if (b) { b.at = frame; return b.t; }
+    b = bank[name] = { t: null, at: frame };
+    pic(name, function (im) { if (lost || !im || bank[name] !== b) return; queue.push(function () { try { b.t = tex(im, o); if (im.close) im.close(); } catch (e) { if (window.console) console.log('Coast picture refused: ' + name); } }); }, o && o.pre);
+    return null;
+  }
+  function drop(re, age) { for (var k in bank) if (re.test(k) && bank[k].t && frame - bank[k].at > age) { gl.deleteTexture(bank[k].t); delete bank[k]; } }
+  var queue = [];                                   // one picture goes to the GPU per frame, never several
+
+  // ------------------------------------------------------------------ what the light is like right now
+  var S = {};
+  var L_ = {   // sky gain, city gain, face of the numbers, glass, windows, clouds: main light, low light, sky light, sea foam, glitter
+    day: { s1: [.66,.89,1.0], s2: [.25,.66,.97], s3: [.05,.37,.82], w1: [.0,.24,.44], w2: [.16,.80,.80], cc: [1.0,1.0,1.0], rc: [.96,1.0,1.0], f: [1.0, 1.0, .99], e: [.44, .60, .80], w: .16, k1: [1.5, 1.44, 1.34], k2: [.35, .34, .34], am: [1.0, 1.12, 1.28], fo: [.97, .99, 1.0], gl: [.9, .95, 1.0], li: 0, tint: [.05, .13, .24] },
+    morning: { s1: [1.0,.80,.50], s2: [.98,.60,.58], s3: [.48,.47,.86], w1: [.0,.20,.36], w2: [.22,.72,.74], cc: [1.0,.90,.86], rc: [1.0,.92,.80], f: [1.0, .90, .78], e: [.62, .58, .62], w: .30, k1: [1.6, 1.26, .92], k2: [.50, .38, .32], am: [.86, .88, 1.04], fo: [1.0, .93, .86], gl: [1.0, .84, .62], li: .12, tint: [.12, .13, .22] },
+    sunset: { s1: [1.0,.66,.26], s2: [.93,.40,.42], s3: [.54,.22,.62], w1: [.0,.17,.29], w2: [.13,.62,.66], cc: [1.0,.80,.76], rc: [1.0,.86,.72], f: [1.0, .89, .82], e: [.72, .44, .44], w: .80, k1: [1.20, .88, .74], k2: [1.15, .74, .46], am: [.86, .70, .80], fo: [1.0, .82, .76], gl: [1.0, .62, .36], li: .42, tint: [.16, .09, .16] },
+    dusk: { s1: [.92,.42,.44], s2: [.48,.22,.64], s3: [.14,.10,.42], w1: [.01,.10,.26], w2: [.10,.50,.70], cc: [.72,.46,.66], rc: [1.0,.70,.74], f: [1.0, .86, .74], e: [.40, .32, .52], w: 1.0, k1: [.62, .50, .66], k2: [.80, .46, .42], am: [.52, .44, .66], fo: [.72, .64, .78], gl: [.80, .52, .50], li: 1.2, tint: [.09, .07, .17] },
+    night: { s1: [.10,.40,.84], s2: [.04,.20,.64], s3: [.03,.07,.33], w1: [.0,.22,.56], w2: [.36,.80,.97], cc: [.20,.33,.62], rc: [.62,.86,1.0], f: [1.0, .83, .64], e: [.10, .14, .28], w: 1.0, k1: [.62, .74, 1.06], k2: [.62, .38, .20], am: [.26, .33, .56], fo: [.30, .35, .46], gl: [.62, .56, .60], li: 1.75, tint: [.03, .05, .12] },
+    overcast: { s1: [.76,.84,.90], s2: [.53,.65,.76], s3: [.35,.46,.60], w1: [.02,.20,.33], w2: [.24,.62,.68], cc: [.95,.97,1.0], rc: [.90,.96,1.0], f: [.96, .97, 1.0], e: [.40, .45, .52], w: .45, k1: [1.05, 1.10, 1.20], k2: [.22, .23, .27], am: [.62, .67, .77], fo: [.84, .88, .92], gl: [.30, .34, .40], li: .22, tint: [.08, .11, .17] }
+  };
+  var KEYS = ['f', 'e', 'fo', 'gl', 'tint'], GK = ['s1', 's2', 's3', 'w1', 'w2', 'cc', 'rc'], STORM = { s1: [.45, .38, .88], s2: [.27, .20, .66], s3: [.08, .07, .27], w1: [.0, .11, .23], w2: [.10, .52, .60], cc: [.44, .43, .62], rc: [.80, .84, 1.0] };
+  function look(alt, rising, oc, rain, storm, fog) {
+    var low = rising ? 'morning' : 'sunset', w = { day: 0, morning: 0, sunset: 0, dusk: 0, night: 0 }, a, k, i;
+    if (alt < -5.5) { a = ss(-12, -5.5, alt); w.night = 1 - a; w.dusk = a; }
+    else if (alt < 0) { a = ss(-5.5, -.5, alt); w.dusk = 1 - a; w[low] = a; }
+    else { a = ss(rising ? 9 : 5, rising ? 20 : 15, alt); w[low] = 1 - a; w.day = a; }
+    var ov = Math.max(ss(.62, .95, oc), rain ? 1 : 0, fog ? 1 : 0), li = ss(-9, 9, alt), tw = clamp(1 - Math.abs(alt - 1) / 9, 0, 1);
+    // how bright and which colour a cloudy sky is at this hour, then darker for rain and darker again for a storm
+    var og = mix3([.17, .19, .30], [1, 1, 1], li); og = [og[0] * (1 + .16 * tw), og[1] * (1 - .04 * tw), og[2] * (1 + .08 * tw)];
+    var dk = storm ? mix3([.72, .74, .92], [.42, .48, .64], li) : rain ? mix3([.86, .90, .96], [.60, .66, .76], rain / 3) : [1, 1, 1]; og = [og[0] * dk[0], og[1] * dk[1], og[2] * dk[2]];
+    var o = { mix: [], ov: ov, og: og, storm: storm, rain: rain, dayl: li, w: 0, li: 0 };
+    for (i = 0; i < KEYS.length; i++) o[KEYS[i]] = [0, 0, 0];
+    function add(n, x, g) { var c = L_[n]; for (var q = 0; q < KEYS.length; q++) for (var j = 0; j < 3; j++) o[KEYS[q]][j] += c[KEYS[q]][j] * x * (g && KEYS[q] !== 'f' ? g[j] : 1); o.w += c.w * x; o.li += c.li * x; }
+    for (k in w) if (w[k] > .004) { o.mix.push([k, w[k] * (1 - ov)]); add(k, w[k] * (1 - ov)); }
+    if (ov > .004) { o.mix.push(['overcast', ov]); add('overcast', ov, [Math.max(og[0], .44), Math.max(og[1], .44), Math.max(og[2], .56)]); var ex = (1 - li) * .85 + (storm ? .55 : rain * .10); o.li += ov * ex; o.w += ov * ex * .6; }
+    GK.forEach(function (n) {           // the light inside the glass: never as dull as a dull day outside
+      var c = [0, 0, 0], q, v; for (q in w) if (w[q] > .004) for (v = 0; v < 3; v++) c[v] += L_[q][n][v] * w[q];
+      if (ov > .004) c = mix3(c, mix3(mix3(L_.night[n], L_.dusk[n], .3), L_.overcast[n], ss(-4, 6, alt)), ov); if (storm) c = mix3(c, STORM[n], .94); o[n] = c; });
+    o.cov = lerp(.16, .80, clamp(oc, 0, 1)); if (storm) o.cov = .92; o.pk = w.night + w.dusk * .5; o.gst = (w.night + w.dusk * .35) * (storm ? .15 : 1 - ov * .8); o.sung = 1 - ov;
+    o.haze = fog ? .00075 : storm ? .000085 : rain ? .00007 + rain * .00003 : .000012 + .00002 * ov; o.shaze = fog ? .92 : rain ? .10 * rain : 0;
+    var hz = mix3([.74, .82, .90], [.95, .66, .52], tw * (1 - ov)); o.hz = mix3(mix3([.05, .07, .15], hz, li), [.66 * og[0], .70 * og[1], .75 * og[2]], ov);
+    o.sh = .26 * w.day * (1 - ov) * ss(.12, .4, oc); o.star = w.night * (1 - ov) + w.dusk * .25 * (1 - ov);
+    return o;
+  }
+
+  // ------------------------------------------------------------------ mixing the pictures for this light
+  var F = null, plates = {}, cur = null, goal = null, fade = 1, from = null, bakeAt = 0, sig = '', needBake = false;
+  function wantPlates(o) { var ok = true; o.mix.forEach(function (m) { ['sky-' + m[0] + '.webp', 'city-' + m[0] + '.webp'].forEach(function (n) { if (!get(n)) ok = false; }); }); if (!get('city-lights.webp')) ok = false; return ok; }
+  function bake(a, b, t, part) {   // part: 0 sky, 1 city, 2 the blur behind the strip; one a frame, so no frame does it all
+    var all = part === undefined;
+         // a, b: two looks; t: how far from one to the other
+    var g = {}, k, i, one = [1, 1, 1];
+    function put(o, x) { o.mix.forEach(function (m) { var c = m[0] === 'overcast' ? o.og : one, z = g[m[0]] = g[m[0]] || [0, 0, 0]; for (var j = 0; j < 3; j++) z[j] += c[j] * m[1] * x; }); }
+    if (a && t < 1) put(a, 1 - t); put(b, a ? t : 1);
+    var ks = Object.keys(g).sort(function (p, q) { return g[q][1] - g[p][1]; }); if (ks.length > 3) ks.length = 3;
+    var u = function (n) { return a && t < 1 ? lerp(a[n], b[n], t) : b[n]; }, u3 = function (n) { return a && t < 1 ? mix3(a[n], b[n], t) : b[n]; };
+    function set(pre) { var o = {}, G = { day: [1.12, 1.12, 1.1], sunset: [.94, .78, .80], dusk: [1.1, 1, 1.05], night: [1.35, 1.35, 1.4] }; for (i = 0; i < 3; i++) { var n = ks[i] || ks[0]; o['t' + i] = get(pre + n + '.webp'); o['g' + i] = !ks[i] ? [0, 0, 0] : pre === 'city-' && G[n] ? [g[n][0] * G[n][0], g[n][1] * G[n][1], g[n][2] * G[n][2]] : g[n]; if (!o['t' + i]) o['t' + i] = blank; } return o; }
+    gl.disable(gl.BLEND);
+    var o; if (all || part === 0) { o = set('sky-'); o.hz = u3('hz'); o.uh = u('shaze'); gl.bindFramebuffer(gl.FRAMEBUFFER, F.sky.f); gl.viewport(0, 0, F.sky.w, F.sky.h); use(P.bsky, o); quad(); }
+    if (all || part === 1) { o = set('city-'); o.hz = u3('hz'); o.uh = u('haze'); o.tl = get('city-lights.webp'); o.td = get('data.png'); o.lc = mul([1, .80, .54], u('li')); gl.bindFramebuffer(gl.FRAMEBUFFER, F.city.f); gl.viewport(0, 0, F.city.w, F.city.h); use(P.bcity, o); quad(); }
+    if (all || part === 2) { gl.bindFramebuffer(gl.FRAMEBUFFER, F.lo.f); gl.viewport(0, 0, F.lo.w, F.lo.h); use(P.copy, { t0: F.city.t, st: [1 / 480, 1 / 180] }); quad();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, F.lo2.f); gl.viewport(0, 0, F.lo2.w, F.lo2.h); use(P.copy, { t0: F.lo.t, st: [1 / 120, 1 / 45] }); quad(); }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    var c = {}; KEYS.concat(GK, ['hz']).forEach(function (n) { c[n] = u3(n); }); ['w', 'li', 'sh', 'star', 'dayl', 'ov', 'haze', 'shaze', 'cov', 'pk', 'gst', 'sung'].forEach(function (n) { c[n] = u(n); }); c.rain = b.rain; c.storm = b.storm; S.L = c;
+  }
+
+  // ------------------------------------------------------------------ the clock
+  var slots = {}, washT = {}, drops = [];
+  function clockSlots(str) {        // "6:42" or "10:42"
+    var p = str.split(':'), o = {}, two = p[0].length > 1, s = two ? 'b' : 'a';
+    if (two) o.l = 'b-l-' + p[0].charAt(0); o.h = s + '-h-' + p[0].slice(-1); o.c = s + '-c-x'; o.m = s + '-m-' + p[1].charAt(0); o.n = s + '-n-' + p[1].charAt(1);
+    return o;
+  }
+  var ORDER = ['l', 'h', 'c', 'm', 'n'], AX = [Math.cos(144 * D2R), Math.sin(144 * D2R)], CAM = {"p": [930, 1130, 30], "f": [-0.334638, -0.936275, 0.106799], "r": [-0.941661, 0.336563, 0.0], "u": [0.035945, 0.100569, 0.994281], "t": 0.554309};
+  function onScreen(x, y, z) { var a = x - CAM.p[0], b = y - CAM.p[1], c = z - CAM.p[2], w = a * CAM.f[0] + b * CAM.f[1] + c * CAM.f[2]; return [960 * w + (a * CAM.r[0] + b * CAM.r[1]) / CAM.t * 960, 540 * w - (a * CAM.u[0] + b * CAM.u[1] + c * CAM.u[2]) / CAM.t * 960, w]; }
+  function pane(o, d, k) {            // o: where it stands, d: metres towards us, k: how big a metre inside is. Column-major, ready for the GPU
+    function at(x, z) { return onScreen(o[0] + AX[0] * x + AX[1] * d, o[1] + AX[1] * x - AX[0] * d, o[2] + z); }
+    var O = at(0, 0), X = at(k, 0), Z = at(0, k), m = [], i; for (i = 0; i < 3; i++) m.push(X[i] - O[i], Z[i] - O[i], O[i]);      // rows
+    var a = m[0], b = m[1], c = m[2], e = m[3], f = m[4], g = m[5], h = m[6], p = m[7], q = m[8], D = a * (f * q - g * p) - b * (e * q - g * h) + c * (e * p - f * h);
+    return new Float32Array([(f * q - g * p) / D, (g * h - e * q) / D, (e * p - f * h) / D, (c * p - b * q) / D, (a * q - c * h) / D, (b * h - a * p) / D, (b * g - c * f) / D, (c * e - a * g) / D, (a * f - b * e) / D].map(function (v) { return v * 1000; }));
+  }
+  var STAND = [700, 160, 0], HFA = pane(STAND, 32, 1), HBA = pane(STAND, -39, 1), WL0 = onScreen(700 + AX[0] * -400 + AX[1] * 46, 160 + AX[1] * -400 - AX[0] * 46, 0), WL1 = onScreen(700 + AX[0] * 400 + AX[1] * 46, 160 + AX[1] * 400 - AX[0] * 46, 0);
+  var WLB = (WL1[1] / WL1[2] - WL0[1] / WL0[2]) / (WL1[0] / WL1[2] - WL0[0] / WL0[2]), WLA = WL0[1] / WL0[2] - WLB * WL0[0] / WL0[2], tide = .5, inbolt = null, OT = {}, SZT = 104 / 372, HFT = pane(POS.loc || STAND, 32 * SZT * 1.25, SZT), HBT = pane(POS.loc || STAND, -39 * SZT * 1.25, SZT);
+  // where a number stands. A 1 is narrow, so the last one moves up close to its neighbour, whatever that is
+  function place(k, s) {
+    var p = POS[s.n], m = k === 'n' && slots.m && /-1$/.test(s.n) && POS[slots.m.n]; if (!m) return p;
+    var d = Math.min(150, p[0] - m[0] - m[2] - 6); return [p[0] - d, p[1] - WLB * d, p[2], p[3]];
+  }
+  function setTime(str, now) {
+    if (S.str === str) return;
+    var o = str ? clockSlots(str) : {}, d = 0; S.str = str;
+    ORDER.forEach(function (k) { var s = slots[k]; if (s && s.n === o[k]) { s.next = undefined; return; } if (!s) { if (o[k]) slots[k] = { n: o[k], up: 0, at: now + d, next: undefined }; } else { s.next = o[k] || null; s.at = now + d; } d += .22; });
+  }
+  function warm(str) { var o = clockSlots(str); for (var k in o) get('d-' + o[k] + '.webp', { pre: false }); }
+  var MOVE = 2.6, LOW = .1; function rise(q) { return q * q * (3 - 2 * q); }     // seconds one way
+  function stepClock(now, dt, still) {
+    ORDER.forEach(function (k) {
+      var s = slots[k]; if (!s) return;
+      if (still) { if (s.next !== undefined) { if (s.next) { s.n = s.next; s.next = undefined; } else { delete slots[k]; return; } } s.up = s.q = 1; return; }
+      if (now < s.at) return;
+      // down and up are the same slow movement, one the mirror of the other
+      if (s.next !== undefined) { s.q = Math.max(LOW, (s.q == null ? 1 : s.q) - dt / MOVE); s.up = rise(s.q); splash(k, s, dt * 4 * s.q * (1 - s.q)); if (s.q <= LOW) { s.up = 0; if (s.next === null) { delete slots[k]; return; } s.n = s.next; s.next = undefined; s.at = now + .1; } }
+      else if (s.up < 1) { if (!get('d-' + s.n + '.webp', { pre: false })) return; s.q = Math.min(1, (s.q || LOW) + dt / MOVE); s.up = rise(s.q); splash(k, s, dt * 4 * s.q * (1 - s.q)); if (s.q >= 1) s.up = 1; }
+      s.wash = clamp((s.wash || 0) + ((s.up < 1 ? 1 : 0) - (s.wash || 0)) * dt * (s.up < 1 ? 6 : .7), 0, 1);
+    });
+  }
+  function splash(k, s, dt) { var p = POS[s.n] && place(k, s); if (!p) return; var n = Math.min(6, dt * 130); for (var i = 0; i < n && drops.length < 220; i++) { var x = p[0] + p[2] * rnd(.05, .8); drops.push([x, WLA + WLB * x, rnd(-46, 46), -rnd(60, 250), rnd(4, 15), rnd(.5, 1.05), 0]); } }
+
+  // ------------------------------------------------------------------ the temperature
+  var temp = { s: null, g: [], er: 1, to: 0 };
+  function setTemp(s) { if (temp.want === s) return; temp.want = s; }
+  function layTemp(s) {
+    var g = [], x = 0, i, c, n, w; for (i = 0; i < s.length; i++) { c = s.charAt(i); n = c === '-' ? 'neg' : c === '\u00b0' ? 'deg' : c; w = POS['t-' + n][4]; g.push([n, x + w / 2]); x += w + 5; }
+    g.forEach(function (q) { q[1] -= (x - 5) / 2; }); return g;
+  }
+  function stepTemp(dt, still) {
+    if (temp.want !== temp.s) { temp.er += dt * .55; if (temp.er >= 1 || !temp.s || still) { temp.s = temp.want; temp.g = temp.s ? layTemp(temp.s) : []; temp.er = 1; } }
+    else if (temp.s) { var ok = get('d-heli.webp', { pre: true }); temp.g.forEach(function (q) { if (!get('d-t-' + q[0] + '.webp', { pre: false })) ok = false; }); if (ok) temp.er = still ? 0 : Math.max(0, temp.er - dt * .42 * (.25 + temp.er)); if (temp.er < .004) temp.er = 0; }
+  }
+
+  // ------------------------------------------------------------------ lightning
+  var fd = 1, bolt = null, nextBolt = 0, fl = 0, fx = 1400, fp = [1300, 260];
+  function strike(t) {
+    var x = rnd(820, 1430), v = [], q1 = Math.random() < .25;
+    if (q1) x = 1310 + rnd(-60, 60);
+    var y0 = -20, x1 = q1 ? 1310 : x + rnd(-150, 150), y1 = q1 ? 402 : rnd(690, 730);
+    function seg(ax, ay, bx, by, w, b) { var dx = bx - ax, dy = by - ay, l = Math.sqrt(dx * dx + dy * dy) || 1, nx = -dy / l * w, ny = dx / l * w; v.push(ax + nx, ay + ny, 1, b, ax - nx, ay - ny, -1, b, bx + nx, by + ny, 1, b, bx + nx, by + ny, 1, b, ax - nx, ay - ny, -1, b, bx - nx, by - ny, -1, b); }
+    function run(ax, ay, bx, by, w, dep) {
+      var p = [[ax, ay], [bx, by]], i, k; for (k = 0; k < (dep ? 4 : 6); k++) { var n = [p[0]]; for (i = 1; i < p.length; i++) { var a = p[i - 1], b = p[i], l = Math.sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1])); n.push([(a[0] + b[0]) / 2 + rnd(-.22, .22) * l, (a[1] + b[1]) / 2 + rnd(-.09, .09) * l], b); } p = n; }
+      for (i = 1; i < p.length; i++) { var d = dep ? 1 - i / p.length : 1; seg(p[i - 1][0], p[i - 1][1], p[i][0], p[i][1], 44 * w, .13 * d); seg(p[i - 1][0], p[i - 1][1], p[i][0], p[i][1], 12 * w, .42 * d); seg(p[i - 1][0], p[i - 1][1], p[i][0], p[i][1], 3.6 * w, 1.5 * d); if (dep < 2 && Math.random() < (dep ? .05 : .09)) run(p[i][0], p[i][1], p[i][0] + rnd(-1, 1) * 170, p[i][1] + rnd(50, 150), w * .55, dep + 1); }
+    }
+    run(x, y0, x1, y1, 1, 0); bolt = { v: new Float32Array(v), t: t, n: v.length / 4 }; fx = (x + x1) / 2; fp = [x, 235]; nextBolt = t + rnd(5, 14);
+  }
+  // sun and moon inside the glass: left number when they rise, right number when they set
+  function arc(alt, rising, top) { var p = Math.asin(clamp(alt / Math.max(20, top), -1, 1)) / Math.PI; if (!rising) p = 1 - p; return [-330 + 660 * clamp(p, -.02, 1.02), Math.sin(Math.PI * clamp(p, 0, 1))]; }
+  function lamp(L, lev) {
+    var A = window.ASTRO, st = SKY.state, sn = S.sn, dec, a; if (!sn) return [0, 0, 0];
+    if (sn.alt > -4) { dec = A.sun(sn.now).dec; a = arc(sn.alt, sn.rising, 90 - Math.abs(st.lat - dec)); return [a[0], lev + 26 + a[1] * 155 + Math.min(0, sn.alt) * 9, 25 * clamp(L.sung * 1.6, 0, 1)]; }
+    if (A.moon) { var m = A.moon(sn.now), q = A.altaz(m.ra, m.dec, sn.now, st.lat, st.lon); if (q.alt > 1) { a = arc(q.alt, q.az < 180, 90 - Math.abs(st.lat - m.dec)); return [a[0], lev + 24 + a[1] * 150, 18 * clamp(L.sung * 1.6, 0, 1)]; } }
+    return [0, 0, 0];
+  }
+  C.tide = function (v) { tide = clamp(v, 0, 1); };
+  C.strike = function () { nextBolt = 0; };
+
+  // ------------------------------------------------------------------ real stars, as seen from here
+  var stars = null, starAt = 0;
+  function placeStars(now) {
+    var A = window.ASTRO, st = SKY.state, o = [], i; if (!A || !A.stars) return; var lst = (A.gmst(now) + st.lon) % 360;
+    function put(ra, dec, sz, b) { var q = A.altaz(ra, dec, now, st.lat, st.lon, lst); if (q.alt < 1) return; var a = q.alt * D2R, z = q.az * D2R, d = [Math.sin(z) * Math.cos(a), Math.cos(z) * Math.cos(a), Math.sin(a)]; var f = d[0] * CAM.f[0] + d[1] * CAM.f[1] + d[2] * CAM.f[2]; if (f < .3) return; var x = 960 + (d[0] * CAM.r[0] + d[1] * CAM.r[1]) / f / CAM.t * 960, y = 540 - (d[0] * CAM.u[0] + d[1] * CAM.u[1] + d[2] * CAM.u[2]) / f / CAM.t * 960; if (x < 0 || x > W || y < 0 || y > 640) return; o.push(x, y, sz, b * ss(0, 9, q.alt)); }
+    if (st.realSky) for (i = 0; i < A.stars.length; i++) { var s = A.stars[i]; put(s[1] * 15, s[2], clamp(12 - s[3] * 1.9, 4, 15), clamp(1.5 - s[3] * .22, .45, 1.4)); }
+    var sd = 11, rn = function () { sd = (sd * 16807) % 2147483647; return sd / 2147483647; }; for (i = 0; i < 5200; i++) put(rn() * 360, Math.asin(rn() * 2 - 1) / D2R, 2.6 + rn() * 1.4, .22 + .8 * Math.pow(rn(), 3));
+    stars = new Float32Array(o);
+  }
+  var BEAC = new Float32Array([1310, 402, 15, 1, 1310, 432, 10, .8, 1614, 420, 10, .8, 1771, 506, 9, .7]);
+
+  // ------------------------------------------------------------------ what's about: a ski boat now and then, yachts, gulls by day
+  var ski = null, flock = null, skiAt = 6, gullAt = 3;
+  function spr(name, x, y, L, d, a) { var p = POS[name], im = get('d-' + name + '.webp', { pre: true }); if (!im) return; use(P.spr, { t0: im, r: [x, y, p[2], p[3]], dr: d, col: mix3(mul(mix3([.26, .30, .42], L.fo, L.dayl), 1), mul(L.fo, L.ov > .5 ? .85 : 1.08), L.dayl), fd: a }); quad(); }
+  function life(t, dt, d, L, front) {
+    if (C.life === false) return; var i, still = C.still;
+    if (!front) {
+      if (!L.storm) { spr('yacht', 1405 + (t * 1.1) % 620 - 60, 657 + Math.sin(t * .5) * .8, L, d, 1); spr('yacht', 78 - (t * .7) % 260 + 40, 649 + Math.sin(t * .43 + 2) * .8, L, d, .95); }
+      return;
+    }
+    if (still) return;
+    if (!ski && t > skiAt && !L.storm && L.shaze < .5 && L.dayl > .25) ski = { t: 0 };
+    if (ski) { ski.t += dt; var x = 1960 - ski.t * 118; if (x < -480) { ski = null; skiAt = t + rnd(50, 110); } else spr('ski', x, 742 + (1960 - x) * .004 + Math.sin(t * 3.1) * 1.6, L, d, 1); }
+    if (!flock && t > gullAt && L.dayl > .35 && !L.rain) { flock = { t: 0, y: rnd(60, 130), g: [] }; var n = 3 + (Math.random() * 3 | 0); for (i = 0; i < n; i++) flock.g.push([rnd(-150, 0) - i * 40, rnd(-46, 46), rnd(.75, 1.25), rnd(0, 6)]); }
+    if (flock) {
+      flock.t += dt; var v = [], out = true; flock.g.forEach(function (q) {
+        var x = q[0] + flock.t * 88 + 500, y = flock.y + q[1] + Math.sin(flock.t * .6 + q[3]) * 14 - flock.t * 1.5, s = 17 * q[2], gl_ = ss(-.2, .5, Math.sin(flock.t * .8 + q[3] * 2)), f = Math.sin(flock.t * 8.5 + q[3]) * gl_ * .75 + .18; if (x < 2000) out = false; if (x > 1990) return;
+        function tri(a, b, c, e, h, k, w) { v.push(x + a * s, y - b * s, w, 0, x + c * s, y - e * s, w, 0, x + h * s, y - k * s, w, 0); }
+        var mx = -.15, my = f * .95 + .1, tx = -.55, ty = f * 1.2 - .18;
+        tri(.18, 0, -.24, 0, .10 + mx * .2, my, .78); tri(-.24, 0, .10 + mx * .2, my, -.16 + mx, my, .74); tri(.10 + mx * .2, my, -.16 + mx, my, tx, ty + my * .5, .30);                       // far wing
+        tri(.18, 0, -.24, 0, .30, -my * .55 - .12, 1); tri(-.24, 0, .30, -my * .55 - .12, .02, -my * .55 - .12, .95); tri(.30, -my * .55 - .12, .02, -my * .55 - .12, -.28, -my * .9 - .1, .34);   // near wing
+        tri(.62, .02, .12, .10, .12, -.10, 1); tri(.12, .10, .12, -.10, -.62, .02, .92); });
+      if (out) { flock = null; gullAt = t + rnd(25, 70); } else if (v.length) { gl.bindBuffer(gl.ARRAY_BUFFER, dyn); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.DYNAMIC_DRAW); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0); use(P.flat, { dr: d, col: mul(L.fo, .96) }); gl.drawArrays(gl.TRIANGLES, 0, v.length / 4); }
+    }
+  }
+
+  // ------------------------------------------------------------------ every frame
+  var blank, noise, last = 0, dr = [0, 0], drf = { x0: 0, y0: 0, x1: 0, y1: 0, t: 0, d: 1 }, gap = 33, gn = 0, lvl = 1, best = 0, good = 0, climbed = false, strip = null, now0 = 0;
+  var SC_ = [1, .84, .68, .54, .42];
+  function setLvl(n) { lvl = n; scale = SC_[n]; cv.width = Math.round(W * scale); cv.height = Math.round(H * scale); gap = 33; window.TELLY_SKY_LEVEL = n; }
+  function driftNow() { var k = clamp((Date.now() - drf.t) / drf.d, 0, 1); return [drf.x0 + (drf.x1 - drf.x0) * k, drf.y0 + (drf.y1 - drf.y0) * k]; }
+  C.drift = function (x, y, s) { var d = driftNow(); drf = { x0: d[0], y0: d[1], x1: x, y1: y, t: Date.now(), d: s * 1000 }; };
+  function sunNow() { var A = window.ASTRO, st = SKY.state, n = new Date(); if (st.forceHour != null) n = new Date(n.getFullYear(), n.getMonth(), n.getDate(), 0, Math.round(st.forceHour * 60)); var s = A.sun(n), a = A.altaz(s.ra, s.dec, n, st.lat, st.lon); return { alt: a.alt, rising: a.az < 180 && a.az > 0, now: n }; }
+  function relook(force) {
+    var st = SKY.state, c = +st.code, sn = sunNow(), storm = c >= 95, rain = (c >= 51 && c <= 67) || (c >= 80 && c <= 82) || storm ? (c === 65 || c === 82 || storm ? 3 : c === 63 || c === 81 ? 2 : 1) : 0, fog = c === 45 || c === 48;
+    S.now = sn.now; S.sn = sn; var o = look(sn.alt, sn.rising, clamp((st.cloud || 0) / 100, 0, 1), rain, storm, fog), g = [o.mix.map(function (m) { return m[0] + Math.round(m[1] * 14); }), o.og.map(function (v) { return Math.round(v * 14); }), Math.round(o.li * 10), rain, storm, fog].join();
+    if (g !== sig || force) { sig = g; goal = o; }
+  }
+  C.look = relook;
+  function step(ts) {
+    requestAnimationFrame(step);
+    if (!C.ok || lost || window.DASH_FILM === 'step') return;
+    if (!want && alpha <= 0) { last = ts; return; }
+    var calm = C.calm, min = calm ? 95 : 29; if (ts - last < min) return;
+    var real = ts - last, dt = Math.min(.1, real / 1000); last = ts; frame++;
+    if (queue.length && (frame & 1)) queue.shift()();
+    draw(ts / 1000, dt);
+    if (min === 29 && ready) govern(real);
+  }
+  C.frame = function (t, dt) { last = t * 1000; frame++; while (queue.length) queue.shift()(); draw(t, dt); };   // for filming, one picture at a time
+  C.size = function (s) { scale = s; cv.width = Math.round(W * s); cv.height = Math.round(H * s); };
+  function govern(real) {
+    if (window.DASH_FILM) return;
+    if (real > 400) return; gap = gap * .95 + real * .05; if (++gn < 60) return; gn = 0; var late = gap / 33.3;
+    if (late > 1.25 && lvl < 4) { if (climbed) { best = lvl + 1; climbed = false; } setLvl(lvl + 1); good = 0; }
+    else if (late < 1.08) { if (++good === 0) climbed = false; if (good >= 30 && lvl > best) { setLvl(lvl - 1); good = -60; climbed = true; } } else good = 0;
+  }
+  function draw(t, dt) {
+    var st = SKY.state, still = C.still;
+    if (now0 === 0 || t - now0 > 2) { now0 = t; relook(); if (goal && goal.star > .01 && Math.abs(S.now - starAt) > 60000) { starAt = +S.now; placeStars(S.now); } if (frame % 60 === 0 || frame > 400) { drop(/^d-/, 900); drop(/^c-/, 900); } }
+    // new light: fetch its pictures, then slide across to it over a few seconds
+    if (goal && get('data.png') && wantPlates(goal)) {
+      if (!cur || still) { bake(null, goal, 1); cur = goal; goal = null; ready = true; }
+      else { if (fade >= 1) { fade = 0; from = cur; } if (wantPlates(from)) { fade = Math.min(1, fade + dt / 9); if (fade >= 1) bake(from, goal, 1); else bake(from, goal, fade, frame % 3); if (fade >= 1) { cur = goal; goal = null; from = null; } } }
+    } else if (!goal && cur && frame % 90 === 0) drop(/^(sky|city)-/, 200);
+    if (!ready) return;
+    alpha = clamp(alpha + (want ? dt * 1.6 : -dt * 2.4), 0, 1); cv.style.opacity = still && want ? 1 : alpha.toFixed(3); if (still && want) alpha = 1;
+    stepClock(t, dt, still && !C.anim); stepTemp(dt, still && !C.anim);
+    var L = S.L, d = driftNow(), sl = Math.sin((st.windFrom || 90) * D2R) * clamp((st.windSpd || 10) / 40, 0, .6) * .5, wx = -Math.sin((st.windFrom || 90) * D2R), wv = [wx || .4, .7];
+    fl = 0; fd = clamp(fd + (C.calm ? -dt * 3.4 : dt * 2.6), 0, 1); if (still) fd = C.calm ? 0 : 1;     // the menu is open: the numbers step aside
+    if (L.storm && !C.calm) { if (t > nextBolt) strike(t); }
+    if (bolt) { var b = t - bolt.t; fl = b < .5 ? Math.max(Math.exp(-b * 13), b > .11 ? Math.exp(-(b - .11) * 10) * .95 : 0) : 0; if (b > .5) bolt = null; }
+    if (C.flash) { fl = C.flash; }
+    gl.viewport(0, 0, cv.width, cv.height); gl.disable(gl.BLEND);
+    use(P.sky, { t0: F.sky.t, r: [SX, SY, SW, SH], dr: d, wind: [wx * .040 * clamp(.5 + (st.windSpd || 10) / 30, .5, 1.6), 0], T: (t / 95) % 1, fl: fl, fx: fx }); quad();
+    if (L.star > .02 && stars) { gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); pts(stars, [.86, .92, 1], L.star * 2.4 * (.92 + .08 * Math.sin(t * 2)), d); }
+    gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    use(P.city, { t0: F.city.t, td: get('data.png'), tn: noise, r: [0, Y0, W, CH], dr: d, t: t % 7200, sea: 1, fl: fl, fx: fx, sh: L.sh, day: L.dayl, foam: L.fo, glint: mul(L.gl, .85), wv: wv }); quad();
+    life(t, dt, d, L, false);
+    // red lights on the tallest towers
+    if (L.li > .2) { gl.blendFunc(gl.ONE, gl.ONE); pts(BEAC, [1, .12, .06], Math.min(1, L.li) * ss(.2, .9, .5 + .5 * Math.sin(t * 2.1)), d); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); }
+    if (C.clock !== false && fd > 0) {
+      var lev = 62 + 46 * tide, su = lamp(L, lev), nt = S.sn && S.sn.alt < -4;
+      if (L.storm && t > (S.ib || 0)) { inbolt = { t: t, x: rnd(-400, 100), z: Math.random() }; S.ib = t + rnd(1.2, 4.5); }
+      var ib = inbolt ? t - inbolt.t : 9, ik = L.storm ? ib < .7 ? Math.max(Math.exp(-ib * 5), ib > .16 ? Math.exp(-(ib - .16) * 7) : 0) : 0 : 0;
+      var O = { hf: HFA, hb: HBA, s1: L.s1, s2: L.s2, s3: L.s3, w1: L.w1, w2: L.w2, cc: L.cc, rc: L.rc, env: mul(L.e, 1.25), su: su, suc: nt ? [.97, .97, .90] : mix3([1, .97, .82], [1, .84, .48], ss(24, 3, S.sn ? S.sn.alt : 30)), bo: [inbolt ? inbolt.x : 0, C.bolt || ik, inbolt ? inbolt.z : 0],
+        pr: [L.cov, L.rain ? [0, .45, .7, .9][L.rain] : 0, L.pk, 1], lev: lev, wh: L.storm ? 6.5 : L.rain ? 4.5 : 3.4, star: L.gst, HH: 262, wl: [WLA, WLB], dr: d, t: t % 7200, fl: fl, foam: L.fo, tn: noise, str: .80, fd: fd, rk: 1 };
+      ORDER.forEach(function (k) { var s = slots[k], p = s && place(k, s), x = s && get('d-' + s.n + '.webp', { pre: false }); if (!x || s.up <= 0) return; O.oy = (1 - s.up) * (p[3] + 14); O.pr[3] = 0;
+        O.t0 = x; O.ir = [p[0], p[1] + O.oy, p[2], p[3]]; O.wash = s.wash || 0; var y1 = WLA + WLB * p[0] - 12; O.r = [p[0] - 24, y1, p[2] + 48, Math.min(H + 20 - y1, p[3] * .95 + 20)]; use(P.ref, O); quad(); });
+      ORDER.forEach(function (k) { var s = slots[k], p = s && place(k, s), x = s && get('d-' + s.n + '.webp', { pre: false }); if (!x || s.up <= 0) return; O.oy = (1 - s.up) * (p[3] + 14); O.pr[3] = 1; O.t0 = x; O.r = [p[0], p[1] + O.oy, p[2], p[3]]; use(P.dig, O); quad(); });
+      life(t, dt, d, L, true);
+      if (drops.length) { var a = [], i; for (i = drops.length - 1; i >= 0; i--) { var q = drops[i]; q[6] += dt; q[3] += 330 * dt; q[0] += q[2] * dt; q[1] += q[3] * dt; if (q[6] > q[5] || q[1] > WLA + WLB * q[0] + 8) { drops.splice(i, 1); continue; } a.push(q[0], q[1], q[4], .55 * (1 - q[6] / q[5])); } if (a.length) { gl.blendFunc(gl.ONE, gl.ONE); pts(new Float32Array(a), L.fo, 1, d); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); } }
+    }
+    if (L.rain) { use(P.cur, { tn: noise, r: [700, 20, 1240, 715], dr: d, t: t % 600, k: [0, .55, .75, 1][L.rain], fl: fl, sl: sl, col: mul([L.hz[0] + .10, L.hz[1] + .11, L.hz[2] + .15], 1), fx: fx }); quad(); }
+    if (bolt && fl > .02) { gl.blendFunc(gl.ONE, gl.ONE); gl.bindBuffer(gl.ARRAY_BUFFER, dyn); gl.bufferData(gl.ARRAY_BUFFER, bolt.v, gl.DYNAMIC_DRAW); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0); use(P.line, { dr: d, k: Math.min(1.5, fl * 2), col: [.80, .76, 1] }); gl.drawArrays(gl.TRIANGLES, 0, bolt.n); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); }
+    // the temperature: the same glass, flown in by a helicopter and hanging there
+    if (temp.s && temp.er < 1 && fd > 0 && OT) {
+      var up = temp.er * temp.er * 460, sway = Math.sin(t * .55) * 2.2 + Math.sin(t * .91) * 1.2, hx = Math.sin(t * .37) * 2.4; OT.r = [POS.heli[0] + hx, POS.heli[1] + sway - up, POS.heli[2], POS.heli[3]];
+      var hs = get('d-heli.webp', { pre: true }); if (hs) { use(P.spr, { t0: hs, r: OT.r, dr: d, col: mix3([.30, .34, .46], [1.25, 1.22, 1.2], L.dayl), fd: fd }); quad(); }
+      gl.blendFunc(gl.ONE, gl.ONE); pts(new Float32Array([1716 + hx, 101 + sway - up, 13, Math.sin(t * 5) > .2 ? 1 : .12]), [1, .10, .05], 1, d); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      for (var k0 in O) if (OT[k0] === undefined || k0 !== 'hf' && k0 !== 'hb' && k0 !== 'wl' && k0 !== 'oy' && k0 !== 'r' && k0 !== 't0') OT[k0] = O[k0];
+      OT.hf = HFT; OT.hb = HBT; OT.wl = [9999, 0]; OT.oy = sway - up; OT.pr[3] = 1;
+      temp.g.forEach(function (q) { var x = get('d-t-' + q[0] + '.webp', { pre: false }), p = POS['t-' + q[0]]; if (!x) return; OT.t0 = x; OT.r = [p[0] + POS.axis[0] * q[1] + hx, p[1] + POS.axis[1] * q[1] + sway - up, p[2], p[3]]; use(P.dig, OT); quad(); });
+    }
+    if (L.rain) { use(P.rain, { tn: noise, r: [-20, -20, W + 40, H + 40], dr: d, t: t % 600, k: [0, .45, .7, 1][L.rain], sl: sl, col: mix3([.42, .48, .62], [.82, .88, .96], L.dayl) }); quad(); }
+    if (strip) { strip.a = clamp(strip.a + (C.strip === false ? -1 : 1) * dt * 1.2, 0, 1); if (strip.a > 0) { use(P.gls, { t0: F.lo2.t, r: [strip.x - d[0] * 0, strip.y, strip.w, strip.h], sz: [strip.w, strip.h], dr: d, tint: mul(L.tint, 1), ta: .56 + .1 * L.dayl, al: strip.a * fd }); quad(); } }
+  }
+  function pts(a, col, k, d) { gl.bindBuffer(gl.ARRAY_BUFFER, dyn); gl.bufferData(gl.ARRAY_BUFFER, a, gl.DYNAMIC_DRAW); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0); use(P.pt, { col: mul(col, k), dr: d, sz: scale }); gl.drawArrays(gl.POINTS, 0, a.length / 4); }
+  // the strip is laid out by the page; its place on screen comes from there (the picture itself is drawn 2.4% large, so undo that)
+  C.setStrip = function (r) { strip = r ? { x: (r.x - 960) / 1.024 + 960, y: (r.y - 540) / 1.024 + 540, w: r.w / 1.024, h: r.h / 1.024, a: strip ? strip.a : 0 } : null; };
+
+  function setup() {
+    P = { bsky: prog(VF, FS_BSKY), bcity: prog(VF, FS_BCITY), copy: prog(VF, FS_COPY), sky: prog(VS, FS_SKY), city: prog(VS, FS_CITY), dig: prog(VS, FS_DIG), spr: prog(VS, FS_SPR), ref: prog(VS, FS_REF), cur: prog(VS, FS_CUR), rain: prog(VS, FS_RAIN), gls: prog(VS, FS_GLS), pt: prog(VP, FP), line: prog(VL, FL), flat: prog(VL, FF) };
+    buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW); dyn = gl.createBuffer(); gl.enableVertexAttribArray(0); gl.disable(gl.DITHER);
+    F = { sky: target(SW, SH), city: target(W, CH), lo: target(480, 180), lo2: target(120, 45) }; blank = tex([1, 1, new Uint8Array([0, 0, 0, 0])]);
+    // smooth repeating noise, four layers of detail, three different patterns
+    var N = 256, a = new Uint8Array(N * N * 4), sd = 5, rn = function () { sd = (sd * 16807) % 2147483647; return sd / 2147483647; }, ch, o, i, j;
+    for (ch = 0; ch < 3; ch++) { var f = new Float32Array(N * N), mn = 9, mx = -9; for (o = 0; o < 5; o++) { var n = 8 << o, g = [], am = Math.pow(.56, o); for (i = 0; i < n * n; i++) g.push(rn()); for (j = 0; j < N; j++) for (i = 0; i < N; i++) { var x = i / N * n, y = j / N * n, xi = x | 0, yi = y | 0, u = x - xi, w = y - yi; u = u * u * (3 - 2 * u); w = w * w * (3 - 2 * w); var x1 = (xi + 1) % n, y1 = (yi + 1) % n; f[j * N + i] += am * lerp(lerp(g[yi * n + xi], g[yi * n + x1], u), lerp(g[y1 * n + xi], g[y1 * n + x1], u), w); } } for (i = 0; i < N * N; i++) { mn = Math.min(mn, f[i]); mx = Math.max(mx, f[i]); } for (i = 0; i < N * N; i++) a[i * 4 + ch] = (f[i] - mn) / (mx - mn) * 255; }
+    for (i = 0; i < N * N; i++) a[i * 4 + 3] = 255; noise = tex([N, N, a], { rep: true, mip: true });
+  }
+  C.init = function (before) {
+    if (cv) return C.ok;
+    try {
+      cv = document.createElement('canvas'); cv.id = 'coast'; gl = cv.getContext('webgl', { antialias: false, alpha: false, depth: false, stencil: false, preserveDrawingBuffer: !!window.DASH_FILM, powerPreference: 'high-performance' }); if (!gl) return false;
+      setup(); setLvl(1); if (window.DASH_FILM) setLvl(0);
+      cv.addEventListener('webglcontextlost', function (e) { e.preventDefault(); lost = true; }, false);
+      cv.addEventListener('webglcontextrestored', function () { try { bank = {}; queue = []; setup(); lost = false; cur = null; ready = false; sig = ''; } catch (e) { lost = true; } }, false);
+      cv.style.opacity = 0; before.parentNode.insertBefore(cv, before.nextSibling); C.ok = true; C.canvas = cv; requestAnimationFrame(step);
+    } catch (e) { if (window.console) console.log('Coast: ' + e.message); C.ok = false; if (cv && cv.parentNode) cv.parentNode.removeChild(cv); }
+    return C.ok;
+  };
+  C.show = function (on) { want = !!on; };
+  C.covering = function () { return want && alpha >= 1; };       // the old sky can rest while this fills the screen
+  C.ready = function () { return ready; };
+  C.time = function (s) { setTime(s, last / 1000); };
+  C.warm = warm; C.temp = setTemp;
+  C.sleep = function () { if (!C.ok || lost) return; for (var k in bank) if (bank[k].t) gl.deleteTexture(bank[k].t); bank = {}; queue = []; };
+  C.level = function () { return lvl; };
+  C.debug = function () { return { ready: ready, goal: !!goal, bank: Object.keys(bank).map(function (k) { return k + (bank[k].t ? '' : '?'); }), er: temp.er, slots: slots, L: S.L }; };
+  window.COAST = C;
+})();
